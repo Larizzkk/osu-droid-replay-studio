@@ -1,0 +1,302 @@
+export interface Vec2 {
+  x: number;
+  y: number;
+}
+
+export interface TimingPoint {
+  time: number;
+  beatLength: number;
+  meter: number;
+  sampleSet: number;
+  sampleIndex: number;
+  volume: number;
+  uninherited: boolean;
+  effects: number;
+}
+
+export type CurveType = 'L' | 'B' | 'P' | 'C';
+
+export interface HitObject {
+  index: number;
+  x: number;
+  y: number;
+  time: number;
+  endTime: number;
+  type: 'circle' | 'slider' | 'spinner';
+  rawType: number;
+  newCombo: boolean;
+  comboSkip: number;
+  comboIndex: number;
+  comboNumber: number;
+  hitSound: number;
+  // Slider specifics
+  curveType?: CurveType;
+  controlPoints?: Vec2[];
+  slides?: number;
+  length?: number;
+  path?: Vec2[];
+  pathLengths?: number[];
+  totalPathLength?: number;
+  slideDuration?: number;
+  ticks?: Array<{ time: number; x: number; y: number; span: number }>;
+  // Cached timing / style
+  sampleSet?: number;
+  additionSet?: number;
+  volume?: number;
+  stackHeight: number;
+  stackedX: number;
+  stackedY: number;
+  // Computed in gameplay space after mods
+  renderX?: number;
+  renderY?: number;
+  // Auto / Replay judgement annotation
+  hitTime?: number;
+  judgement?: 300 | 100 | 50 | 0;
+  hitOffset?: number;
+}
+
+export interface BreakPeriod {
+  start: number;
+  end: number;
+}
+
+export interface BeatmapMetadata {
+  title: string;
+  titleUnicode: string;
+  artist: string;
+  artistUnicode: string;
+  creator: string;
+  version: string;
+  source: string;
+  beatmapId: number;
+  beatmapSetId: number;
+  audioFilename: string;
+  audioLeadIn: number;
+  previewTime: number;
+  backgroundFilename: string;
+  stackLeniency: number;
+  mode: number;
+  hp: number;
+  cs: number;
+  od: number;
+  ar: number;
+  sliderMultiplier: number;
+  sliderTickRate: number;
+  md5: string;
+  bpmMin: number;
+  bpmMax: number;
+  bpmMain: number;
+  duration: number;
+}
+
+export interface BeatmapData {
+  metadata: BeatmapMetadata;
+  comboColors: string[];
+  timingPoints: TimingPoint[];
+  breaks: BreakPeriod[];
+  hitObjects: HitObject[];
+  strainPoints: number[]; // Normalized 0..1 intensity buckets for timeline graph
+  audioBytes?: ArrayBuffer;
+  backgroundUrl?: string;
+  backgroundMime?: string;
+  rawText: string;
+}
+
+export interface BeatmapDiffOption {
+  name: string;
+  rawText: string;
+  version: string;
+  md5: string;
+  mode: number;
+  hitObjectCount: number;
+  ar: number;
+  cs: number;
+  od: number;
+}
+
+export interface MirrorBeatmapDiff {
+  id: number;
+  version: string;
+  difficultyRating: number;
+  ar: number;
+  cs: number;
+  od: number;
+  hp: number;
+  bpm: number;
+  totalLength: number;
+  mode: number;
+  checksum?: string;
+}
+
+export interface MirrorBeatmapSet {
+  id: number;
+  title: string;
+  artist: string;
+  creator: string;
+  status: string;
+  bpm: number;
+  source: string;
+  coverUrl: string;
+  beatmaps: MirrorBeatmapDiff[];
+}
+
+export enum ModBit {
+  None = 0,
+  NF = 1 << 0,
+  EZ = 1 << 1,
+  TD = 1 << 2,
+  HD = 1 << 3,
+  HR = 1 << 4,
+  SD = 1 << 5,
+  DT = 1 << 6,
+  RX = 1 << 7,
+  HT = 1 << 8,
+  NC = 1 << 9,
+  FL = 1 << 10,
+  AT = 1 << 11,
+  PF = 1 << 14,
+}
+
+export type ModKey = 'AT' | 'HD' | 'HR' | 'DT' | 'NC' | 'EZ' | 'HT' | 'FL' | 'NF';
+
+export interface ReplayCursorFrame {
+  time: number; // ms
+  x: number; // osu! playfield 0..512
+  y: number; // osu! playfield 0..384
+  pointerId: number; // multi-touch finger index (0..9)
+  type: 'move' | 'down' | 'up';
+  keys?: number; // bitmask for .osr K1/K2/M1/M2
+}
+
+export interface ReplayHitStats {
+  score: number;
+  maxCombo: number;
+  count300: number;
+  count100: number;
+  count50: number;
+  countMiss: number;
+  countGeki: number;
+  countKatu: number;
+  accuracy: number;
+  unstableRate: number;
+}
+
+export interface ReplayData {
+  format: 'odr' | 'osr';
+  version: number;
+  playerName: string;
+  beatmapMd5: string;
+  mapName: string;
+  scoreId?: string;
+  timestamp: number;
+  mods: ModKey[];
+  stats: ReplayHitStats;
+  frames: ReplayCursorFrame[]; // sorted by time
+  pointerCount: number;
+  judgementEvents: Array<{
+    time: number;
+    objectIndex: number;
+    judgement: 300 | 100 | 50 | 0;
+    offset: number;
+    x: number;
+    y: number;
+  }>;
+  sourceLabel: string;
+}
+
+export interface SkinJsonConfig {
+  name?: string;
+  author?: string;
+  comboColors?: string[];
+  sliderBorderColor?: string;
+  sliderTrackOverride?: string;
+  cursorSize?: number;
+  cursorRotate?: boolean;
+  hitCirclePrefix?: string;
+  hitCircleOverlap?: number;
+  scoreOverlap?: number;
+  animationFramerate?: number;
+  version?: number;
+}
+
+export interface SkinAssets {
+  id: string;
+  name: string;
+  source: 'osudroid' | 'custom' | 'procedural';
+  config: SkinJsonConfig;
+  images: Record<string, ImageBitmap | HTMLImageElement>;
+  sounds: Record<string, ArrayBuffer>;
+  loadedImageCount: number;
+  loadedSoundCount: number;
+}
+
+export interface StoredSkinMeta {
+  id: string;
+  name: string;
+  source: 'custom';
+  createdAt: number;
+  fileCount: number;
+}
+
+export interface RenderSettings {
+  backgroundDim: number; // 0..1
+  cursorSize: number; // 0.5..2.0
+  cursorTrailLength: number; // 0..40 points
+  showHud: boolean;
+  showKeyOverlay: boolean;
+  showHitErrorBar: boolean;
+  showStrainOverlay: boolean;
+  showFollowPoints: boolean;
+  showHitBursts: boolean;
+  showTouchRipples: boolean;
+  snakingSliders: boolean;
+  musicVolume: number; // 0..1
+  hitsoundVolume: number; // 0..1
+  playbackRate: number; // 0.25..2.0
+  mods: ModKey[];
+  useReplay: boolean; // if false or no replay, uses optimized Auto bot
+  // Export settings
+  exportWidth: number;
+  exportHeight: number;
+  exportFps: 30 | 60 | 120;
+  exportBitrateMbps: number;
+  exportAspect: '16:9' | '4:3' | '9:16';
+  exportFormat: 'auto' | 'mp4' | 'webm';
+  exportIncludeAudio: boolean;
+}
+
+export interface RenderJobState {
+  status: 'idle' | 'preparing' | 'rendering' | 'finalizing' | 'done' | 'error' | 'cancelled';
+  progress: number; // 0..1
+  currentFrame: number;
+  totalFrames: number;
+  elapsedSec: number;
+  etaSec: number;
+  codecLabel: string;
+  outputUrl?: string;
+  outputBlob?: Blob;
+  outputFilename?: string;
+  outputSizeBytes?: number;
+  error?: string;
+}
+
+export type ActiveSidebarTab = 'maps' | 'replay' | 'skins' | 'settings' | 'export';
+
+export interface ActiveGameplayState {
+  time: number;
+  score: number;
+  combo: number;
+  maxCombo: number;
+  accuracy: number;
+  count300: number;
+  count100: number;
+  count50: number;
+  countMiss: number;
+  hp: number;
+  recentHitOffsets: Array<{ time: number; offset: number; judgement: 300 | 100 | 50 | 0 }>;
+  activePointers: Array<{ id: number; x: number; y: number; down: boolean }>;
+  k1Pressed: boolean;
+  k2Pressed: boolean;
+  k1Count: number;
+  k2Count: number;
+}
