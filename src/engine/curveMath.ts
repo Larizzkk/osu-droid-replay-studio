@@ -90,7 +90,7 @@ function approximateBezier(controlPoints: Vec2[]): Vec2[] {
   return result.length >= 2 ? result : controlPoints;
 }
 
-function approximatePerfectCircle(a: Vec2, b: Vec2, c: Vec2): Vec2[] {
+function approximatePerfectCircle(a: Vec2, b: Vec2, c: Vec2, pixelLength: number): Vec2[] {
   const aSq = (b.x - c.x) ** 2 + (b.y - c.y) ** 2;
   const bSq = (a.x - c.x) ** 2 + (a.y - c.y) ** 2;
   const cSq = (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
@@ -123,14 +123,22 @@ function approximatePerfectCircle(a: Vec2, b: Vec2, c: Vec2): Vec2[] {
   const startAngle = Math.atan2(dA.y, dA.x);
   let endAngle = Math.atan2(dC.y, dC.x);
   const cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-  let dir = cross >= 0 ? 1 : -1;
+  const dir = cross >= 0 ? 1 : -1;
 
   while (endAngle < startAngle) endAngle += Math.PI * 2;
   let delta = endAngle - startAngle;
-  if (dir < 0) delta = delta - Math.PI * 2;
+  if (dir < 0) delta -= Math.PI * 2;
+
+  // Match osu! exact behavior: keep curving along the circle to exact pixelLength
+  if (pixelLength > 0) {
+    const maxDelta = pixelLength / r;
+    if (Math.abs(delta) > 1e-4) {
+      delta = dir * Math.min(Math.PI * 2 * 10, maxDelta);
+    }
+  }
 
   const arcLen = Math.abs(delta) * r;
-  const amount = Math.max(8, Math.min(200, Math.ceil(arcLen / 4)));
+  const amount = Math.max(8, Math.min(256, Math.ceil(arcLen / 4)));
   const out: Vec2[] = new Array(amount + 1);
   for (let i = 0; i <= amount; i++) {
     const fract = i / amount;
@@ -189,7 +197,7 @@ export function buildSliderPath(
   } else if (curveType === 'L') {
     rawPath = controlPoints;
   } else if (curveType === 'P' && controlPoints.length === 3) {
-    rawPath = approximatePerfectCircle(controlPoints[0], controlPoints[1], controlPoints[2]);
+    rawPath = approximatePerfectCircle(controlPoints[0], controlPoints[1], controlPoints[2], pixelLength);
   } else if (curveType === 'C') {
     rawPath = approximateCatmull(controlPoints);
   } else {
@@ -238,6 +246,11 @@ export function buildSliderPath(
       total = pixelLength;
       lengths.push(total);
     }
+  }
+
+  if (path.length < 2) {
+    path.push({ x: path[0].x, y: path[0].y });
+    lengths.push(total);
   }
 
   return { path, lengths, totalLength: total };

@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import {
   Play,
   Pause,
@@ -33,7 +33,7 @@ export function formatTimeMs(ms: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-export function TimelineBar({
+export const TimelineBar = memo(function TimelineBar({
   currentTimeMs,
   durationMs,
   isPlaying,
@@ -50,8 +50,33 @@ export function TimelineBar({
   onChangeHitsoundVolume,
 }: TimelineBarProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const strainCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const safeDuration = Math.max(1, durationMs);
   const progress = Math.max(0, Math.min(1, currentTimeMs / safeDuration));
+
+  useEffect(() => {
+    const canvas = strainCanvasRef.current;
+    if (!canvas) return;
+    const w = 480;
+    const h = 44;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, w, h);
+
+    const n = strainPoints.length;
+    if (n === 0) return;
+    const barW = w / n;
+    ctx.fillStyle = 'rgba(244, 169, 196, 0.24)';
+    for (let i = 0; i < n; i++) {
+      const val = Math.max(0.06, Math.min(1, strainPoints[i]));
+      const bh = val * (h - 8);
+      ctx.fillRect(i * barW, h - 2 - bh, Math.max(1, barW - 1), bh);
+    }
+  }, [strainPoints]);
 
   const seekFromClientX = (clientX: number) => {
     const el = trackRef.current;
@@ -75,8 +100,8 @@ export function TimelineBar({
   const rates = [0.5, 0.75, 1, 1.25, 1.5];
 
   return (
-    <div className="border-t border-[#232C3D] bg-[#121721] px-4 py-3 select-none">
-      {/* Interactive strain-graph seekbar */}
+    <div className="border-t border-[#241B21] bg-[#0A080A] px-4 py-3 select-none">
+      {/* Interactive cached-canvas strain-graph seekbar */}
       <div
         ref={trackRef}
         onPointerDown={handlePointerDown}
@@ -87,34 +112,22 @@ export function TimelineBar({
         aria-valuemax={Math.round(safeDuration / 1000)}
         aria-valuenow={Math.round(currentTimeMs / 1000)}
         tabIndex={0}
-        className={`relative h-10 w-full rounded-md bg-[#0B0E14] border border-[#232C3D] overflow-hidden mb-3 ${
-          hasBeatmap ? 'cursor-pointer' : 'opacity-50 cursor-default'
+        className={`relative h-9 w-full rounded-md bg-[#000000] border border-[#241B21] overflow-hidden mb-3 ${
+          hasBeatmap ? 'cursor-pointer' : 'opacity-45 cursor-default'
         }`}
       >
-        {/* Strain bars */}
-        <div className="absolute inset-0 flex items-end gap-[1px] px-0.5 pt-2 pb-0.5 pointer-events-none">
-          {strainPoints.map((val, idx) => {
-            const barFrac = idx / Math.max(1, strainPoints.length - 1);
-            const passed = barFrac <= progress;
-            const hPct = Math.max(6, Math.round(val * 100));
-            return (
-              <div
-                key={idx}
-                className="flex-1 rounded-t-[1px] transition-colors duration-100"
-                style={{
-                  height: `${hPct}%`,
-                  backgroundColor: passed
-                    ? 'rgba(232, 74, 127, 0.72)'
-                    : 'rgba(142, 155, 178, 0.22)',
-                }}
-              />
-            );
-          })}
-        </div>
+        <canvas
+          ref={strainCanvasRef}
+          className="absolute inset-0 w-full h-full pointer-events-none"
+        />
 
-        {/* Playhead line */}
         <div
-          className="absolute top-0 bottom-0 w-[2px] bg-[#E84A7F] pointer-events-none"
+          className="absolute inset-y-0 left-0 bg-[#F4A9C4]/22 pointer-events-none"
+          style={{ width: `${progress * 100}%` }}
+        />
+
+        <div
+          className="absolute top-0 bottom-0 w-[2px] bg-[#F4A9C4] pointer-events-none"
           style={{ left: `${progress * 100}%` }}
         />
       </div>
@@ -127,7 +140,7 @@ export function TimelineBar({
             onClick={onRestart}
             disabled={!hasBeatmap}
             aria-label="В начало"
-            className="h-9 w-9 flex items-center justify-center rounded-md text-[#8E9BB2] hover:text-[#E6EBF5] hover:bg-[#181F2C] disabled:opacity-40 transition-colors cursor-pointer"
+            className="h-9 w-9 flex items-center justify-center rounded-md text-[#B6A3AD] hover:text-[#FAF4F7] hover:bg-[#171115] disabled:opacity-35 transition-colors cursor-pointer"
           >
             <RotateCcw className="w-4 h-4" />
           </button>
@@ -136,7 +149,7 @@ export function TimelineBar({
             onClick={() => onSeek(Math.max(0, currentTimeMs - 5000))}
             disabled={!hasBeatmap}
             aria-label="Назад 5 секунд"
-            className="h-9 w-9 flex items-center justify-center rounded-md text-[#8E9BB2] hover:text-[#E6EBF5] hover:bg-[#181F2C] disabled:opacity-40 transition-colors cursor-pointer"
+            className="h-9 w-9 flex items-center justify-center rounded-md text-[#B6A3AD] hover:text-[#FAF4F7] hover:bg-[#171115] disabled:opacity-35 transition-colors cursor-pointer"
           >
             <SkipBack className="w-4 h-4" />
           </button>
@@ -145,39 +158,37 @@ export function TimelineBar({
             onClick={onTogglePlay}
             disabled={!hasBeatmap}
             aria-label={isPlaying ? 'Пауза' : 'Воспроизвести'}
-            className="h-9 px-4 flex items-center gap-2 rounded-md bg-[#E84A7F] hover:bg-[#F25B8E] text-white text-sm font-medium disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="h-9 w-11 flex items-center justify-center rounded-md bg-[#F4A9C4] hover:bg-[#F9C1D5] text-[#14090E] disabled:opacity-35 transition-colors shrink-0 cursor-pointer"
           >
-            {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-            <span>{isPlaying ? 'Пауза' : 'Играть'}</span>
+            {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
           </button>
           <button
             type="button"
             onClick={() => onSeek(Math.min(safeDuration, currentTimeMs + 5000))}
             disabled={!hasBeatmap}
             aria-label="Вперед 5 секунд"
-            className="h-9 w-9 flex items-center justify-center rounded-md text-[#8E9BB2] hover:text-[#E6EBF5] hover:bg-[#181F2C] disabled:opacity-40 transition-colors cursor-pointer"
+            className="h-9 w-9 flex items-center justify-center rounded-md text-[#B6A3AD] hover:text-[#FAF4F7] hover:bg-[#171115] disabled:opacity-35 transition-colors cursor-pointer"
           >
             <SkipForward className="w-4 h-4" />
           </button>
 
-          <div className="ml-2 font-mono text-xs tabular-nums text-[#E6EBF5] whitespace-nowrap">
+          <div className="ml-2 font-mono text-xs tabular-nums text-[#FAF4F7] whitespace-nowrap">
             <span>{formatTimeMs(currentTimeMs)}</span>
-            <span className="text-[#64728A] mx-1">/</span>
-            <span className="text-[#8E9BB2]">{formatTimeMs(safeDuration)}</span>
+            <span className="text-[#7A6771] mx-1">/</span>
+            <span className="text-[#B6A3AD]">{formatTimeMs(safeDuration)}</span>
           </div>
         </div>
 
-        {/* Speed selector */}
-        <div className="flex items-center gap-1 bg-[#0B0E14] p-0.5 rounded-md border border-[#232C3D]">
+        <div className="flex items-center gap-0.5 bg-[#000000] p-0.5 rounded-md border border-[#241B21]">
           {rates.map((r) => (
             <button
               key={r}
               type="button"
               onClick={() => onChangeRate(r)}
-              className={`px-2 py-1 rounded text-[11px] font-mono tabular-nums transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`px-2.5 py-1 rounded text-[11px] font-mono tabular-nums transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 Math.abs(playbackRate - r) < 0.01
-                  ? 'bg-[#181F2C] text-[#E6EBF5]'
-                  : 'text-[#64728A] hover:text-[#8E9BB2]'
+                  ? 'bg-[#26161E] text-[#F4A9C4]'
+                  : 'text-[#7A6771] hover:text-[#FAF4F7]'
               }`}
             >
               {r}x
@@ -185,16 +196,15 @@ export function TimelineBar({
           ))}
         </div>
 
-        {/* Volume controls */}
-        <div className="hidden sm:flex items-center gap-4 text-xs text-[#8E9BB2]">
+        <div className="hidden sm:flex items-center gap-4 text-xs text-[#B6A3AD]">
           <label className="flex items-center gap-2 whitespace-nowrap">
             <button
               type="button"
               onClick={() => onChangeMusicVolume(musicVolume > 0 ? 0 : 0.65)}
               aria-label="Громкость музыки"
-              className="hover:text-[#E6EBF5] cursor-pointer"
+              className="hover:text-[#F4A9C4] transition-colors cursor-pointer"
             >
-              {musicVolume > 0 ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              {musicVolume > 0 ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
             </button>
             <span className="text-[11px]">Музыка</span>
             <input
@@ -223,4 +233,4 @@ export function TimelineBar({
       </div>
     </div>
   );
-}
+});

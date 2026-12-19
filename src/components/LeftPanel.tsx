@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import {
   Search,
   Upload,
@@ -11,6 +11,7 @@ import {
   AlertCircle,
   Sparkles,
   RefreshCw,
+  X,
 } from 'lucide-react';
 import type {
   ActiveSidebarTab,
@@ -35,15 +36,18 @@ interface LeftPanelProps {
   searchStatus: string;
   searchMirror: string;
   searchResults: MirrorBeatmapSet[];
-  searchSource: string;
   isSearching: boolean;
   searchError: string | null;
   downloadingSetId: number | null;
+  downloadProgress: number | null;
+  downloadLabel: string;
   onSearchQueryChange: (q: string) => void;
   onSearchStatusChange: (s: string) => void;
   onSearchMirrorChange: (m: string) => void;
   onRunSearch: () => void;
+  onCancelSearch: () => void;
   onDownloadBeatmapSet: (set: MirrorBeatmapSet, preferDiffId?: number) => void;
+  onCancelDownload: () => void;
   onSelectDiff: (diff: BeatmapDiffOption) => void;
   onUploadBeatmapFile: (file: File) => void;
   onLoadDemoBeatmap: () => void;
@@ -51,11 +55,14 @@ interface LeftPanelProps {
   replay: ReplayData | null;
   replayLookupInput: string;
   isFetchingReplay: boolean;
+  isLookingUpMap: boolean;
   replayError: string | null;
   onReplayLookupChange: (val: string) => void;
   onFetchReplayByInput: () => void;
+  onCancelReplayFetch: () => void;
   onUploadReplayFile: (file: File) => void;
   onClearReplay: () => void;
+  onFindMapForReplay: () => void;
   // Skins state
   activeSkin: SkinAssets;
   storedSkins: StoredSkinMeta[];
@@ -63,7 +70,7 @@ interface LeftPanelProps {
   skinProgress: { loaded: number; total: number } | null;
   skinMessage: string | null;
   onLoadOfficialSkin: () => void;
-  onUseProceduralSkin: () => void;
+  onCancelSkinLoad: () => void;
   onUploadSkinZip: (file: File) => void;
   onSelectStoredSkin: (id: string) => void;
   onDeleteStoredSkin: (id: string) => void;
@@ -93,7 +100,7 @@ function formatBytes(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
 }
 
-export function LeftPanel(props: LeftPanelProps) {
+export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
   const { activeTab, settings, onUpdateSettings } = props;
   const mapInputRef = useRef<HTMLInputElement | null>(null);
   const replayInputRef = useRef<HTMLInputElement | null>(null);
@@ -105,7 +112,6 @@ export function LeftPanel(props: LeftPanelProps) {
     if (next.has(mod)) {
       next.delete(mod);
     } else {
-      // Handle mutually exclusive pairs
       if (mod === 'HR') next.delete('EZ');
       if (mod === 'EZ') next.delete('HR');
       if (mod === 'DT') {
@@ -125,21 +131,25 @@ export function LeftPanel(props: LeftPanelProps) {
     onUpdateSettings({ mods: Array.from(next) });
   };
 
+  const skinCfg = props.activeSkin.config;
+  const skinPct = props.skinProgress
+    ? Math.max(0, Math.min(100, Math.round((props.skinProgress.loaded / Math.max(1, props.skinProgress.total)) * 100)))
+    : 0;
+  const isExportActive =
+    props.renderJob.status === 'preparing' ||
+    props.renderJob.status === 'rendering' ||
+    props.renderJob.status === 'finalizing';
+
   return (
-    <aside className="flex flex-col h-full bg-[#121721] border-r border-[#232C3D] overflow-hidden">
+    <aside className="flex flex-col h-full bg-[#0A080A] border-r border-[#241B21] overflow-hidden">
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-5">
         {/* ================= MAPS TAB ================= */}
         {activeTab === 'maps' && (
           <>
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="font-[Plus_Jakarta_Sans] text-sm font-semibold text-[#E6EBF5]">
-                  Поиск битмап
-                </h2>
-                <span className="text-[11px] font-mono text-[#64728A]">
-                  {props.searchSource || 'auto'}
-                </span>
-              </div>
+              <h2 className="font-[Plus_Jakarta_Sans] text-sm font-semibold text-[#FAF4F7]">
+                Карты
+              </h2>
 
               <form
                 onSubmit={(e) => {
@@ -149,27 +159,36 @@ export function LeftPanel(props: LeftPanelProps) {
                 className="flex gap-2"
               >
                 <div className="relative flex-1 min-w-0">
-                  <Search className="w-3.5 h-3.5 text-[#64728A] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="w-3.5 h-3.5 text-[#7A6771] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={props.searchQuery}
                     onChange={(e) => props.onSearchQueryChange(e.target.value)}
                     placeholder="Название, артист, маппер..."
-                    className="w-full h-9 pl-8 pr-3 rounded-md bg-[#0B0E14] border border-[#232C3D] text-sm text-[#E6EBF5] placeholder:text-[#64728A] focus:outline-none focus:border-[#E84A7F]"
+                    className="w-full h-9 pl-8 pr-3 rounded-md bg-[#000000] border border-[#241B21] text-xs text-[#FAF4F7] placeholder:text-[#7A6771] focus:outline-none focus:border-[#F4A9C4]"
                   />
                 </div>
-                <button
-                  type="submit"
-                  disabled={props.isSearching}
-                  className="h-9 px-3.5 rounded-md bg-[#181F2C] hover:bg-[#232C3D] border border-[#232C3D] text-xs font-medium text-[#E6EBF5] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {props.isSearching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Найти'}
-                </button>
+                {props.isSearching ? (
+                  <button
+                    type="button"
+                    onClick={props.onCancelSearch}
+                    className="h-9 px-3 flex items-center gap-1 rounded-md bg-[#1A1217] hover:bg-[#2A1A23] border border-[#362731] text-xs font-medium text-[#FAF4F7] whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5 text-[#F28B9E]" />
+                    <span>Стоп</span>
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    className="h-9 px-3.5 rounded-md bg-[#F4A9C4] hover:bg-[#F9C1D5] text-[#14090E] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                  >
+                    Найти
+                  </button>
+                )}
               </form>
 
-              {/* Status & Mirror selectors */}
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1 bg-[#0B0E14] p-0.5 rounded-md border border-[#232C3D]">
+                <div className="flex items-center gap-0.5 bg-[#000000] p-0.5 rounded-md border border-[#241B21]">
                   {[
                     { id: 'ranked', label: 'Ranked' },
                     { id: 'loved', label: 'Loved' },
@@ -181,8 +200,8 @@ export function LeftPanel(props: LeftPanelProps) {
                       onClick={() => props.onSearchStatusChange(item.id)}
                       className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         props.searchStatus === item.id
-                          ? 'bg-[#181F2C] text-[#E6EBF5]'
-                          : 'text-[#64728A] hover:text-[#8E9BB2]'
+                          ? 'bg-[#26161E] text-[#F4A9C4]'
+                          : 'text-[#7A6771] hover:text-[#FAF4F7]'
                       }`}
                     >
                       {item.label}
@@ -194,17 +213,17 @@ export function LeftPanel(props: LeftPanelProps) {
                   value={props.searchMirror}
                   onChange={(e) => props.onSearchMirrorChange(e.target.value)}
                   aria-label="Зеркало карт"
-                  className="h-7 px-2 rounded-md bg-[#0B0E14] border border-[#232C3D] text-[11px] text-[#8E9BB2] focus:outline-none focus:border-[#E84A7F]"
+                  className="h-7 px-2 rounded-md bg-[#000000] border border-[#241B21] text-[11px] text-[#B6A3AD] focus:outline-none focus:border-[#F4A9C4]"
                 >
-                  <option value="auto">Авто (резерв)</option>
+                  <option value="auto">Авто</option>
                   <option value="nerinyan">nerinyan.moe</option>
                   <option value="catboy">catboy.best</option>
                   <option value="osudirect">osu.direct</option>
                 </select>
               </div>
 
-              {/* Local import row */}
-              <div className="flex gap-2">
+              {/* Action block: Upload / Demo */}
+              <div className="grid grid-cols-3 gap-2">
                 <input
                   ref={mapInputRef}
                   type="file"
@@ -219,27 +238,52 @@ export function LeftPanel(props: LeftPanelProps) {
                 <button
                   type="button"
                   onClick={() => mapInputRef.current?.click()}
-                  className="flex-1 h-9 px-3 flex items-center justify-center gap-2 rounded-md bg-[#181F2C] hover:bg-[#232C3D] border border-[#232C3D] text-xs font-medium text-[#E6EBF5] transition-colors whitespace-nowrap cursor-pointer"
+                  className="col-span-2 h-9 px-3 flex items-center justify-center gap-2 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-xs font-medium text-[#FAF4F7] transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  <Upload className="w-3.5 h-3.5" />
+                  <Upload className="w-3.5 h-3.5 text-[#F4A9C4]" />
                   <span>Загрузить .osz / .osu</span>
                 </button>
                 <button
                   type="button"
                   onClick={props.onLoadDemoBeatmap}
                   title="Загрузить встроенную тестовую карту"
-                  className="h-9 px-3 flex items-center justify-center gap-1.5 rounded-md bg-[#0B0E14] hover:bg-[#181F2C] border border-[#232C3D] text-xs text-[#8E9BB2] hover:text-[#E6EBF5] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="h-9 px-2.5 flex items-center justify-center gap-1.5 rounded-md bg-[#000000] hover:bg-[#120E12] border border-[#241B21] text-xs text-[#B6A3AD] hover:text-[#FAF4F7] transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <Sparkles className="w-3.5 h-3.5 text-[#F4A9C4]" />
                   <span>Демо</span>
                 </button>
               </div>
+
+              {/* Active beatmap download progress bar */}
+              {props.downloadingSetId !== null && (
+                <div className="rounded-md bg-[#000000] border border-[#362731] p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[#FAF4F7] truncate">{props.downloadLabel || 'Скачивание .osz…'}</span>
+                    <button
+                      type="button"
+                      onClick={props.onCancelDownload}
+                      className="text-[11px] font-medium text-[#F4A9C4] hover:text-[#F9C1D5] whitespace-nowrap cursor-pointer"
+                    >
+                      Отмена
+                    </button>
+                  </div>
+                  <div className="h-1.5 rounded-sm bg-[#1A1217] overflow-hidden">
+                    {props.downloadProgress !== null ? (
+                      <div
+                        className="h-full bg-[#F4A9C4] transition-transform duration-150 origin-left"
+                        style={{ transform: `scaleX(${Math.max(0.02, Math.min(1, props.downloadProgress))})` }}
+                      />
+                    ) : (
+                      <div className="h-full w-1/3 bg-[#F4A9C4] animate-indeterminate" />
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* Active diff switcher when .osz has multiple diffs */}
             {props.availableDiffs.length > 1 && props.beatmap && (
-              <div className="pt-4 border-t border-[#232C3D] space-y-2">
-                <div className="text-xs font-medium text-[#8E9BB2]">
+              <div className="pt-4 border-t border-[#241B21] space-y-2">
+                <div className="text-xs font-medium text-[#B6A3AD]">
                   Сложность ({props.availableDiffs.length})
                 </div>
                 <div className="space-y-1 max-h-40 overflow-y-auto pr-1">
@@ -252,12 +296,12 @@ export function LeftPanel(props: LeftPanelProps) {
                         onClick={() => props.onSelectDiff(diff)}
                         className={`w-full text-left px-3 py-2 rounded-md border text-xs transition-colors cursor-pointer ${
                           active
-                            ? 'bg-[#181F2C] border-[#E84A7F]/60 text-[#E6EBF5]'
-                            : 'bg-[#0B0E14] border-[#232C3D] text-[#8E9BB2] hover:text-[#E6EBF5] hover:border-[#2E3A50]'
+                            ? 'bg-[#1C1217] border-[#F4A9C4]/60 text-[#FAF4F7]'
+                            : 'bg-[#000000] border-[#241B21] text-[#B6A3AD] hover:text-[#FAF4F7] hover:border-[#362731]'
                         }`}
                       >
                         <div className="font-medium truncate">{diff.version}</div>
-                        <div className="text-[11px] font-mono tabular-nums text-[#64728A] mt-0.5">
+                        <div className="text-[11px] font-mono tabular-nums text-[#7A6771] mt-0.5">
                           AR {diff.ar.toFixed(1)} · CS {diff.cs.toFixed(1)} · OD {diff.od.toFixed(1)} ·{' '}
                           {diff.hitObjectCount} нот
                         </div>
@@ -268,30 +312,28 @@ export function LeftPanel(props: LeftPanelProps) {
               </div>
             )}
 
-            {/* Search errors */}
             {props.searchError && (
-              <div className="flex items-start gap-2 p-3 rounded-md bg-[#F43F5E]/10 border border-[#F43F5E]/25 text-xs text-[#FCA5A5]">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div className="flex items-start gap-2 p-3 rounded-md bg-[#2A1118] border border-[#F28B9E]/30 text-xs text-[#F9C7D1]">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#F28B9E]" />
                 <span>{props.searchError}</span>
               </div>
             )}
 
-            {/* Search results */}
-            <div className="pt-2 border-t border-[#232C3D] space-y-2.5">
+            <div className="pt-2 border-t border-[#241B21] space-y-2.5">
               {props.isSearching && props.searchResults.length === 0 && (
                 <div className="space-y-2">
                   {[0, 1, 2, 3].map((i) => (
                     <div
                       key={i}
-                      className="h-20 rounded-md bg-[#0B0E14] border border-[#232C3D] animate-pulse"
+                      className="h-20 rounded-md bg-[#000000] border border-[#241B21] animate-pulse"
                     />
                   ))}
                 </div>
               )}
 
               {!props.isSearching && props.searchResults.length === 0 && !props.searchError && (
-                <div className="py-6 text-center text-xs text-[#64728A]">
-                  Введи запрос или нажми «Найти», чтобы загрузить список карт с зеркал.
+                <div className="py-6 text-center text-xs text-[#7A6771]">
+                  Ничего не найдено. Попробуй другой запрос или зеркало.
                 </div>
               )}
 
@@ -307,9 +349,9 @@ export function LeftPanel(props: LeftPanelProps) {
                     type="button"
                     disabled={isDownloading}
                     onClick={() => props.onDownloadBeatmapSet(set)}
-                    className="w-full text-left group rounded-md overflow-hidden border border-[#232C3D] hover:border-[#2E3A50] bg-[#0B0E14] transition-colors cursor-pointer disabled:opacity-70"
+                    className="w-full text-left group rounded-md overflow-hidden border border-[#241B21] hover:border-[#F4A9C4]/50 bg-[#000000] transition-colors cursor-pointer disabled:opacity-75"
                   >
-                    <div className="relative h-14 w-full overflow-hidden bg-gradient-to-br from-[#181F2C] to-[#0B0E14]">
+                    <div className="relative h-14 w-full overflow-hidden bg-[#120E12]">
                       {!coverBroken && (
                         <img
                           src={set.coverUrl}
@@ -318,33 +360,33 @@ export function LeftPanel(props: LeftPanelProps) {
                           onError={() =>
                             setFailedCovers((prev) => new Set(prev).add(set.id))
                           }
-                          className="w-full h-full object-cover opacity-55 group-hover:opacity-75 transition-opacity"
+                          className="w-full h-full object-cover opacity-50 group-hover:opacity-70 transition-opacity"
                         />
                       )}
-                      <div className="absolute inset-0 bg-gradient-to-r from-[#0B0E14]/95 via-[#0B0E14]/70 to-[#0B0E14]/45" />
+                      <div className="absolute inset-0 bg-gradient-to-r from-[#000000]/95 via-[#000000]/70 to-[#000000]/45" />
                       <div className="absolute inset-0 px-3 py-2 flex items-center justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold text-[#E6EBF5] truncate">
+                          <div className="text-xs font-semibold text-[#FAF4F7] truncate">
                             {set.title}
                           </div>
-                          <div className="text-[11px] text-[#8E9BB2] truncate">
+                          <div className="text-[11px] text-[#B6A3AD] truncate">
                             {set.artist} · {set.creator}
                           </div>
                         </div>
-                        <div className="shrink-0 text-[#8E9BB2] group-hover:text-[#E84A7F]">
+                        <div className="shrink-0 text-[#B6A3AD] group-hover:text-[#F4A9C4]">
                           {isDownloading ? (
-                            <Loader2 className="w-4 h-4 animate-spin text-[#E84A7F]" />
+                            <Loader2 className="w-4 h-4 animate-spin text-[#F4A9C4]" />
                           ) : (
                             <Download className="w-4 h-4" />
                           )}
                         </div>
                       </div>
                     </div>
-                    <div className="px-3 py-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-[#64728A]">
+                    <div className="px-3 py-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-[#7A6771]">
                       <span>
                         {set.status} · {Math.round(set.bpm)} BPM · {set.beatmaps.length} diff
                       </span>
-                      <span>
+                      <span className="text-[#B6A3AD]">
                         {minStar.toFixed(1)}–{maxStar.toFixed(1)}★
                       </span>
                     </div>
@@ -359,12 +401,9 @@ export function LeftPanel(props: LeftPanelProps) {
         {activeTab === 'replay' && (
           <>
             <div className="space-y-3">
-              <h2 className="font-[Plus_Jakarta_Sans] text-sm font-semibold text-[#E6EBF5]">
-                Реплей osu!droid
+              <h2 className="font-[Plus_Jakarta_Sans] text-sm font-semibold text-[#FAF4F7]">
+                Реплей
               </h2>
-              <p className="text-xs text-[#8E9BB2] leading-relaxed">
-                Реплей опционален. Без него используется плавный Auto-бот. Если загрузить только реплей, карта найдётся автоматически по MD5.
-              </p>
 
               <form
                 onSubmit={(e) => {
@@ -378,19 +417,25 @@ export function LeftPanel(props: LeftPanelProps) {
                   value={props.replayLookupInput}
                   onChange={(e) => props.onReplayLookupChange(e.target.value)}
                   placeholder="Score ID или ссылка osudroid.moe"
-                  className="flex-1 min-w-0 h-9 px-3 rounded-md bg-[#0B0E14] border border-[#232C3D] text-xs font-mono text-[#E6EBF5] placeholder:text-[#64728A] placeholder:font-sans focus:outline-none focus:border-[#E84A7F]"
+                  className="flex-1 min-w-0 h-9 px-3 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] placeholder:text-[#7A6771] placeholder:font-sans focus:outline-none focus:border-[#F4A9C4]"
                 />
-                <button
-                  type="submit"
-                  disabled={props.isFetchingReplay}
-                  className="h-9 px-3.5 rounded-md bg-[#181F2C] hover:bg-[#232C3D] border border-[#232C3D] text-xs font-medium text-[#E6EBF5] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                >
-                  {props.isFetchingReplay ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    'Загрузить'
-                  )}
-                </button>
+                {props.isFetchingReplay ? (
+                  <button
+                    type="button"
+                    onClick={props.onCancelReplayFetch}
+                    className="h-9 px-3 flex items-center gap-1 rounded-md bg-[#1A1217] hover:bg-[#2A1A23] border border-[#362731] text-xs font-medium text-[#FAF4F7] whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5 text-[#F28B9E]" />
+                    <span>Стоп</span>
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    className="h-9 px-3.5 rounded-md bg-[#F4A9C4] hover:bg-[#F9C1D5] text-[#14090E] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                  >
+                    Загрузить
+                  </button>
+                )}
               </form>
 
               <input
@@ -407,31 +452,31 @@ export function LeftPanel(props: LeftPanelProps) {
               <button
                 type="button"
                 onClick={() => replayInputRef.current?.click()}
-                className="w-full h-9 px-3 flex items-center justify-center gap-2 rounded-md bg-[#181F2C] hover:bg-[#232C3D] border border-[#232C3D] text-xs font-medium text-[#E6EBF5] transition-colors cursor-pointer"
+                className="w-full h-9 px-3 flex items-center justify-center gap-2 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-xs font-medium text-[#FAF4F7] transition-colors cursor-pointer"
               >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Открыть локальный .odr / .osr</span>
+                <Upload className="w-3.5 h-3.5 text-[#F4A9C4]" />
+                <span>Открыть .odr / .osr файл</span>
               </button>
 
               {props.replayError && (
-                <div className="flex items-start gap-2 p-3 rounded-md bg-[#F43F5E]/10 border border-[#F43F5E]/25 text-xs text-[#FCA5A5]">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="flex items-start gap-2 p-3 rounded-md bg-[#2A1118] border border-[#F28B9E]/30 text-xs text-[#F9C7D1]">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#F28B9E]" />
                   <span>{props.replayError}</span>
                 </div>
               )}
             </div>
 
-            <div className="pt-4 border-t border-[#232C3D] space-y-3">
+            <div className="pt-4 border-t border-[#241B21] space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[#8E9BB2]">Режим курсора</span>
-                <div className="flex items-center gap-1 bg-[#0B0E14] p-0.5 rounded-md border border-[#232C3D]">
+                <span className="text-xs font-medium text-[#B6A3AD]">Режим курсора</span>
+                <div className="flex items-center gap-0.5 bg-[#000000] p-0.5 rounded-md border border-[#241B21]">
                   <button
                     type="button"
                     onClick={() => onUpdateSettings({ useReplay: false })}
                     className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
                       !settings.useReplay || !props.replay
-                        ? 'bg-[#181F2C] text-[#E6EBF5]'
-                        : 'text-[#64728A]'
+                        ? 'bg-[#26161E] text-[#F4A9C4]'
+                        : 'text-[#7A6771] hover:text-[#FAF4F7]'
                     }`}
                   >
                     Auto
@@ -442,8 +487,8 @@ export function LeftPanel(props: LeftPanelProps) {
                     onClick={() => onUpdateSettings({ useReplay: true })}
                     className={`px-2.5 py-1 rounded text-[11px] font-medium disabled:opacity-40 cursor-pointer ${
                       settings.useReplay && props.replay
-                        ? 'bg-[#E84A7F] text-white'
-                        : 'text-[#64728A]'
+                        ? 'bg-[#F4A9C4] text-[#14090E]'
+                        : 'text-[#7A6771] hover:text-[#FAF4F7]'
                     }`}
                   >
                     Реплей
@@ -452,13 +497,13 @@ export function LeftPanel(props: LeftPanelProps) {
               </div>
 
               {props.replay ? (
-                <div className="rounded-md bg-[#0B0E14] border border-[#232C3D] p-3.5 space-y-3">
+                <div className="rounded-md bg-[#000000] border border-[#241B21] p-3.5 space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[#E6EBF5] truncate">
+                      <div className="text-sm font-semibold text-[#FAF4F7] truncate">
                         {props.replay.playerName}
                       </div>
-                      <div className="text-[11px] text-[#64728A] truncate mt-0.5">
+                      <div className="text-[11px] text-[#7A6771] truncate mt-0.5">
                         {props.replay.format.toUpperCase()} v{props.replay.version} · {props.replay.sourceLabel}
                       </div>
                     </div>
@@ -466,46 +511,78 @@ export function LeftPanel(props: LeftPanelProps) {
                       type="button"
                       onClick={props.onClearReplay}
                       aria-label="Убрать реплей"
-                      className="p-1.5 rounded text-[#64728A] hover:text-[#F43F5E] hover:bg-[#181F2C] cursor-pointer"
+                      className="p-1.5 rounded text-[#7A6771] hover:text-[#F28B9E] hover:bg-[#1A1217] cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-y-2 gap-x-3 text-xs pt-2 border-t border-[#232C3D]">
+                  <div className="grid grid-cols-2 gap-y-2 gap-x-3 text-xs pt-2 border-t border-[#241B21]">
                     <div>
-                      <div className="text-[11px] text-[#64728A]">Счёт</div>
-                      <div className="font-mono tabular-nums text-[#E6EBF5]">
+                      <div className="text-[11px] text-[#7A6771]">Счёт</div>
+                      <div className="font-mono tabular-nums text-[#FAF4F7]">
                         {props.replay.stats.score.toLocaleString('ru-RU')}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-[#64728A]">Точность</div>
-                      <div className="font-mono tabular-nums text-[#E6EBF5]">
+                      <div className="text-[11px] text-[#7A6771]">Точность</div>
+                      <div className="font-mono tabular-nums text-[#F4A9C4]">
                         {(props.replay.stats.accuracy * 100).toFixed(2)}%
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-[#64728A]">Комбо</div>
-                      <div className="font-mono tabular-nums text-[#E6EBF5]">
+                      <div className="text-[11px] text-[#7A6771]">Комбо</div>
+                      <div className="font-mono tabular-nums text-[#FAF4F7]">
                         {props.replay.stats.maxCombo}x
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-[#64728A]">Кадры / Пальцы</div>
-                      <div className="font-mono tabular-nums text-[#E6EBF5]">
+                      <div className="text-[11px] text-[#7A6771]">Кадры / Пальцы</div>
+                      <div className="font-mono tabular-nums text-[#FAF4F7]">
                         {props.replay.frames.length} · {props.replay.pointerCount}
                       </div>
                     </div>
                   </div>
 
-                  <div className="text-[11px] font-mono tabular-nums text-[#8E9BB2] pt-2 border-t border-[#232C3D]">
-                    300: {props.replay.stats.count300} · 100: {props.replay.stats.count100} · 50:{' '}
-                    {props.replay.stats.count50} · X: {props.replay.stats.countMiss}
+                  <div className="text-[11px] font-mono tabular-nums text-[#B6A3AD] pt-2 border-t border-[#241B21] flex items-center justify-between gap-2">
+                    <span>
+                      300: {props.replay.stats.count300} · 100: {props.replay.stats.count100} · 50:{' '}
+                      {props.replay.stats.count50} · X: {props.replay.stats.countMiss}
+                    </span>
+                    {props.replay.stats.unstableRate > 0 && (
+                      <span className="text-[#FAF4F7]">
+                        {props.replay.stats.unstableRate.toFixed(1)} UR
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="pt-2 border-t border-[#241B21] space-y-2">
+                    <div className="text-[11px] text-[#B6A3AD] truncate" title={props.replay.mapName}>
+                      {props.replay.mapName}
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono text-[#7A6771]">
+                        {props.beatmap &&
+                        props.replay.beatmapMd5 &&
+                        props.beatmap.metadata.md5.toLowerCase() === props.replay.beatmapMd5.toLowerCase()
+                          ? 'MD5 совпадает'
+                          : props.replay.beatmapMd5
+                            ? `MD5 ${props.replay.beatmapMd5.slice(0, 8)}…`
+                            : 'Нет MD5'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={props.isLookingUpMap}
+                        onClick={props.onFindMapForReplay}
+                        className="px-2.5 py-1 rounded bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-[11px] text-[#FAF4F7] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                      >
+                        {props.isLookingUpMap ? 'Поиск…' : 'Найти карту'}
+                      </button>
+                    </div>
                   </div>
                 </div>
               ) : (
-                <div className="py-5 text-center text-xs text-[#64728A] border border-dashed border-[#232C3D] rounded-md">
+                <div className="py-6 text-center text-xs text-[#7A6771] border border-dashed border-[#241B21] rounded-md">
                   Реплей не загружен — активен Auto-бот.
                 </div>
               )}
@@ -517,39 +594,76 @@ export function LeftPanel(props: LeftPanelProps) {
         {activeTab === 'skins' && (
           <>
             <div className="space-y-3">
-              <h2 className="font-[Plus_Jakarta_Sans] text-sm font-semibold text-[#E6EBF5]">
-                Ассеты и скины
+              <h2 className="font-[Plus_Jakarta_Sans] text-sm font-semibold text-[#FAF4F7]">
+                Скины
               </h2>
-              <div className="rounded-md bg-[#0B0E14] border border-[#232C3D] p-3 text-xs space-y-1">
-                <div className="font-medium text-[#E6EBF5]">{props.activeSkin.name}</div>
-                <div className="text-[11px] font-mono tabular-nums text-[#64728A]">
+
+              <div className="rounded-md bg-[#000000] border border-[#241B21] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-medium text-xs text-[#FAF4F7] truncate">{props.activeSkin.name}</div>
+                  <div className="text-[11px] font-mono text-[#F4A9C4] shrink-0">
+                    {skinCfg.hasSkinJson && skinCfg.hasSkinIni
+                      ? 'ini + json'
+                      : skinCfg.hasSkinJson
+                        ? 'skin.json'
+                        : skinCfg.hasSkinIni
+                          ? 'skin.ini'
+                          : 'встроенный'}
+                  </div>
+                </div>
+
+                <div className="text-[11px] font-mono tabular-nums text-[#B6A3AD]">
                   Текстур: {props.activeSkin.loadedImageCount} · Звуков: {props.activeSkin.loadedSoundCount}
+                </div>
+
+                {skinCfg.comboColors && skinCfg.comboColors.length > 0 && (
+                  <div className="flex items-center gap-1.5 pt-1">
+                    {skinCfg.comboColors.slice(0, 8).map((c, idx) => (
+                      <span
+                        key={`${c}-${idx}`}
+                        title={c}
+                        className="w-4 h-4 rounded-sm border border-[#362731]"
+                        style={{ backgroundColor: c }}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[#7A6771] pt-1 border-t border-[#241B21]">
+                  <span>Курсор: {skinCfg.cursorRotate ? 'вращ.' : 'стат.'}</span>
+                  <span>Kiai: {skinCfg.disableKiai ? 'выкл' : 'вкл'}</span>
+                  <span>Слайдер: {skinCfg.sliderFollowComboColor === false ? 'свой цвет' : 'комбо'}</span>
+                  {skinCfg.limitComboTextLength && <span>Combo: 1 цифра</span>}
                 </div>
               </div>
 
               {props.isLoadingSkin && props.skinProgress && (
-                <div className="space-y-1.5">
-                  <div className="flex justify-between text-[11px] font-mono tabular-nums text-[#8E9BB2]">
-                    <span>Загрузка из osudroid/osu-droid</span>
-                    <span>
-                      {props.skinProgress.loaded}/{props.skinProgress.total}
+                <div className="rounded-md bg-[#000000] border border-[#362731] p-3 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-[#B6A3AD]">
+                    <span>Загрузка ассетов</span>
+                    <span className="text-[#F4A9C4]">
+                      {props.skinProgress.loaded}/{props.skinProgress.total} ({skinPct}%)
                     </span>
                   </div>
-                  <div className="h-1.5 rounded bg-[#0B0E14] overflow-hidden">
+                  <div className="h-1.5 rounded-sm bg-[#1A1217] overflow-hidden">
                     <div
-                      className="h-full bg-[#E84A7F] transition-all duration-150"
-                      style={{
-                        width: `${Math.round(
-                          (props.skinProgress.loaded / Math.max(1, props.skinProgress.total)) * 100,
-                        )}%`,
-                      }}
+                      className="h-full bg-[#F4A9C4] transition-transform duration-150 origin-left"
+                      style={{ transform: `scaleX(${Math.max(0.01, skinPct / 100)})` }}
                     />
                   </div>
+                  <button
+                    type="button"
+                    onClick={props.onCancelSkinLoad}
+                    className="w-full h-8 px-3 flex items-center justify-center gap-1.5 rounded-md bg-[#1A1217] hover:bg-[#2A1A23] border border-[#362731] text-xs font-medium text-[#FAF4F7] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5 text-[#F28B9E]" />
+                    <span>Отменить загрузку</span>
+                  </button>
                 </div>
               )}
 
               {props.skinMessage && (
-                <div className="text-xs text-[#8E9BB2]">{props.skinMessage}</div>
+                <div className="text-xs text-[#B6A3AD]">{props.skinMessage}</div>
               )}
 
               <div className="space-y-2">
@@ -557,14 +671,18 @@ export function LeftPanel(props: LeftPanelProps) {
                   type="button"
                   disabled={props.isLoadingSkin}
                   onClick={props.onLoadOfficialSkin}
-                  className="w-full h-9 px-3 flex items-center justify-center gap-2 rounded-md bg-[#181F2C] hover:bg-[#232C3D] border border-[#232C3D] text-xs font-medium text-[#E6EBF5] disabled:opacity-50 cursor-pointer"
+                  className="w-full h-9 px-3 flex items-center justify-center gap-2 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-xs font-medium text-[#FAF4F7] disabled:opacity-50 cursor-pointer transition-colors"
                 >
                   {props.isLoadingSkin ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F4A9C4]" />
                   ) : (
-                    <RefreshCw className="w-3.5 h-3.5" />
+                    <RefreshCw className="w-3.5 h-3.5 text-[#F4A9C4]" />
                   )}
-                  <span>Загрузить ассеты osudroid/osu-droid</span>
+                  <span>
+                    {props.activeSkin.id === 'osudroid-official'
+                      ? 'Обновить osudroid/osu-droid'
+                      : 'Загрузить osudroid/osu-droid'}
+                  </span>
                 </button>
 
                 <input
@@ -581,29 +699,17 @@ export function LeftPanel(props: LeftPanelProps) {
                 <button
                   type="button"
                   onClick={() => skinInputRef.current?.click()}
-                  className="w-full h-9 px-3 flex items-center justify-center gap-2 rounded-md bg-[#0B0E14] hover:bg-[#181F2C] border border-[#232C3D] text-xs font-medium text-[#E6EBF5] cursor-pointer"
+                  className="w-full h-9 px-3 flex items-center justify-center gap-2 rounded-md bg-[#000000] hover:bg-[#120E12] border border-[#241B21] text-xs font-medium text-[#FAF4F7] cursor-pointer"
                 >
-                  <Upload className="w-3.5 h-3.5" />
+                  <Upload className="w-3.5 h-3.5 text-[#F4A9C4]" />
                   <span>Импорт скина (.zip / .osk)</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={props.onUseProceduralSkin}
-                  className={`w-full h-9 px-3 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
-                    props.activeSkin.id === 'procedural'
-                      ? 'bg-[#181F2C] border-[#E84A7F]/60 text-[#E6EBF5]'
-                      : 'bg-[#0B0E14] border-[#232C3D] text-[#8E9BB2] hover:text-[#E6EBF5]'
-                  }`}
-                >
-                  Векторный студийный скин
                 </button>
               </div>
             </div>
 
             {props.storedSkins.length > 0 && (
-              <div className="pt-4 border-t border-[#232C3D] space-y-2">
-                <div className="text-xs font-medium text-[#8E9BB2]">Сохранённые скины</div>
+              <div className="pt-4 border-t border-[#241B21] space-y-2">
+                <div className="text-xs font-medium text-[#B6A3AD]">Сохранённые скины</div>
                 <div className="space-y-1.5">
                   {props.storedSkins.map((sk) => {
                     const active = props.activeSkin.id === sk.id;
@@ -612,17 +718,17 @@ export function LeftPanel(props: LeftPanelProps) {
                         key={sk.id}
                         className={`flex items-center justify-between gap-2 px-3 py-2 rounded-md border text-xs ${
                           active
-                            ? 'bg-[#181F2C] border-[#E84A7F]/60 text-[#E6EBF5]'
-                            : 'bg-[#0B0E14] border-[#232C3D] text-[#8E9BB2]'
+                            ? 'bg-[#1C1217] border-[#F4A9C4]/60 text-[#FAF4F7]'
+                            : 'bg-[#000000] border-[#241B21] text-[#B6A3AD]'
                         }`}
                       >
                         <button
                           type="button"
                           onClick={() => props.onSelectStoredSkin(sk.id)}
-                          className="flex-1 text-left truncate cursor-pointer hover:text-[#E6EBF5]"
+                          className="flex-1 text-left truncate cursor-pointer hover:text-[#FAF4F7]"
                         >
                           <div className="font-medium truncate">{sk.name}</div>
-                          <div className="text-[11px] font-mono text-[#64728A]">
+                          <div className="text-[11px] font-mono text-[#7A6771]">
                             {sk.fileCount} файлов
                           </div>
                         </button>
@@ -630,7 +736,7 @@ export function LeftPanel(props: LeftPanelProps) {
                           type="button"
                           onClick={() => props.onDeleteStoredSkin(sk.id)}
                           aria-label="Удалить скин"
-                          className="p-1.5 text-[#64728A] hover:text-[#F43F5E] cursor-pointer"
+                          className="p-1.5 text-[#7A6771] hover:text-[#F28B9E] cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -647,8 +753,8 @@ export function LeftPanel(props: LeftPanelProps) {
         {activeTab === 'settings' && (
           <>
             <div className="space-y-3">
-              <h2 className="font-[Plus_Jakarta_Sans] text-sm font-semibold text-[#E6EBF5]">
-                Моды и сцена
+              <h2 className="font-[Plus_Jakarta_Sans] text-sm font-semibold text-[#FAF4F7]">
+                Настройки и моды
               </h2>
               <div className="grid grid-cols-4 gap-1.5">
                 {MOD_LIST.map((m) => {
@@ -658,10 +764,10 @@ export function LeftPanel(props: LeftPanelProps) {
                       key={m.key}
                       type="button"
                       onClick={() => toggleMod(m.key)}
-                      className={`h-8 rounded-md font-mono text-xs font-medium border transition-colors cursor-pointer ${
+                      className={`h-8 rounded-md font-mono text-xs font-semibold border transition-colors cursor-pointer ${
                         active
-                          ? 'bg-[#E84A7F] border-[#E84A7F] text-white'
-                          : 'bg-[#0B0E14] border-[#232C3D] text-[#8E9BB2] hover:text-[#E6EBF5]'
+                          ? 'bg-[#F4A9C4] border-[#F4A9C4] text-[#14090E]'
+                          : 'bg-[#000000] border-[#241B21] text-[#B6A3AD] hover:text-[#FAF4F7] hover:border-[#362731]'
                       }`}
                     >
                       {m.label}
@@ -671,11 +777,11 @@ export function LeftPanel(props: LeftPanelProps) {
               </div>
             </div>
 
-            <div className="pt-4 border-t border-[#232C3D] space-y-4">
+            <div className="pt-4 border-t border-[#241B21] space-y-4">
               <label className="block space-y-1.5">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#8E9BB2]">Затемнение фона</span>
-                  <span className="font-mono tabular-nums text-[#E6EBF5]">
+                  <span className="text-[#B6A3AD]">Затемнение фона</span>
+                  <span className="font-mono tabular-nums text-[#F4A9C4]">
                     {Math.round(settings.backgroundDim * 100)}%
                   </span>
                 </div>
@@ -692,8 +798,8 @@ export function LeftPanel(props: LeftPanelProps) {
 
               <label className="block space-y-1.5">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#8E9BB2]">Размер курсора</span>
-                  <span className="font-mono tabular-nums text-[#E6EBF5]">
+                  <span className="text-[#B6A3AD]">Размер курсора</span>
+                  <span className="font-mono tabular-nums text-[#F4A9C4]">
                     {settings.cursorSize.toFixed(2)}x
                   </span>
                 </div>
@@ -710,8 +816,8 @@ export function LeftPanel(props: LeftPanelProps) {
 
               <label className="block space-y-1.5">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#8E9BB2]">Длина шлейфа</span>
-                  <span className="font-mono tabular-nums text-[#E6EBF5]">
+                  <span className="text-[#B6A3AD]">Длина шлейфа</span>
+                  <span className="font-mono tabular-nums text-[#F4A9C4]">
                     {settings.cursorTrailLength}
                   </span>
                 </div>
@@ -727,27 +833,27 @@ export function LeftPanel(props: LeftPanelProps) {
               </label>
             </div>
 
-            <div className="pt-4 border-t border-[#232C3D] space-y-2.5">
-              <div className="text-xs font-medium text-[#8E9BB2]">Отображение элементов</div>
+            <div className="pt-4 border-t border-[#241B21] space-y-2.5">
+              <div className="text-xs font-medium text-[#B6A3AD]">Элементы GameScene</div>
               {[
-                { key: 'showHud' as const, label: 'Интерфейс (счёт, комбо, точность)' },
+                { key: 'showHud' as const, label: 'HUD (счёт, HP, ранг, комбо)' },
                 { key: 'showKeyOverlay' as const, label: 'Оверлей нажатий (K1 / K2)' },
-                { key: 'showHitErrorBar' as const, label: 'Линейка нестабильности (UR)' },
+                { key: 'showHitErrorBar' as const, label: 'Линейка точности (UR)' },
                 { key: 'showFollowPoints' as const, label: 'Направляющие точки' },
-                { key: 'showHitBursts' as const, label: 'Вспышки попаданий (300/100/50)' },
+                { key: 'showHitBursts' as const, label: 'Оценки 300 / 100 / 50 / X' },
                 { key: 'snakingSliders' as const, label: 'Выдвижение слайдеров' },
                 { key: 'showTouchRipples' as const, label: 'Волны касаний (мультитач)' },
               ].map((item) => (
                 <label
                   key={item.key}
-                  className="flex items-center justify-between gap-3 py-1 text-xs text-[#E6EBF5] cursor-pointer"
+                  className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer"
                 >
                   <span>{item.label}</span>
                   <input
                     type="checkbox"
                     checked={settings[item.key]}
                     onChange={(e) => onUpdateSettings({ [item.key]: e.target.checked })}
-                    className="w-4 h-4 accent-[#E84A7F] rounded"
+                    className="w-4 h-4 accent-[#F4A9C4] rounded"
                   />
                 </label>
               ))}
@@ -759,16 +865,13 @@ export function LeftPanel(props: LeftPanelProps) {
         {activeTab === 'export' && (
           <>
             <div className="space-y-3">
-              <h2 className="font-[Plus_Jakarta_Sans] text-sm font-semibold text-[#E6EBF5]">
+              <h2 className="font-[Plus_Jakarta_Sans] text-sm font-semibold text-[#FAF4F7]">
                 Экспорт видео
               </h2>
-              <p className="text-xs text-[#8E9BB2] leading-relaxed">
-                Рендерится локально в браузере с музыкой и хитсаундами. При поддержке WebCodecs создаётся покадровый MP4 без пропусков, иначе — WebM.
-              </p>
 
               <div className="grid grid-cols-2 gap-2.5">
                 <label className="space-y-1">
-                  <span className="text-[11px] text-[#8E9BB2]">Разрешение</span>
+                  <span className="text-[11px] text-[#B6A3AD]">Разрешение</span>
                   <select
                     value={settings.exportHeight}
                     onChange={(e) => {
@@ -778,7 +881,7 @@ export function LeftPanel(props: LeftPanelProps) {
                         exportWidth: Math.round((h * 16) / 9),
                       });
                     }}
-                    className="w-full h-9 px-2.5 rounded-md bg-[#0B0E14] border border-[#232C3D] text-xs font-mono text-[#E6EBF5]"
+                    className="w-full h-9 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] focus:outline-none focus:border-[#F4A9C4]"
                   >
                     <option value={720}>720p HD</option>
                     <option value={1080}>1080p Full HD</option>
@@ -787,13 +890,13 @@ export function LeftPanel(props: LeftPanelProps) {
                 </label>
 
                 <label className="space-y-1">
-                  <span className="text-[11px] text-[#8E9BB2]">Частота кадров</span>
+                  <span className="text-[11px] text-[#B6A3AD]">Частота кадров</span>
                   <select
                     value={settings.exportFps}
                     onChange={(e) =>
                       onUpdateSettings({ exportFps: Number(e.target.value) as 30 | 60 | 120 })
                     }
-                    className="w-full h-9 px-2.5 rounded-md bg-[#0B0E14] border border-[#232C3D] text-xs font-mono text-[#E6EBF5]"
+                    className="w-full h-9 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] focus:outline-none focus:border-[#F4A9C4]"
                   >
                     <option value={30}>30 FPS</option>
                     <option value={60}>60 FPS</option>
@@ -802,7 +905,7 @@ export function LeftPanel(props: LeftPanelProps) {
                 </label>
 
                 <label className="space-y-1">
-                  <span className="text-[11px] text-[#8E9BB2]">Пропорции</span>
+                  <span className="text-[11px] text-[#B6A3AD]">Пропорции</span>
                   <select
                     value={settings.exportAspect}
                     onChange={(e) =>
@@ -810,7 +913,7 @@ export function LeftPanel(props: LeftPanelProps) {
                         exportAspect: e.target.value as '16:9' | '4:3' | '9:16',
                       })
                     }
-                    className="w-full h-9 px-2.5 rounded-md bg-[#0B0E14] border border-[#232C3D] text-xs font-mono text-[#E6EBF5]"
+                    className="w-full h-9 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] focus:outline-none focus:border-[#F4A9C4]"
                   >
                     <option value="16:9">16:9 (YouTube)</option>
                     <option value="4:3">4:3 (Classic)</option>
@@ -819,7 +922,7 @@ export function LeftPanel(props: LeftPanelProps) {
                 </label>
 
                 <label className="space-y-1">
-                  <span className="text-[11px] text-[#8E9BB2]">Формат</span>
+                  <span className="text-[11px] text-[#B6A3AD]">Формат</span>
                   <select
                     value={settings.exportFormat}
                     onChange={(e) =>
@@ -827,7 +930,7 @@ export function LeftPanel(props: LeftPanelProps) {
                         exportFormat: e.target.value as 'auto' | 'mp4' | 'webm',
                       })
                     }
-                    className="w-full h-9 px-2.5 rounded-md bg-[#0B0E14] border border-[#232C3D] text-xs font-mono text-[#E6EBF5]"
+                    className="w-full h-9 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] focus:outline-none focus:border-[#F4A9C4]"
                   >
                     <option value="auto">Авто (MP4/WebM)</option>
                     <option value="mp4">MP4 (H.264)</option>
@@ -838,8 +941,8 @@ export function LeftPanel(props: LeftPanelProps) {
 
               <label className="block space-y-1.5 pt-1">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#8E9BB2]">Битрейт видео</span>
-                  <span className="font-mono tabular-nums text-[#E6EBF5]">
+                  <span className="text-[#B6A3AD]">Битрейт видео</span>
+                  <span className="font-mono tabular-nums text-[#F4A9C4]">
                     {settings.exportBitrateMbps} Мбит/с
                   </span>
                 </div>
@@ -856,7 +959,7 @@ export function LeftPanel(props: LeftPanelProps) {
                 />
               </label>
 
-              <label className="flex items-center justify-between gap-2 text-xs text-[#E6EBF5] cursor-pointer py-1">
+              <label className="flex items-center justify-between gap-2 text-xs text-[#FAF4F7] cursor-pointer py-1">
                 <span>Включить музыку и хитсаунды</span>
                 <input
                   type="checkbox"
@@ -864,38 +967,35 @@ export function LeftPanel(props: LeftPanelProps) {
                   onChange={(e) =>
                     onUpdateSettings({ exportIncludeAudio: e.target.checked })
                   }
-                  className="w-4 h-4 accent-[#E84A7F]"
+                  className="w-4 h-4 accent-[#F4A9C4]"
                 />
               </label>
             </div>
 
-            {/* Render Action / Progress */}
-            <div className="pt-4 border-t border-[#232C3D] space-y-3">
-              {props.renderJob.status === 'preparing' ||
-              props.renderJob.status === 'rendering' ||
-              props.renderJob.status === 'finalizing' ? (
-                <div className="space-y-3 rounded-md bg-[#0B0E14] border border-[#232C3D] p-3.5">
+            <div className="pt-4 border-t border-[#241B21] space-y-3">
+              {isExportActive ? (
+                <div className="space-y-3 rounded-md bg-[#000000] border border-[#362731] p-3.5">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-[#E6EBF5]">
+                    <span className="font-medium text-[#FAF4F7]">
                       {props.renderJob.status === 'preparing'
                         ? 'Подготовка...'
                         : props.renderJob.status === 'finalizing'
                           ? 'Сохранение контейнера...'
                           : 'Идёт рендеринг'}
                     </span>
-                    <span className="font-mono tabular-nums text-[#E84A7F]">
+                    <span className="font-mono tabular-nums text-[#F4A9C4] font-semibold">
                       {Math.round(props.renderJob.progress * 100)}%
                     </span>
                   </div>
 
-                  <div className="h-2 rounded bg-[#181F2C] overflow-hidden">
+                  <div className="h-2 rounded-sm bg-[#1A1217] overflow-hidden">
                     <div
-                      className="h-full bg-[#E84A7F] transition-all duration-150"
-                      style={{ width: `${Math.round(props.renderJob.progress * 100)}%` }}
+                      className="h-full bg-[#F4A9C4] transition-transform duration-150 origin-left"
+                      style={{ transform: `scaleX(${Math.max(0.01, props.renderJob.progress)})` }}
                     />
                   </div>
 
-                  <div className="text-[11px] font-mono tabular-nums text-[#8E9BB2] space-y-0.5">
+                  <div className="text-[11px] font-mono tabular-nums text-[#B6A3AD] space-y-0.5">
                     <div>
                       Кадр {props.renderJob.currentFrame} / {props.renderJob.totalFrames}
                     </div>
@@ -903,15 +1003,15 @@ export function LeftPanel(props: LeftPanelProps) {
                       Прошло {formatTimeMs(props.renderJob.elapsedSec * 1000)} · Осталось ~
                       {formatTimeMs(props.renderJob.etaSec * 1000)}
                     </div>
-                    <div className="text-[#64728A]">{props.renderJob.codecLabel}</div>
+                    <div className="text-[#7A6771]">{props.renderJob.codecLabel}</div>
                   </div>
 
                   <button
                     type="button"
                     onClick={props.onCancelExport}
-                    className="w-full h-9 px-3 flex items-center justify-center gap-2 rounded-md bg-[#181F2C] hover:bg-[#232C3D] border border-[#232C3D] text-xs font-medium text-[#E6EBF5] cursor-pointer"
+                    className="w-full h-9 px-3 flex items-center justify-center gap-2 rounded-md bg-[#1A1217] hover:bg-[#2A1A23] border border-[#362731] text-xs font-medium text-[#FAF4F7] cursor-pointer"
                   >
-                    <Square className="w-3 h-3" />
+                    <Square className="w-3 h-3 text-[#F28B9E]" />
                     <span>Отменить рендер</span>
                   </button>
                 </div>
@@ -920,23 +1020,29 @@ export function LeftPanel(props: LeftPanelProps) {
                   type="button"
                   disabled={!props.beatmap}
                   onClick={props.onStartExport}
-                  className="w-full h-10 px-4 flex items-center justify-center gap-2 rounded-md bg-[#E84A7F] hover:bg-[#F25B8E] text-white text-sm font-medium disabled:opacity-40 transition-colors cursor-pointer"
+                  className="w-full h-10 px-4 flex items-center justify-center gap-2 rounded-md bg-[#F4A9C4] hover:bg-[#F9C1D5] text-[#14090E] text-sm font-semibold disabled:opacity-35 transition-colors cursor-pointer"
                 >
                   <Film className="w-4 h-4" />
                   <span>Начать рендер видео</span>
                 </button>
               )}
 
+              {props.renderJob.status === 'cancelled' && (
+                <div className="text-xs text-[#B6A3AD] px-3 py-2 rounded-md bg-[#000000] border border-[#241B21]">
+                  Рендер отменён.
+                </div>
+              )}
+
               {props.renderJob.status === 'error' && props.renderJob.error && (
-                <div className="flex items-start gap-2 p-3 rounded-md bg-[#F43F5E]/10 border border-[#F43F5E]/25 text-xs text-[#FCA5A5]">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="flex items-start gap-2 p-3 rounded-md bg-[#2A1118] border border-[#F28B9E]/30 text-xs text-[#F9C7D1]">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#F28B9E]" />
                   <span>{props.renderJob.error}</span>
                 </div>
               )}
 
               {props.renderJob.status === 'done' && props.renderJob.outputUrl && (
-                <div className="rounded-md bg-[#0B0E14] border border-[#232C3D] p-3.5 space-y-3">
-                  <div className="flex items-center gap-2 text-xs font-medium text-[#4ADE80]">
+                <div className="rounded-md bg-[#000000] border border-[#241B21] p-3.5 space-y-3">
+                  <div className="flex items-center gap-2 text-xs font-medium text-[#9EE2BD]">
                     <Check className="w-4 h-4" />
                     <span>Видео готово к скачиванию</span>
                   </div>
@@ -944,10 +1050,10 @@ export function LeftPanel(props: LeftPanelProps) {
                   <video
                     src={props.renderJob.outputUrl}
                     controls
-                    className="w-full rounded border border-[#232C3D] bg-black"
+                    className="w-full rounded border border-[#241B21] bg-black"
                   />
 
-                  <div className="text-[11px] font-mono tabular-nums text-[#8E9BB2]">
+                  <div className="text-[11px] font-mono tabular-nums text-[#B6A3AD]">
                     {props.renderJob.codecLabel} · {formatBytes(props.renderJob.outputSizeBytes)} ·{' '}
                     {formatTimeMs(props.renderJob.elapsedSec * 1000)}
                   </div>
@@ -955,7 +1061,7 @@ export function LeftPanel(props: LeftPanelProps) {
                   <a
                     href={props.renderJob.outputUrl}
                     download={props.renderJob.outputFilename || 'osudroid-replay.mp4'}
-                    className="w-full h-9 px-4 flex items-center justify-center gap-2 rounded-md bg-[#E84A7F] hover:bg-[#F25B8E] text-white text-xs font-medium transition-colors"
+                    className="w-full h-9 px-4 flex items-center justify-center gap-2 rounded-md bg-[#F4A9C4] hover:bg-[#F9C1D5] text-[#14090E] text-xs font-semibold transition-colors"
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>Скачать видео</span>
@@ -968,4 +1074,4 @@ export function LeftPanel(props: LeftPanelProps) {
       </div>
     </aside>
   );
-}
+});

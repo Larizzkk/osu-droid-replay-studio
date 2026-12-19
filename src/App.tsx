@@ -1,5 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Upload, Search, Film } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Upload,
+  Search,
+  Film,
+  Play,
+  Pause,
+  Sparkles,
+  RefreshCw,
+  Square,
+  User,
+} from 'lucide-react';
 import { AudioEngine } from './engine/audioEngine';
 import {
   buildBeatmapFromOsz,
@@ -10,7 +20,11 @@ import {
   type UnpackedOsz,
 } from './engine/osuParser';
 import { OsuReplayRenderer } from './engine/renderer';
-import { parseOdrReplay, parseReplayFile } from './engine/replayParser';
+import {
+  extractReplayMapHints,
+  parseOdrReplay,
+  parseReplayFile,
+} from './engine/replayParser';
 import {
   createProceduralSkin,
   deleteStoredSkin,
@@ -20,10 +34,12 @@ import {
   loadStoredSkin,
 } from './engine/skinManager';
 import { exportReplayVideo } from './engine/videoExporter';
+import { ActivityBar } from './components/ActivityBar';
 import { LeftPanel } from './components/LeftPanel';
-import { TimelineBar } from './components/TimelineBar';
+import { TimelineBar, formatTimeMs } from './components/TimelineBar';
 import type {
   ActiveSidebarTab,
+  ActivityTask,
   BeatmapData,
   BeatmapDiffOption,
   MirrorBeatmapSet,
@@ -35,6 +51,8 @@ import type {
 } from './types/osu';
 
 const STORAGE_SETTINGS_KEY = 'osudroid_studio_settings_v1';
+const STORAGE_SKIN_ID_KEY = 'osudroid_studio_skin_id_v1';
+const EMPTY_STRAIN_POINTS: number[] = new Array(100).fill(0.08);
 
 const DEFAULT_SETTINGS: RenderSettings = {
   backgroundDim: 0.72,
@@ -72,29 +90,76 @@ function loadInitialSettings(): RenderSettings {
   }
 }
 
+async function fetchBytesWithProgress(
+  url: string,
+  signal: AbortSignal,
+  onProgress: (loaded: number, total: number | null) => void,
+): Promise<Uint8Array> {
+  const res = await fetch(url, { signal });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `HTTP ${res.status}`);
+  }
+  const totalHeader = res.headers.get('Content-Length');
+  const total = totalHeader ? Number(totalHeader) : null;
+  const body = res.body;
+  if (!body || typeof body.getReader !== 'function') {
+    const ab = await res.arrayBuffer();
+    onProgress(ab.byteLength, ab.byteLength);
+    return new Uint8Array(ab);
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      loaded += value.byteLength;
+      onProgress(loaded, total && Number.isFinite(total) && total > 0 ? total : null);
+    }
+  }
+  const out = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException
+    ? err.name === 'AbortError'
+    : err instanceof Error && err.name === 'AbortError';
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveSidebarTab>('maps');
   const [settings, setSettings] = useState<RenderSettings>(loadInitialSettings);
 
-  // Beatmap & Replay state (both optional!)
+  // Beatmap & Replay state (both optional)
   const [beatmap, setBeatmap] = useState<BeatmapData | null>(null);
   const [unpackedOsz, setUnpackedOsz] = useState<UnpackedOsz | null>(null);
   const [availableDiffs, setAvailableDiffs] = useState<BeatmapDiffOption[]>([]);
   const [replay, setReplay] = useState<ReplayData | null>(null);
 
-  // Search state
+  // Search & download state
   const [searchQuery, setSearchQuery] = useState('');
   const [searchStatus, setSearchStatus] = useState('ranked');
   const [searchMirror, setSearchMirror] = useState('auto');
   const [searchResults, setSearchResults] = useState<MirrorBeatmapSet[]>([]);
-  const [searchSource, setSearchSource] = useState('');
   const [isSearching, setIsSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [downloadingSetId, setDownloadingSetId] = useState<number | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
+  const [downloadLabel, setDownloadLabel] = useState('');
 
   // Replay lookup state
   const [replayLookupInput, setReplayLookupInput] = useState('');
   const [isFetchingReplay, setIsFetchingReplay] = useState(false);
+  const [isLookingUpMap, setIsLookingUpMap] = useState(false);
   const [replayError, setReplayError] = useState<string | null>(null);
 
   // Skins state
@@ -121,26 +186,33 @@ export default function App() {
     codecLabel: '',
   });
 
-  // Persistent engine refs
+  // Persistent engine & abort refs
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageWrapRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<AudioEngine | null>(null);
   const rendererRef = useRef<OsuReplayRenderer | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
+  const skinAbortRef = useRef<AbortController | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
+  const replayAbortRef = useRef<AbortController | null>(null);
+  const lookupAbortRef = useRef<AbortController | null>(null);
 
   const settingsRef = useRef(settings);
   const beatmapRef = useRef(beatmap);
   const replayRef = useRef(replay);
+  const activeSkinRef = useRef(activeSkin);
+  const skinLoadPromiseRef = useRef<Promise<SkinAssets> | null>(null);
   const isPlayingRef = useRef(isPlaying);
   const currentTimeRef = useRef(currentTimeMs);
 
   settingsRef.current = settings;
   beatmapRef.current = beatmap;
   replayRef.current = replay;
+  activeSkinRef.current = activeSkin;
   isPlayingRef.current = isPlaying;
   currentTimeRef.current = currentTimeMs;
 
-  // Persist user studio settings
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
@@ -149,26 +221,178 @@ export default function App() {
     }
   }, [settings]);
 
-  // Initialize engine instances once
+  const flashNotice = useCallback((msg: string) => {
+    setStatusNotice(msg);
+    window.setTimeout(() => {
+      setStatusNotice((prev) => (prev === msg ? null : prev));
+    }, 3200);
+  }, []);
+
+  const cancelSkinLoad = useCallback(() => {
+    if (skinAbortRef.current) {
+      skinAbortRef.current.abort();
+      skinAbortRef.current = null;
+      setIsLoadingSkin(false);
+      setSkinProgress(null);
+      setSkinMessage('Загрузка ассетов отменена.');
+      flashNotice('Загрузка скина отменена');
+    }
+  }, [flashNotice]);
+
+  const cancelSearch = useCallback(() => {
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+      searchAbortRef.current = null;
+      setIsSearching(false);
+      flashNotice('Поиск карт отменён');
+    }
+  }, [flashNotice]);
+
+  const cancelDownload = useCallback(() => {
+    if (downloadAbortRef.current) {
+      downloadAbortRef.current.abort();
+      downloadAbortRef.current = null;
+      setDownloadingSetId(null);
+      setDownloadProgress(null);
+      setDownloadLabel('');
+      flashNotice('Скачивание карты отменено');
+    }
+  }, [flashNotice]);
+
+  const cancelReplayFetch = useCallback(() => {
+    if (replayAbortRef.current) {
+      replayAbortRef.current.abort();
+      replayAbortRef.current = null;
+      setIsFetchingReplay(false);
+      flashNotice('Загрузка реплея отменена');
+    }
+  }, [flashNotice]);
+
+  const cancelMapLookup = useCallback(() => {
+    if (lookupAbortRef.current) {
+      lookupAbortRef.current.abort();
+      lookupAbortRef.current = null;
+      setIsLookingUpMap(false);
+      flashNotice('Автопоиск карты отменён');
+    }
+  }, [flashNotice]);
+
+  const handleCancelExport = useCallback(() => {
+    exportAbortRef.current?.abort();
+  }, []);
+
+  // Initialize engine instances once & auto-load official osudroid/osu-droid client assets
   useEffect(() => {
     const audio = new AudioEngine();
     const renderer = new OsuReplayRenderer(activeSkin);
+    renderer.onAssetReady = () => {
+      dirtyRef.current = true;
+    };
     audioRef.current = audio;
     rendererRef.current = renderer;
 
-    void listStoredSkins().then(setStoredSkins);
+    let cancelled = false;
+    void (async () => {
+      const savedList = await listStoredSkins();
+      if (!cancelled) setStoredSkins(savedList);
 
-    // Subtle toast helper timeout cleanup handled on demand
+      let savedSkinId: string | null = null;
+      try {
+        savedSkinId = localStorage.getItem(STORAGE_SKIN_ID_KEY);
+      } catch {
+        savedSkinId = null;
+      }
+
+      if (savedSkinId && savedSkinId.startsWith('custom-')) {
+        setIsLoadingSkin(true);
+        setSkinProgress({ loaded: 0, total: 1 });
+        const custom = await loadStoredSkin(savedSkinId, (loaded, total) => {
+          if (!cancelled) setSkinProgress({ loaded, total });
+        });
+        if (!cancelled) {
+          setIsLoadingSkin(false);
+          setSkinProgress(null);
+        }
+        if (!cancelled && custom && custom.loadedImageCount > 0) {
+          activeSkinRef.current = custom;
+          setActiveSkin(custom);
+          renderer.setSkin(custom);
+          dirtyRef.current = true;
+          await audio.loadSkinSounds(custom);
+          setSkinMessage(`Активен скин «${custom.name}».`);
+          return;
+        }
+      }
+
+      if (!cancelled) {
+        const controller = new AbortController();
+        skinAbortRef.current = controller;
+        setIsLoadingSkin(true);
+        setSkinProgress({ loaded: 0, total: 1 });
+        setSkinMessage('Загрузка официальных ассетов osudroid/osu-droid…');
+
+        const loadPromise = loadOfficialOsuDroidSkin(
+          (loaded, total) => {
+            if (!cancelled) setSkinProgress({ loaded, total });
+          },
+          (partial) => {
+            if (cancelled) return;
+            activeSkinRef.current = partial;
+            renderer.setSkin(partial);
+            dirtyRef.current = true;
+          },
+          controller.signal,
+        );
+        skinLoadPromiseRef.current = loadPromise;
+        try {
+          const skin = await loadPromise;
+          if (cancelled || controller.signal.aborted) return;
+          if (skin.loadedImageCount > 0 || skin.loadedSoundCount > 0) {
+            activeSkinRef.current = skin;
+            setActiveSkin(skin);
+            renderer.setSkin(skin);
+            dirtyRef.current = true;
+            await audio.loadSkinSounds(skin);
+            setSkinMessage(
+              `Клиентские ассеты: ${skin.loadedImageCount} текстур, ${skin.loadedSoundCount} звуков.`,
+            );
+          } else {
+            setSkinMessage('GitHub недоступен — активен встроенный рендер.');
+          }
+        } catch (err) {
+          if (!cancelled && !isAbortError(err)) {
+            setSkinMessage('Не удалось загрузить ассеты osudroid/osu-droid.');
+          }
+        } finally {
+          skinLoadPromiseRef.current = null;
+          if (skinAbortRef.current === controller) skinAbortRef.current = null;
+          if (!cancelled) {
+            setIsLoadingSkin(false);
+            setSkinProgress(null);
+          }
+        }
+      }
+    })();
+
     return () => {
+      cancelled = true;
       audio.dispose();
       exportAbortRef.current?.abort();
+      skinAbortRef.current?.abort();
+      searchAbortRef.current?.abort();
+      downloadAbortRef.current?.abort();
+      replayAbortRef.current?.abort();
+      lookupAbortRef.current?.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Load initial popular beatmap list from mirrors on mount
   const runSearch = useCallback(
     async (override?: { q?: string; status?: string; mirror?: string }) => {
+      searchAbortRef.current?.abort();
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+
       const q = override?.q ?? searchQuery;
       const status = override?.status ?? searchStatus;
       const mirror = override?.mirror ?? searchMirror;
@@ -177,23 +401,30 @@ export default function App() {
       setSearchError(null);
       try {
         const params = new URLSearchParams({ q, status, mirror });
-        const res = await fetch(`/api/maps/search?${params.toString()}`);
+        const res = await fetch(`/api/maps/search?${params.toString()}`, {
+          signal: controller.signal,
+        });
         const data = (await res.json()) as {
           results?: MirrorBeatmapSet[];
           source?: string;
           error?: string;
         };
+        if (controller.signal.aborted) return;
         if (!res.ok) {
           setSearchError(data.error || 'Не удалось получить карты с зеркал.');
           setSearchResults([]);
         } else {
           setSearchResults(Array.isArray(data.results) ? data.results : []);
-          setSearchSource(data.source || mirror);
         }
-      } catch {
-        setSearchError('Сервер поиска временно недоступен.');
+      } catch (err) {
+        if (!isAbortError(err)) {
+          setSearchError('Сервер поиска временно недоступен.');
+        }
       } finally {
-        setIsSearching(false);
+        if (searchAbortRef.current === controller) {
+          searchAbortRef.current = null;
+          setIsSearching(false);
+        }
       }
     },
     [searchQuery, searchStatus, searchMirror],
@@ -204,16 +435,10 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const flashNotice = useCallback((msg: string) => {
-    setStatusNotice(msg);
-    window.setTimeout(() => {
-      setStatusNotice((prev) => (prev === msg ? null : prev));
-    }, 3600);
-  }, []);
-
   const updateSettings = useCallback((patch: Partial<RenderSettings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...patch };
+      settingsRef.current = next;
       if (patch.musicVolume !== undefined || patch.hitsoundVolume !== undefined) {
         audioRef.current?.setVolumes(next.musicVolume, next.hitsoundVolume);
       }
@@ -226,73 +451,92 @@ export default function App() {
               : 1.0;
         audioRef.current?.setPlaybackRate(next.playbackRate * modSpeed);
       }
-      if (
-        patch.mods !== undefined ||
-        patch.useReplay !== undefined
-      ) {
+      if (patch.mods !== undefined || patch.useReplay !== undefined) {
         rendererRef.current?.recomputeModState(next);
       }
       return next;
     });
   }, []);
 
-  // Activate a decoded beatmap into renderer & audio
-  const activateBeatmap = useCallback(
-    async (map: BeatmapData, autoStart = false) => {
-      if (audioRef.current) {
-        audioRef.current.pause();
-      }
-      setIsPlaying(false);
-      setBeatmap(map);
-      setCurrentTimeMs(0);
-      currentTimeRef.current = 0;
+  const activateBeatmap = useCallback(async (map: BeatmapData, autoStart = false) => {
+    if (audioRef.current) audioRef.current.pause();
+    setIsPlaying(false);
+    setBeatmap(map);
+    setCurrentTimeMs(0);
+    currentTimeRef.current = 0;
 
-      rendererRef.current?.setBeatmap(map, settingsRef.current);
-      if (audioRef.current) {
-        await audioRef.current.loadBeatmapAudio(map);
-        const musicDur = audioRef.current.getMusicDurationMs();
-        if (musicDur > map.metadata.duration) {
-          map.metadata.duration = musicDur;
-        }
-        const modSpeed =
-          settingsRef.current.mods.includes('DT') || settingsRef.current.mods.includes('NC')
-            ? 1.5
-            : settingsRef.current.mods.includes('HT')
-              ? 0.75
-              : 1.0;
-        audioRef.current.setVolumes(settingsRef.current.musicVolume, settingsRef.current.hitsoundVolume);
-        audioRef.current.setPlaybackRate(settingsRef.current.playbackRate * modSpeed);
+    rendererRef.current?.setBeatmap(map, settingsRef.current);
+    if (audioRef.current) {
+      await audioRef.current.loadBeatmapAudio(map);
+      const musicDur = audioRef.current.getMusicDurationMs();
+      if (musicDur > map.metadata.duration) {
+        map.metadata.duration = musicDur;
       }
+      const modSpeed =
+        settingsRef.current.mods.includes('DT') || settingsRef.current.mods.includes('NC')
+          ? 1.5
+          : settingsRef.current.mods.includes('HT')
+            ? 0.75
+            : 1.0;
+      audioRef.current.setVolumes(settingsRef.current.musicVolume, settingsRef.current.hitsoundVolume);
+      audioRef.current.setPlaybackRate(settingsRef.current.playbackRate * modSpeed);
+    }
 
-      if (autoStart) {
-        audioRef.current?.play(0);
-        setIsPlaying(true);
-      }
-    },
-    [],
-  );
+    if (autoStart) {
+      audioRef.current?.play(0);
+      setIsPlaying(true);
+    }
+  }, []);
 
-  // Sync skin updates into renderer and audio
   const applySkin = useCallback(async (skin: SkinAssets) => {
+    activeSkinRef.current = skin;
     setActiveSkin(skin);
     rendererRef.current?.setSkin(skin);
+    dirtyRef.current = true;
+    try {
+      localStorage.setItem(STORAGE_SKIN_ID_KEY, skin.id);
+    } catch {
+      // ignore storage errors
+    }
     if (audioRef.current) {
       await audioRef.current.loadSkinSounds(skin);
     }
   }, []);
 
-  // Download .osz from mirrors with automatic fallback
   const downloadBeatmapSet = useCallback(
-    async (set: MirrorBeatmapSet, preferDiffId?: number, matchMd5?: string) => {
+    async (
+      set: MirrorBeatmapSet,
+      preferDiffId?: number,
+      matchMd5?: string,
+      matchVersion?: string,
+      matchedByLabel?: string,
+    ) => {
+      downloadAbortRef.current?.abort();
+      const controller = new AbortController();
+      downloadAbortRef.current = controller;
+
       setDownloadingSetId(set.id);
+      setDownloadProgress(null);
+      setDownloadLabel(`Скачивание: ${set.title}`);
       setSearchError(null);
       try {
-        const res = await fetch(`/api/maps/download/${set.id}`);
-        if (!res.ok) {
-          const err = (await res.json().catch(() => ({}))) as { error?: string };
-          throw new Error(err.error || `HTTP ${res.status}`);
-        }
-        const bytes = new Uint8Array(await res.arrayBuffer());
+        const bytes = await fetchBytesWithProgress(
+          `/api/maps/download/${set.id}`,
+          controller.signal,
+          (loaded, total) => {
+            if (controller.signal.aborted) return;
+            const mbLoaded = (loaded / (1024 * 1024)).toFixed(1);
+            if (total) {
+              setDownloadProgress(loaded / total);
+              setDownloadLabel(`${set.title} (${mbLoaded} / ${(total / (1024 * 1024)).toFixed(1)} МБ)`);
+            } else {
+              setDownloadProgress(null);
+              setDownloadLabel(`${set.title} (${mbLoaded} МБ)`);
+            }
+          },
+        );
+        if (controller.signal.aborted) return;
+        setDownloadLabel('Распаковка архива .osz…');
         const osz = unpackOsz(bytes);
         if (osz.diffs.length === 0) {
           throw new Error('В архиве не найдены файлы .osu.');
@@ -300,59 +544,127 @@ export default function App() {
         setUnpackedOsz(osz);
         setAvailableDiffs(osz.diffs);
 
+        const targetMd5 = (matchMd5 || replayRef.current?.beatmapMd5 || '').toLowerCase();
+        const targetVer = (
+          matchVersion ||
+          (replayRef.current ? extractReplayMapHints(replayRef.current).version : '') ||
+          ''
+        ).toLowerCase();
+
         let targetDiff = osz.diffs[osz.diffs.length - 1];
-        if (matchMd5) {
-          const found = osz.diffs.find((d) => d.md5.toLowerCase() === matchMd5.toLowerCase());
+        if (targetMd5) {
+          const found = osz.diffs.find((d) => d.md5.toLowerCase() === targetMd5);
           if (found) targetDiff = found;
-        } else if (preferDiffId) {
+        }
+        if (targetDiff.md5.toLowerCase() !== targetMd5 && preferDiffId) {
           const diffObj = set.beatmaps.find((b) => b.id === preferDiffId);
           if (diffObj?.checksum) {
             const found = osz.diffs.find((d) => d.md5.toLowerCase() === diffObj.checksum!.toLowerCase());
             if (found) targetDiff = found;
           } else if (diffObj) {
-            const found = osz.diffs.find((d) => d.version === diffObj.version);
+            const found = osz.diffs.find((d) => d.version.toLowerCase() === diffObj.version.toLowerCase());
             if (found) targetDiff = found;
           }
+        }
+        if (targetDiff.md5.toLowerCase() !== targetMd5 && targetVer) {
+          const foundExact = osz.diffs.find((d) => d.version.toLowerCase() === targetVer);
+          const foundPartial = !foundExact
+            ? osz.diffs.find((d) => d.version.toLowerCase().includes(targetVer))
+            : undefined;
+          if (foundExact) targetDiff = foundExact;
+          else if (foundPartial) targetDiff = foundPartial;
         }
 
         const built = buildBeatmapFromOsz(osz, targetDiff);
         await activateBeatmap(built, false);
-        flashNotice(`Загружена карта: ${built.metadata.title} [${built.metadata.version}]`);
+        const suffix = matchedByLabel ? ` (${matchedByLabel})` : '';
+        flashNotice(`Карта загружена${suffix}: ${built.metadata.title} [${built.metadata.version}]`);
       } catch (err) {
-        setSearchError(
-          err instanceof Error ? err.message : 'Не удалось скачать архив .osz.',
-        );
+        if (!isAbortError(err)) {
+          setSearchError(err instanceof Error ? err.message : 'Не удалось скачать архив .osz.');
+        }
       } finally {
-        setDownloadingSetId(null);
+        if (downloadAbortRef.current === controller) {
+          downloadAbortRef.current = null;
+          setDownloadingSetId(null);
+          setDownloadProgress(null);
+          setDownloadLabel('');
+        }
       }
     },
     [activateBeatmap, flashNotice],
   );
 
-  // Auto-lookup matching beatmap from a replay's MD5 / beatmapId
   const autoFindMapForReplay = useCallback(
-    async (parsed: ReplayData, externalBeatmapId?: number) => {
-      if (beatmapRef.current?.metadata.md5.toLowerCase() === parsed.beatmapMd5.toLowerCase()) {
+    async (parsed: ReplayData, externalBeatmapId?: number, force = false) => {
+      if (
+        !force &&
+        beatmapRef.current &&
+        parsed.beatmapMd5 &&
+        beatmapRef.current.metadata.md5.toLowerCase() === parsed.beatmapMd5.toLowerCase()
+      ) {
+        flashNotice('Карта уже совпадает с реплеем по MD5');
         return;
       }
-      if (!parsed.beatmapMd5 && !externalBeatmapId) return;
 
-      flashNotice('Поиск карты для реплея на зеркалах...');
+      const hints = extractReplayMapHints(parsed);
+      if (!hints.md5 && !externalBeatmapId && !hints.setId && !hints.query) {
+        setReplayError('В реплее нет MD5 или названия карты — выбери .osz / .osu вручную.');
+        return;
+      }
+
+      lookupAbortRef.current?.abort();
+      const controller = new AbortController();
+      lookupAbortRef.current = controller;
+
+      setReplayError(null);
+      setIsLookingUpMap(true);
       try {
         const params = new URLSearchParams();
-        if (parsed.beatmapMd5) params.set('md5', parsed.beatmapMd5);
+        if (hints.md5) params.set('md5', hints.md5);
         if (externalBeatmapId) params.set('beatmapId', String(externalBeatmapId));
-        const res = await fetch(`/api/maps/lookup?${params.toString()}`);
-        if (!res.ok) return;
+        if (hints.setId) params.set('setId', String(hints.setId));
+        if (hints.query) params.set('query', hints.query);
+        if (hints.version) params.set('version', hints.version);
+        if (hints.creator) params.set('creator', hints.creator);
+
+        const res = await fetch(`/api/maps/lookup?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (!res.ok) {
+          const errData = (await res.json().catch(() => ({}))) as { error?: string };
+          setReplayError(
+            errData.error || 'Не удалось найти карту автоматически. Найди её во вкладке «Карты» или загрузи .osz.',
+          );
+          if (hints.query) setSearchQuery(hints.query);
+          return;
+        }
         const data = (await res.json()) as {
           beatmapset?: MirrorBeatmapSet;
           beatmapId?: number;
+          matchedBy?: 'md5' | 'beatmapId' | 'setId' | 'search';
         };
-        if (data.beatmapset) {
-          await downloadBeatmapSet(data.beatmapset, data.beatmapId, parsed.beatmapMd5);
+        if (data.beatmapset && !controller.signal.aborted) {
+          const label =
+            data.matchedBy === 'md5'
+              ? 'точное совпадение MD5'
+              : data.matchedBy === 'beatmapId'
+                ? 'по Beatmap ID'
+                : data.matchedBy === 'setId'
+                  ? 'по Set ID'
+                  : 'по названию';
+          await downloadBeatmapSet(data.beatmapset, data.beatmapId, hints.md5, hints.version, label);
         }
-      } catch {
-        // Non-fatal; user can load map manually
+      } catch (err) {
+        if (!isAbortError(err)) {
+          setReplayError('Ошибка сети при поиске карты для реплея.');
+        }
+      } finally {
+        if (lookupAbortRef.current === controller) {
+          lookupAbortRef.current = null;
+          setIsLookingUpMap(false);
+        }
       }
     },
     [downloadBeatmapSet, flashNotice],
@@ -381,9 +693,24 @@ export default function App() {
           if (osz.diffs.length === 0) throw new Error('В архиве нет файлов .osu.');
           setUnpackedOsz(osz);
           setAvailableDiffs(osz.diffs);
-          const built = buildBeatmapFromOsz(osz, osz.diffs[osz.diffs.length - 1]);
+
+          let chosen = osz.diffs[osz.diffs.length - 1];
+          if (replayRef.current) {
+            const hints = extractReplayMapHints(replayRef.current);
+            const byMd5 = hints.md5
+              ? osz.diffs.find((d) => d.md5.toLowerCase() === hints.md5)
+              : undefined;
+            const byVer =
+              !byMd5 && hints.version
+                ? osz.diffs.find((d) => d.version.toLowerCase() === hints.version!.toLowerCase())
+                : undefined;
+            if (byMd5) chosen = byMd5;
+            else if (byVer) chosen = byVer;
+          }
+
+          const built = buildBeatmapFromOsz(osz, chosen);
           await activateBeatmap(built, false);
-          flashNotice(`Импортирована карта: ${built.metadata.title}`);
+          flashNotice(`Импортирована карта: ${built.metadata.title} [${built.metadata.version}]`);
         } else if (lower.endsWith('.osu')) {
           const text = await file.text();
           setUnpackedOsz(null);
@@ -410,25 +737,33 @@ export default function App() {
   const handleFetchReplayByInput = useCallback(async () => {
     const trimmed = replayLookupInput.trim();
     if (!trimmed) return;
+    replayAbortRef.current?.abort();
+    const controller = new AbortController();
+    replayAbortRef.current = controller;
+
     setIsFetchingReplay(true);
     setReplayError(null);
     try {
-      const res = await fetch(`/api/replays/fetch?input=${encodeURIComponent(trimmed)}`);
+      const res = await fetch(`/api/replays/fetch?input=${encodeURIComponent(trimmed)}`, {
+        signal: controller.signal,
+      });
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(err.error || 'Не удалось загрузить реплей.');
       }
       const metaRaw = res.headers.get('X-Score-Meta');
-      let extMeta: {
-        id?: string;
-        username?: string;
-        hash?: string;
-        beatmapId?: number;
-        score?: number;
-        combo?: number;
-        accuracy?: number;
-        mods?: string;
-      } | undefined;
+      let extMeta:
+        | {
+            id?: string;
+            username?: string;
+            hash?: string;
+            beatmapId?: number;
+            score?: number;
+            combo?: number;
+            accuracy?: number;
+            mods?: string;
+          }
+        | undefined;
       if (metaRaw) {
         try {
           extMeta = JSON.parse(atob(metaRaw)) as typeof extMeta;
@@ -437,6 +772,7 @@ export default function App() {
         }
       }
       const bytes = new Uint8Array(await res.arrayBuffer());
+      if (controller.signal.aborted) return;
       const parsed = parseOdrReplay(bytes, `Score #${extMeta?.id ?? trimmed}`, extMeta);
       setReplay(parsed);
       rendererRef.current?.setReplay(parsed, {
@@ -451,9 +787,14 @@ export default function App() {
       flashNotice(`Загружен реплей: ${parsed.playerName}`);
       await autoFindMapForReplay(parsed, extMeta?.beatmapId);
     } catch (err) {
-      setReplayError(err instanceof Error ? err.message : 'Ошибка загрузки реплея.');
+      if (!isAbortError(err)) {
+        setReplayError(err instanceof Error ? err.message : 'Ошибка загрузки реплея.');
+      }
     } finally {
-      setIsFetchingReplay(false);
+      if (replayAbortRef.current === controller) {
+        replayAbortRef.current = null;
+        setIsFetchingReplay(false);
+      }
     }
   }, [replayLookupInput, updateSettings, autoFindMapForReplay, flashNotice]);
 
@@ -487,40 +828,75 @@ export default function App() {
   }, [updateSettings]);
 
   const handleLoadOfficialSkin = useCallback(async () => {
+    skinAbortRef.current?.abort();
+    const controller = new AbortController();
+    skinAbortRef.current = controller;
+
     setIsLoadingSkin(true);
-    setSkinMessage(null);
+    setSkinMessage('Загрузка официальных ассетов osudroid/osu-droid…');
     setSkinProgress({ loaded: 0, total: 1 });
-    try {
-      const skin = await loadOfficialOsuDroidSkin((loaded, total) => {
+    const loadPromise = loadOfficialOsuDroidSkin(
+      (loaded, total) => {
         setSkinProgress({ loaded, total });
-      });
+      },
+      (partial) => {
+        if (controller.signal.aborted) return;
+        activeSkinRef.current = partial;
+        rendererRef.current?.setSkin(partial);
+        dirtyRef.current = true;
+      },
+      controller.signal,
+    );
+    skinLoadPromiseRef.current = loadPromise;
+    try {
+      const skin = await loadPromise;
+      if (controller.signal.aborted) return;
       await applySkin(skin);
       setSkinMessage(
         skin.loadedImageCount > 0 || skin.loadedSoundCount > 0
-          ? `Загружено: ${skin.loadedImageCount} текстур, ${skin.loadedSoundCount} звуков из osudroid/osu-droid.`
-          : 'GitHub недоступен — используется встроенный векторный рендер.',
+          ? `Загружено: ${skin.loadedImageCount} текстур, ${skin.loadedSoundCount} звуков.`
+          : 'GitHub недоступен — активен встроенный рендер.',
       );
-    } catch {
-      setSkinMessage('Не удалось загрузить ассеты из репозитория.');
+    } catch (err) {
+      if (!isAbortError(err)) {
+        setSkinMessage('Не удалось загрузить ассеты из репозитория.');
+      }
     } finally {
-      setIsLoadingSkin(false);
+      skinLoadPromiseRef.current = null;
+      if (skinAbortRef.current === controller) {
+        skinAbortRef.current = null;
+        setIsLoadingSkin(false);
+        setSkinProgress(null);
+      }
     }
   }, [applySkin]);
 
   const handleUploadSkinZip = useCallback(
     async (file: File) => {
       setIsLoadingSkin(true);
-      setSkinMessage(null);
+      setSkinProgress({ loaded: 0, total: 1 });
+      setSkinMessage(`Распаковка «${file.name}»…`);
       try {
-        const skin = await importCustomSkinZip(file);
+        const skin = await importCustomSkinZip(file, (loaded, total) => {
+          setSkinProgress({ loaded, total });
+        });
         await applySkin(skin);
         const list = await listStoredSkins();
         setStoredSkins(list);
-        setSkinMessage(`Импортирован скин «${skin.name}» (${skin.loadedImageCount} текстур).`);
+        const cfgTag =
+          skin.config.hasSkinJson && skin.config.hasSkinIni
+            ? 'skin.ini + skin.json'
+            : skin.config.hasSkinJson
+              ? 'skin.json'
+              : skin.config.hasSkinIni
+                ? 'skin.ini'
+                : 'без конфига';
+        setSkinMessage(`Скин «${skin.name}»: ${skin.loadedImageCount} текстур (${cfgTag}).`);
       } catch {
         setSkinMessage('Не удалось распаковать архив скина (.zip / .osk).');
       } finally {
         setIsLoadingSkin(false);
+        setSkinProgress(null);
       }
     },
     [applySkin],
@@ -529,14 +905,16 @@ export default function App() {
   const handleSelectStoredSkin = useCallback(
     async (id: string) => {
       setIsLoadingSkin(true);
+      setSkinProgress({ loaded: 0, total: 1 });
       try {
-        const loaded = await loadStoredSkin(id);
+        const loaded = await loadStoredSkin(id, (l, t) => setSkinProgress({ loaded: l, total: t }));
         if (loaded) {
           await applySkin(loaded);
           setSkinMessage(`Активен скин «${loaded.name}».`);
         }
       } finally {
         setIsLoadingSkin(false);
+        setSkinProgress(null);
       }
     },
     [applySkin],
@@ -585,7 +963,6 @@ export default function App() {
     }
   }, [handleSeek]);
 
-  // Real Video Export handler
   const handleStartExport = useCallback(async () => {
     const map = beatmapRef.current;
     const audio = audioRef.current;
@@ -605,10 +982,24 @@ export default function App() {
     setActiveTab('export');
 
     try {
+      if (skinLoadPromiseRef.current) {
+        setRenderJob({
+          status: 'preparing',
+          progress: 0,
+          currentFrame: 0,
+          totalFrames: 0,
+          elapsedSec: 0,
+          etaSec: 0,
+          codecLabel: 'Ожидание ассетов osu!droid…',
+        });
+        const loadedSkin = await skinLoadPromiseRef.current.catch(() => activeSkinRef.current);
+        activeSkinRef.current = loadedSkin;
+      }
+
       await exportReplayVideo({
         map,
         replay: replayRef.current,
-        skin: activeSkin,
+        skin: activeSkinRef.current,
         settings: settingsRef.current,
         audioEngine: audio,
         signal: controller.signal,
@@ -628,13 +1019,8 @@ export default function App() {
     } finally {
       exportAbortRef.current = null;
     }
-  }, [activeSkin, renderJob.outputUrl]);
+  }, [renderJob.outputUrl]);
 
-  const handleCancelExport = useCallback(() => {
-    exportAbortRef.current?.abort();
-  }, []);
-
-  // Drag & drop across main canvas (supports .osz, .osu, .odr, .osr, .osk, .zip)
   const handleDrop = useCallback(
     async (e: React.DragEvent<HTMLDivElement>) => {
       e.preventDefault();
@@ -654,7 +1040,6 @@ export default function App() {
     [handleUploadBeatmapFile, handleUploadReplayFile, handleUploadSkinZip],
   );
 
-  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -672,68 +1057,299 @@ export default function App() {
         handleSeek(currentTimeRef.current + 5000);
       } else if (e.key === 'm' || e.key === 'M') {
         updateSettings({ musicVolume: settingsRef.current.musicVolume > 0 ? 0 : 0.65 });
+      } else if (e.code === 'Escape') {
+        if (exportAbortRef.current) handleCancelExport();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [togglePlay, handleSeek, updateSettings]);
+  }, [togglePlay, handleSeek, updateSettings, handleCancelExport]);
 
-  // Primary real-time preview animation loop
+  const dirtyRef = useRef(true);
+  const canvasSizeRef = useRef({ w: 960, h: 540 });
+
   useEffect(() => {
+    dirtyRef.current = true;
+  }, [settings, beatmap, replay, activeSkin, isPlaying, currentTimeMs]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const wrap = stageWrapRef.current;
+    if (!canvas || !wrap) return;
+
+    const updateSize = () => {
+      // Cap preview canvas to 1x CSS pixels for silky 60fps software/ANGLE rendering; export uses full native res.
+      const dpr = Math.min(1.0, window.devicePixelRatio || 1);
+      const rect = wrap.getBoundingClientRect();
+      const w = Math.max(320, Math.round(rect.width * dpr));
+      const h = Math.max(180, Math.round(rect.height * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+        canvasSizeRef.current = { w, h };
+        dirtyRef.current = true;
+      }
+    };
+
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(wrap);
+
+    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
     let rafId = 0;
     let lastUiSync = 0;
 
     const frame = (now: number) => {
-      const canvas = canvasRef.current;
-      const wrap = stageWrapRef.current;
       const renderer = rendererRef.current;
       const audio = audioRef.current;
+      const playing = isPlayingRef.current;
 
-      if (canvas && wrap && renderer) {
-        const dpr = Math.min(2, window.devicePixelRatio || 1);
-        const rect = wrap.getBoundingClientRect();
-        const w = Math.max(320, Math.round(rect.width * dpr));
-        const h = Math.max(180, Math.round(rect.height * dpr));
-        if (canvas.width !== w || canvas.height !== h) {
-          canvas.width = w;
-          canvas.height = h;
-        }
-
+      if (ctx && renderer && (playing || dirtyRef.current)) {
+        const { w, h } = canvasSizeRef.current;
         let tMs = currentTimeRef.current;
-        if (isPlayingRef.current && audio && beatmapRef.current) {
+
+        if (playing && audio && beatmapRef.current) {
           tMs = audio.getCurrentMapTimeMs();
-          audio.tickHitsounds(tMs, 70);
+          audio.tickHitsounds(tMs, 75);
           if (tMs >= beatmapRef.current.metadata.duration) {
             audio.pause();
             tMs = beatmapRef.current.metadata.duration;
             isPlayingRef.current = false;
             setIsPlaying(false);
+            setCurrentTimeMs(tMs);
           }
           currentTimeRef.current = tMs;
-          if (now - lastUiSync > 50) {
+          if (now - lastUiSync > 100) {
             setCurrentTimeMs(tMs);
             lastUiSync = now;
           }
+        } else {
+          dirtyRef.current = false;
         }
 
-        const ctx = canvas.getContext('2d', { alpha: false });
-        if (ctx) {
-          renderer.renderFrame(ctx, w, h, tMs, settingsRef.current);
-        }
+        renderer.renderFrame(ctx, w, h, tMs, settingsRef.current);
       }
 
       rafId = requestAnimationFrame(frame);
     };
 
     rafId = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, []);
 
+  // Build unified live activity tasks list for the top progress bar strip
+  const activityTasks = useMemo<ActivityTask[]>(() => {
+    const list: ActivityTask[] = [];
+    if (
+      renderJob.status === 'preparing' ||
+      renderJob.status === 'rendering' ||
+      renderJob.status === 'finalizing'
+    ) {
+      const label =
+        renderJob.status === 'preparing'
+          ? 'Подготовка экспорта видео'
+          : renderJob.status === 'finalizing'
+            ? 'Финализация файла видео'
+            : 'Рендеринг видео';
+      list.push({
+        id: 'export',
+        label,
+        detail:
+          renderJob.totalFrames > 0
+            ? `${renderJob.currentFrame}/${renderJob.totalFrames} кадров · ~${formatTimeMs(renderJob.etaSec * 1000)}`
+            : renderJob.codecLabel,
+        progress: renderJob.status === 'preparing' && renderJob.progress < 0.03 ? null : renderJob.progress,
+        cancellable: true,
+        onCancel: handleCancelExport,
+      });
+    }
+    if (isLoadingSkin) {
+      const prog = skinProgress ? skinProgress.loaded / Math.max(1, skinProgress.total) : null;
+      list.push({
+        id: 'skin',
+        label: 'Загрузка скина / ассетов',
+        detail: skinProgress ? `${skinProgress.loaded} / ${skinProgress.total}` : undefined,
+        progress: prog !== null && skinProgress && skinProgress.total > 1 ? prog : null,
+        cancellable: Boolean(skinAbortRef.current),
+        onCancel: cancelSkinLoad,
+      });
+    }
+    if (downloadingSetId !== null) {
+      list.push({
+        id: 'map-download',
+        label: downloadLabel || 'Скачивание карты (.osz)',
+        progress: downloadProgress,
+        cancellable: true,
+        onCancel: cancelDownload,
+      });
+    }
+    if (isFetchingReplay) {
+      list.push({
+        id: 'replay-fetch',
+        label: 'Загрузка реплея',
+        detail: replayLookupInput.trim() || undefined,
+        progress: null,
+        cancellable: true,
+        onCancel: cancelReplayFetch,
+      });
+    }
+    if (isLookingUpMap) {
+      list.push({
+        id: 'replay-lookup',
+        label: 'Автопоиск карты по реплею',
+        progress: null,
+        cancellable: true,
+        onCancel: cancelMapLookup,
+      });
+    }
+    if (isSearching) {
+      list.push({
+        id: 'map-search',
+        label: 'Поиск карт на зеркалах',
+        detail: searchQuery.trim() || searchStatus,
+        progress: null,
+        cancellable: true,
+        onCancel: cancelSearch,
+      });
+    }
+    return list;
+  }, [
+    renderJob,
+    isLoadingSkin,
+    skinProgress,
+    downloadingSetId,
+    downloadLabel,
+    downloadProgress,
+    isFetchingReplay,
+    replayLookupInput,
+    isLookingUpMap,
+    isSearching,
+    searchQuery,
+    searchStatus,
+    handleCancelExport,
+    cancelSkinLoad,
+    cancelDownload,
+    cancelReplayFetch,
+    cancelMapLookup,
+    cancelSearch,
+  ]);
+
+  const cancelAllTasks = useCallback(() => {
+    handleCancelExport();
+    cancelSkinLoad();
+    cancelDownload();
+    cancelReplayFetch();
+    cancelMapLookup();
+    cancelSearch();
+  }, [
+    handleCancelExport,
+    cancelSkinLoad,
+    cancelDownload,
+    cancelReplayFetch,
+    cancelMapLookup,
+    cancelSearch,
+  ]);
+
+  const onSearchStatusChange = useCallback(
+    (s: string) => {
+      setSearchStatus(s);
+      void runSearch({ status: s });
+    },
+    [runSearch],
+  );
+  const onSearchMirrorChange = useCallback(
+    (m: string) => {
+      setSearchMirror(m);
+      void runSearch({ mirror: m });
+    },
+    [runSearch],
+  );
+  const onRunSearchClick = useCallback(() => {
+    void runSearch();
+  }, [runSearch]);
+  const onDownloadBeatmapSetCb = useCallback(
+    (set: MirrorBeatmapSet, id?: number) => {
+      void downloadBeatmapSet(set, id);
+    },
+    [downloadBeatmapSet],
+  );
+  const onSelectDiffCb = useCallback(
+    (d: BeatmapDiffOption) => {
+      void selectDiff(d);
+    },
+    [selectDiff],
+  );
+  const onUploadBeatmapFileCb = useCallback(
+    (f: File) => {
+      void handleUploadBeatmapFile(f);
+    },
+    [handleUploadBeatmapFile],
+  );
+  const onLoadDemoBeatmapCb = useCallback(() => {
+    void handleLoadDemoBeatmap();
+  }, [handleLoadDemoBeatmap]);
+  const onFetchReplayByInputCb = useCallback(() => {
+    void handleFetchReplayByInput();
+  }, [handleFetchReplayByInput]);
+  const onUploadReplayFileCb = useCallback(
+    (f: File) => {
+      void handleUploadReplayFile(f);
+    },
+    [handleUploadReplayFile],
+  );
+  const onFindMapForReplayCb = useCallback(() => {
+    if (replayRef.current) void autoFindMapForReplay(replayRef.current, undefined, true);
+  }, [autoFindMapForReplay]);
+  const onLoadOfficialSkinCb = useCallback(() => {
+    void handleLoadOfficialSkin();
+  }, [handleLoadOfficialSkin]);
+  const onUploadSkinZipCb = useCallback(
+    (f: File) => {
+      void handleUploadSkinZip(f);
+    },
+    [handleUploadSkinZip],
+  );
+  const onSelectStoredSkinCb = useCallback(
+    (id: string) => {
+      void handleSelectStoredSkin(id);
+    },
+    [handleSelectStoredSkin],
+  );
+  const onDeleteStoredSkinCb = useCallback(
+    (id: string) => {
+      void handleDeleteStoredSkin(id);
+    },
+    [handleDeleteStoredSkin],
+  );
+  const onStartExportCb = useCallback(() => {
+    void handleStartExport();
+  }, [handleStartExport]);
+  const onChangeRateCb = useCallback(
+    (r: number) => updateSettings({ playbackRate: r }),
+    [updateSettings],
+  );
+  const onChangeMusicVolumeCb = useCallback(
+    (v: number) => updateSettings({ musicVolume: v }),
+    [updateSettings],
+  );
+  const onChangeHitsoundVolumeCb = useCallback(
+    (v: number) => updateSettings({ hitsoundVolume: v }),
+    [updateSettings],
+  );
+
   const computedDiff = beatmap ? computeDifficulty(beatmap.metadata, settings.mods) : null;
+  const isExportActive =
+    renderJob.status === 'preparing' ||
+    renderJob.status === 'rendering' ||
+    renderJob.status === 'finalizing';
+  const hasCancellableTask = activityTasks.some((t) => t.cancellable);
 
   return (
     <div
-      className="h-screen w-screen flex flex-col bg-[#0B0E14] text-[#E6EBF5] overflow-hidden"
+      className="h-screen w-screen flex flex-col bg-[#000000] text-[#FAF4F7] overflow-hidden"
       onDragOver={(e) => {
         e.preventDefault();
         setIsDraggingFile(true);
@@ -743,17 +1359,15 @@ export default function App() {
       }}
       onDrop={handleDrop}
     >
-      {/* Top Bar Contract: 3 zones separated by gap-8 */}
-      <header className="h-14 shrink-0 px-5 flex items-center justify-between gap-8 border-b border-[#232C3D] bg-[#0B0E14]">
-        {/* Zone 1: Single wordmark */}
-        <div className="font-[Plus_Jakarta_Sans] text-[15px] font-bold tracking-tight text-[#E6EBF5] whitespace-nowrap shrink-0">
-          osu!droid Replay Studio
+      {/* Clean 3-zone AMOLED Top Bar */}
+      <header className="h-12 shrink-0 px-5 flex items-center justify-between gap-8 border-b border-[#241B21] bg-[#000000]">
+        <div className="font-[Plus_Jakarta_Sans] text-sm font-semibold tracking-tight text-[#FAF4F7] whitespace-nowrap shrink-0">
+          osu!droid Studio
         </div>
 
-        {/* Zone 2: 4 clean single-line navigation links */}
-        <nav className="hidden sm:flex items-center gap-6 text-sm font-medium">
+        <nav className="hidden sm:flex items-center gap-6 text-xs font-medium">
           {[
-            { id: 'maps' as const, label: 'Поиск карт' },
+            { id: 'maps' as const, label: 'Карты' },
             { id: 'replay' as const, label: 'Реплей' },
             { id: 'skins' as const, label: 'Скины' },
             { id: 'settings' as const, label: 'Настройки' },
@@ -764,10 +1378,10 @@ export default function App() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`py-1 text-sm transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer ${
+                className={`py-1.5 transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer ${
                   active
-                    ? 'text-[#E6EBF5] border-[#E84A7F]'
-                    : 'text-[#8E9BB2] border-transparent hover:text-[#E6EBF5]'
+                    ? 'text-[#F4A9C4] border-[#F4A9C4]'
+                    : 'text-[#B6A3AD] border-transparent hover:text-[#FAF4F7]'
                 }`}
               >
                 {tab.label}
@@ -776,21 +1390,20 @@ export default function App() {
           })}
         </nav>
 
-        {/* Zone 3: 1 primary CTA */}
         <div className="shrink-0">
           <button
             type="button"
             onClick={() => setActiveTab('export')}
-            className="h-9 px-4 flex items-center gap-2 rounded-md bg-[#E84A7F] hover:bg-[#F25B8E] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="h-8 px-4 flex items-center gap-1.5 rounded-md bg-[#F4A9C4] hover:bg-[#F9C1D5] text-[#14090E] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Film className="w-3.5 h-3.5" />
-            <span>Рендер видео</span>
+            <span>Рендер</span>
           </button>
         </div>
       </header>
 
       {/* Mobile compact tabs */}
-      <div className="flex sm:hidden items-center gap-1 px-3 py-2 border-b border-[#232C3D] bg-[#121721] overflow-x-auto">
+      <div className="flex sm:hidden items-center gap-1.5 px-3 py-2 border-b border-[#241B21] bg-[#0A080A] overflow-x-auto">
         {[
           { id: 'maps' as const, label: 'Карты' },
           { id: 'replay' as const, label: 'Реплей' },
@@ -802,10 +1415,10 @@ export default function App() {
             key={tab.id}
             type="button"
             onClick={() => setActiveTab(tab.id)}
-            className={`px-3 py-1.5 rounded text-xs font-medium whitespace-nowrap shrink-0 ${
+            className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 ${
               activeTab === tab.id
-                ? 'bg-[#E84A7F] text-white'
-                : 'text-[#8E9BB2] bg-[#0B0E14]'
+                ? 'bg-[#F4A9C4] text-[#14090E] font-semibold'
+                : 'text-[#B6A3AD] bg-[#000000] border border-[#241B21]'
             }`}
           >
             {tab.label}
@@ -813,10 +1426,13 @@ export default function App() {
         ))}
       </div>
 
-      {/* Main studio split */}
+      {/* Live Progress Bars & Per-Task Cancel Controls */}
+      <ActivityBar tasks={activityTasks} onCancelAll={cancelAllTasks} />
+
+      {/* Main Studio Split */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
-        {/* Left workbench panel */}
-        <div className="w-full lg:w-[360px] shrink-0 min-h-[260px] lg:min-h-0 max-h-[42vh] lg:max-h-none overflow-hidden">
+        {/* Left Workbench Panel */}
+        <div className="w-full lg:w-[340px] shrink-0 min-h-[240px] lg:min-h-0 max-h-[42vh] lg:max-h-none overflow-hidden">
           <LeftPanel
             activeTab={activeTab}
             beatmap={beatmap}
@@ -825,139 +1441,215 @@ export default function App() {
             searchStatus={searchStatus}
             searchMirror={searchMirror}
             searchResults={searchResults}
-            searchSource={searchSource}
             isSearching={isSearching}
             searchError={searchError}
             downloadingSetId={downloadingSetId}
+            downloadProgress={downloadProgress}
+            downloadLabel={downloadLabel}
             onSearchQueryChange={setSearchQuery}
-            onSearchStatusChange={(s) => {
-              setSearchStatus(s);
-              void runSearch({ status: s });
-            }}
-            onSearchMirrorChange={(m) => {
-              setSearchMirror(m);
-              void runSearch({ mirror: m });
-            }}
-            onRunSearch={() => void runSearch()}
-            onDownloadBeatmapSet={(set, id) => void downloadBeatmapSet(set, id)}
-            onSelectDiff={(d) => void selectDiff(d)}
-            onUploadBeatmapFile={(f) => void handleUploadBeatmapFile(f)}
-            onLoadDemoBeatmap={() => void handleLoadDemoBeatmap()}
+            onSearchStatusChange={onSearchStatusChange}
+            onSearchMirrorChange={onSearchMirrorChange}
+            onRunSearch={onRunSearchClick}
+            onCancelSearch={cancelSearch}
+            onDownloadBeatmapSet={onDownloadBeatmapSetCb}
+            onCancelDownload={cancelDownload}
+            onSelectDiff={onSelectDiffCb}
+            onUploadBeatmapFile={onUploadBeatmapFileCb}
+            onLoadDemoBeatmap={onLoadDemoBeatmapCb}
             replay={replay}
             replayLookupInput={replayLookupInput}
             isFetchingReplay={isFetchingReplay}
+            isLookingUpMap={isLookingUpMap}
             replayError={replayError}
             onReplayLookupChange={setReplayLookupInput}
-            onFetchReplayByInput={() => void handleFetchReplayByInput()}
-            onUploadReplayFile={(f) => void handleUploadReplayFile(f)}
+            onFetchReplayByInput={onFetchReplayByInputCb}
+            onCancelReplayFetch={cancelReplayFetch}
+            onUploadReplayFile={onUploadReplayFileCb}
             onClearReplay={handleClearReplay}
+            onFindMapForReplay={onFindMapForReplayCb}
             activeSkin={activeSkin}
             storedSkins={storedSkins}
             isLoadingSkin={isLoadingSkin}
             skinProgress={skinProgress}
             skinMessage={skinMessage}
-            onLoadOfficialSkin={() => void handleLoadOfficialSkin()}
-            onUseProceduralSkin={() => void applySkin(createProceduralSkin())}
-            onUploadSkinZip={(f) => void handleUploadSkinZip(f)}
-            onSelectStoredSkin={(id) => void handleSelectStoredSkin(id)}
-            onDeleteStoredSkin={(id) => void handleDeleteStoredSkin(id)}
+            onLoadOfficialSkin={onLoadOfficialSkinCb}
+            onCancelSkinLoad={cancelSkinLoad}
+            onUploadSkinZip={onUploadSkinZipCb}
+            onSelectStoredSkin={onSelectStoredSkinCb}
+            onDeleteStoredSkin={onDeleteStoredSkinCb}
             settings={settings}
             onUpdateSettings={updateSettings}
             renderJob={renderJob}
-            onStartExport={() => void handleStartExport()}
+            onStartExport={onStartExportCb}
             onCancelExport={handleCancelExport}
           />
         </div>
 
-        {/* Center Preview Viewport + Timeline */}
-        <main className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#080B10]">
-          {/* Quiet metadata strip above canvas */}
-          <div className="shrink-0 h-11 px-4 flex items-center justify-between gap-4 border-b border-[#232C3D] bg-[#0B0E14]">
-            {beatmap && computedDiff ? (
-              <div className="min-w-0 flex items-center gap-2 text-xs truncate">
-                <span className="font-semibold text-[#E6EBF5] truncate">
-                  {beatmap.metadata.artist} — {beatmap.metadata.title}
+        {/* Center Preview Viewport + Action Bar + Timeline */}
+        <main className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#000000]">
+          {/* Dedicated Action Button Block + Quiet Map Metadata */}
+          <div className="shrink-0 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b border-[#241B21] bg-[#0A080A]">
+            <div className="min-w-0 flex items-center gap-2 text-xs">
+              {beatmap && computedDiff ? (
+                <>
+                  <span className="font-semibold text-[#FAF4F7] truncate max-w-[300px]">
+                    {beatmap.metadata.artist} — {beatmap.metadata.title}
+                  </span>
+                  <span className="text-[#7A6771] hidden md:inline">·</span>
+                  <span className="text-[#B6A3AD] hidden md:inline truncate max-w-[160px]">
+                    {beatmap.metadata.version}
+                  </span>
+                  <span className="text-[#7A6771] hidden xl:inline">·</span>
+                  <span className="font-mono text-[11px] tabular-nums text-[#F4A9C4] hidden xl:inline whitespace-nowrap">
+                    AR {computedDiff.ar.toFixed(1)} · CS {computedDiff.cs.toFixed(1)} · OD{' '}
+                    {computedDiff.od.toFixed(1)} ·{' '}
+                    {Math.round(beatmap.metadata.bpmMain * computedDiff.speedMultiplier)} BPM
+                  </span>
+                </>
+              ) : (
+                <span className="text-xs text-[#7A6771]">
+                  Нет карты — выбери слева или перетащи файл
                 </span>
-                <span className="text-[#64728A] hidden md:inline">·</span>
-                <span className="text-[#8E9BB2] hidden md:inline truncate">
-                  {beatmap.metadata.version}
-                </span>
-              </div>
-            ) : (
-              <span className="text-xs text-[#64728A]">
-                Выбери карту слева или перетащи .osz / .osu / .odr файл
-              </span>
-            )}
+              )}
+            </div>
 
-            {beatmap && computedDiff && (
-              <div className="shrink-0 font-mono text-[11px] tabular-nums text-[#8E9BB2] whitespace-nowrap">
-                AR {computedDiff.ar.toFixed(1)} · CS {computedDiff.cs.toFixed(1)} · OD{' '}
-                {computedDiff.od.toFixed(1)} · {Math.round(beatmap.metadata.bpmMain * computedDiff.speedMultiplier)} BPM
-              </div>
-            )}
+            {/* Clear Quick Action Buttons Block */}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                disabled={!beatmap}
+                onClick={togglePlay}
+                className="h-8 px-3 flex items-center gap-1.5 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-xs font-medium text-[#FAF4F7] disabled:opacity-35 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {isPlaying ? (
+                  <>
+                    <Pause className="w-3.5 h-3.5 text-[#F4A9C4]" />
+                    <span>Пауза</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3.5 h-3.5 text-[#F4A9C4]" />
+                    <span>Играть</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleLoadDemoBeatmap()}
+                className="h-8 px-3 flex items-center gap-1.5 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-xs font-medium text-[#FAF4F7] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#F4A9C4]" />
+                <span>Демо</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => updateSettings({ useReplay: !settings.useReplay })}
+                disabled={!replay}
+                title={replay ? 'Переключить Auto / Реплей' : 'Реплей не загружен'}
+                className="h-8 px-3 flex items-center gap-1.5 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-xs font-medium text-[#FAF4F7] disabled:opacity-35 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <User className="w-3.5 h-3.5 text-[#F4A9C4]" />
+                <span>{settings.useReplay && replay ? 'Реплей' : 'Auto'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isLoadingSkin}
+                onClick={() => void handleLoadOfficialSkin()}
+                className="h-8 px-3 hidden md:flex items-center gap-1.5 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-xs font-medium text-[#FAF4F7] disabled:opacity-35 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-[#F4A9C4]" />
+                <span>Скин</span>
+              </button>
+
+              {isExportActive ? (
+                <button
+                  type="button"
+                  onClick={handleCancelExport}
+                  className="h-8 px-3 flex items-center gap-1.5 rounded-md bg-[#2A1118] hover:bg-[#3A1620] border border-[#F28B9E]/40 text-xs font-semibold text-[#F9C7D1] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Square className="w-3 h-3" />
+                  <span>Отменить рендер</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!beatmap}
+                  onClick={() => void handleStartExport()}
+                  className="h-8 px-3.5 flex items-center gap-1.5 rounded-md bg-[#F4A9C4] hover:bg-[#F9C1D5] text-[#14090E] text-xs font-semibold disabled:opacity-35 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Film className="w-3.5 h-3.5" />
+                  <span>Экспорт</span>
+                </button>
+              )}
+
+              {hasCancellableTask && !isExportActive && (
+                <button
+                  type="button"
+                  onClick={cancelAllTasks}
+                  className="h-8 px-3 flex items-center gap-1.5 rounded-md bg-[#2A1118] hover:bg-[#3A1620] border border-[#F28B9E]/40 text-xs font-medium text-[#F9C7D1] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Square className="w-3 h-3" />
+                  <span>Отмена</span>
+                </button>
+              )}
+            </div>
           </div>
 
-          {/* Canvas viewport */}
+          {/* Canvas Viewport */}
           <div
             ref={stageWrapRef}
-            className="relative flex-1 min-h-[240px] w-full flex items-center justify-center overflow-hidden bg-[#080B10]"
+            className="relative flex-1 min-h-[240px] w-full flex items-center justify-center overflow-hidden bg-[#000000]"
           >
             <canvas ref={canvasRef} className="w-full h-full block" />
 
-            {/* Empty state overlay when no beatmap loaded */}
             {!beatmap && (
               <div className="absolute inset-0 flex items-center justify-center p-6 pointer-events-none">
-                <div className="pointer-events-auto max-w-md text-center space-y-4">
-                  <h1 className="font-[Plus_Jakarta_Sans] text-2xl font-semibold text-[#E6EBF5] tracking-tight text-balance">
-                    Студия рендеринга реплеев osu!droid
-                  </h1>
-                  <p className="text-sm text-[#8E9BB2] leading-relaxed">
-                    Найди карту через зеркала слева, вставь Score ID реплея или перетащи файлы{' '}
-                    <span className="font-mono text-[#E6EBF5]">.osz</span>,{' '}
-                    <span className="font-mono text-[#E6EBF5]">.osu</span>,{' '}
-                    <span className="font-mono text-[#E6EBF5]">.odr</span> и{' '}
-                    <span className="font-mono text-[#E6EBF5]">.osk</span> прямо на сцену.
-                  </p>
-                  <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                <div className="pointer-events-auto text-center space-y-4">
+                  <div className="font-[Plus_Jakarta_Sans] text-lg font-medium text-[#FAF4F7] tracking-tight">
+                    Перетащи <span className="font-mono text-[#F4A9C4]">.osz</span>,{' '}
+                    <span className="font-mono text-[#F4A9C4]">.odr</span> или{' '}
+                    <span className="font-mono text-[#F4A9C4]">.osk</span>
+                  </div>
+                  <div className="flex items-center justify-center gap-2">
                     <button
                       type="button"
                       onClick={() => void handleLoadDemoBeatmap()}
-                      className="h-10 px-5 rounded-md bg-[#E84A7F] hover:bg-[#F25B8E] text-white text-sm font-medium transition-colors cursor-pointer"
+                      className="h-9 px-4 rounded-md bg-[#F4A9C4] hover:bg-[#F9C1D5] text-[#14090E] text-xs font-semibold transition-colors cursor-pointer"
                     >
-                      Открыть демо-паттерн
+                      Запустить демо
                     </button>
                     <button
                       type="button"
                       onClick={() => setActiveTab('maps')}
-                      className="h-10 px-4 flex items-center gap-2 rounded-md bg-[#121721] hover:bg-[#181F2C] border border-[#232C3D] text-sm font-medium text-[#E6EBF5] transition-colors cursor-pointer"
+                      className="h-9 px-4 flex items-center gap-1.5 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-[#FAF4F7] text-xs font-medium transition-colors cursor-pointer"
                     >
-                      <Search className="w-4 h-4" />
-                      <span>Поиск карт</span>
+                      <Search className="w-3.5 h-3.5 text-[#F4A9C4]" />
+                      <span>Найти карту</span>
                     </button>
                   </div>
                 </div>
               </div>
             )}
 
-            {/* Status toast */}
             {statusNotice && (
-              <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-md bg-[#121721]/95 border border-[#232C3D] text-xs text-[#E6EBF5] pointer-events-none">
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-md bg-[#0A080A]/95 border border-[#362731] text-xs text-[#FAF4F7] pointer-events-none">
                 {statusNotice}
               </div>
             )}
 
-            {/* Drag overlay */}
             {isDraggingFile && (
-              <div className="absolute inset-0 bg-[#0B0E14]/85 border-2 border-dashed border-[#E84A7F] flex flex-col items-center justify-center gap-2 z-20 pointer-events-none">
-                <Upload className="w-8 h-8 text-[#E84A7F]" />
-                <div className="text-sm font-medium text-[#E6EBF5]">
+              <div className="absolute inset-0 bg-[#000000]/85 border-2 border-dashed border-[#F4A9C4] flex flex-col items-center justify-center gap-2 z-20 pointer-events-none">
+                <Upload className="w-8 h-8 text-[#F4A9C4]" />
+                <div className="text-sm font-medium text-[#FAF4F7]">
                   Отпусти .osz, .osu, .odr, .osr или .osk скин
                 </div>
               </div>
             )}
           </div>
 
-          {/* Interactive timeline & playback controls */}
           <TimelineBar
             currentTimeMs={currentTimeMs}
             durationMs={beatmap?.metadata.duration ?? 0}
@@ -965,14 +1657,14 @@ export default function App() {
             playbackRate={settings.playbackRate}
             musicVolume={settings.musicVolume}
             hitsoundVolume={settings.hitsoundVolume}
-            strainPoints={beatmap?.strainPoints ?? new Array(100).fill(0.08)}
+            strainPoints={beatmap?.strainPoints ?? EMPTY_STRAIN_POINTS}
             hasBeatmap={Boolean(beatmap)}
             onTogglePlay={togglePlay}
             onSeek={handleSeek}
             onRestart={handleRestart}
-            onChangeRate={(r) => updateSettings({ playbackRate: r })}
-            onChangeMusicVolume={(v) => updateSettings({ musicVolume: v })}
-            onChangeHitsoundVolume={(v) => updateSettings({ hitsoundVolume: v })}
+            onChangeRate={onChangeRateCb}
+            onChangeMusicVolume={onChangeMusicVolumeCb}
+            onChangeHitsoundVolume={onChangeHitsoundVolumeCb}
           />
         </main>
       </div>

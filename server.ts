@@ -18,6 +18,8 @@ const ALLOWED_HOSTS = new Set([
   'nerinyan.moe',
   'catboy.best',
   'osu.direct',
+  'beatconnect.io',
+  'dl.sayobot.cn',
   'assets.ppy.sh',
   'new.osudroid.moe',
   'osudroid.moe',
@@ -37,7 +39,7 @@ interface CacheEntry {
 }
 
 const assetCache = new Map<string, CacheEntry>();
-const MAX_CACHE_ENTRIES = 120;
+const MAX_CACHE_ENTRIES = 240;
 
 let cachedAssetManifest: { files: string[]; branch: string; expiresAt: number } | null = null;
 
@@ -269,10 +271,10 @@ app.get('/api/maps/search', async (req, res) => {
   const errors: string[] = [];
   const allMirrors: Array<'nerinyan' | 'catboy' | 'osudirect'> =
     preferredMirror === 'catboy'
-      ? ['catboy', 'nerinyan', 'osudirect']
-      : preferredMirror === 'osudirect'
-        ? ['osudirect', 'nerinyan', 'catboy']
-        : ['nerinyan', 'catboy', 'osudirect'];
+      ? ['catboy', 'osudirect', 'nerinyan']
+      : preferredMirror === 'nerinyan'
+        ? ['nerinyan', 'osudirect', 'catboy']
+        : ['osudirect', 'catboy', 'nerinyan'];
 
   for (const mirror of allMirrors) {
     try {
@@ -345,9 +347,82 @@ app.get('/api/maps/search', async (req, res) => {
   });
 });
 
+function scoreSetCandidate(
+  set: NormalizedBeatmapSet,
+  query: string,
+  version: string,
+  creator: string,
+  md5: string,
+): number {
+  let score = 0;
+  const qNorm = query.toLowerCase();
+  const vNorm = version.toLowerCase();
+  const cNorm = creator.toLowerCase();
+  const titleNorm = set.title.toLowerCase();
+  const artistNorm = set.artist.toLowerCase();
+  const creatorNorm = set.creator.toLowerCase();
+
+  if (md5 && set.beatmaps.some((b) => b.checksum?.toLowerCase() === md5)) {
+    score += 1000;
+  }
+  if (vNorm && set.beatmaps.some((b) => b.version.toLowerCase() === vNorm)) {
+    score += 120;
+  } else if (vNorm && set.beatmaps.some((b) => b.version.toLowerCase().includes(vNorm))) {
+    score += 60;
+  }
+  if (cNorm && creatorNorm === cNorm) {
+    score += 80;
+  } else if (cNorm && creatorNorm.includes(cNorm)) {
+    score += 35;
+  }
+  const combined = `${artistNorm} - ${titleNorm}`;
+  if (qNorm && (combined === qNorm || titleNorm === qNorm)) {
+    score += 90;
+  } else if (qNorm) {
+    const tokens = qNorm.split(/[\s\-_]+/).filter((t) => t.length >= 2);
+    let hits = 0;
+    for (const t of tokens) {
+      if (artistNorm.includes(t) || titleNorm.includes(t) || creatorNorm.includes(t)) {
+        hits++;
+      }
+    }
+    if (tokens.length > 0) score += (hits / tokens.length) * 65;
+  }
+  return score;
+}
+
+async function fetchFullSet(setId: number, preferMirror: 'osudirect' | 'catboy'): Promise<NormalizedBeatmapSet | null> {
+  const urls =
+    preferMirror === 'catboy'
+      ? [
+          { mirror: 'catboy', url: `https://catboy.best/api/v2/s/${setId}` },
+          { mirror: 'osudirect', url: `https://osu.direct/api/v2/s/${setId}` },
+        ]
+      : [
+          { mirror: 'osudirect', url: `https://osu.direct/api/v2/s/${setId}` },
+          { mirror: 'catboy', url: `https://catboy.best/api/v2/s/${setId}` },
+        ];
+  for (const u of urls) {
+    try {
+      const r = await safeFetch(u.url, { timeoutMs: 8_000 });
+      if (!r.ok) continue;
+      const json = (await r.json()) as Record<string, unknown>;
+      const normalized = normalizeMirrorSet(json, u.mirror);
+      if (normalized) return normalized;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 app.get('/api/maps/lookup', async (req, res) => {
   const md5 = String(req.query.md5 ?? '').trim().toLowerCase();
   const beatmapId = String(req.query.beatmapId ?? '').trim();
+  const setIdRaw = String(req.query.setId ?? '').trim();
+  const query = String(req.query.query ?? '').trim().slice(0, 100);
+  const version = String(req.query.version ?? '').trim().slice(0, 80);
+  const creator = String(req.query.creator ?? '').trim().slice(0, 60);
 
   if (md5 && !/^[a-f0-9]{32}$/.test(md5)) {
     res.status(400).json({ error: 'Некорректный MD5-хеш карты.' });
@@ -357,68 +432,43 @@ app.get('/api/maps/lookup', async (req, res) => {
     res.status(400).json({ error: 'Некорректный ID карты.' });
     return;
   }
-  if (!md5 && !beatmapId) {
-    res.status(400).json({ error: 'Укажи md5 или beatmapId.' });
+  if (setIdRaw && !/^\d{1,12}$/.test(setIdRaw)) {
+    res.status(400).json({ error: 'Некорректный ID битмапсета.' });
+    return;
+  }
+  if (!md5 && !beatmapId && !setIdRaw && !query) {
+    res.status(400).json({ error: 'Укажи md5, beatmapId, setId или query.' });
     return;
   }
 
-  const candidates: Array<{ mirror: string; url: string; kind: 'diff' | 'set' }> = [];
-  if (md5) {
-    candidates.push(
-      { mirror: 'catboy', url: `https://catboy.best/api/v2/md5/${md5}`, kind: 'diff' },
-      { mirror: 'osudirect', url: `https://osu.direct/api/v2/md5/${md5}`, kind: 'diff' },
-      { mirror: 'nerinyan', url: `https://api.nerinyan.moe/search?q=${md5}&m=0`, kind: 'set' },
-    );
-  }
-  if (beatmapId) {
-    candidates.push(
-      { mirror: 'catboy', url: `https://catboy.best/api/v2/b/${beatmapId}`, kind: 'diff' },
-      { mirror: 'osudirect', url: `https://osu.direct/api/v2/b/${beatmapId}`, kind: 'diff' },
-      { mirror: 'nerinyan', url: `https://api.nerinyan.moe/search?q=${beatmapId}&m=0`, kind: 'set' },
-    );
-  }
-
   const errors: string[] = [];
-  for (const c of candidates) {
-    try {
-      const response = await safeFetch(c.url, { timeoutMs: 12_000 });
-      if (!response.ok) {
-        errors.push(`${c.mirror}: HTTP ${response.status}`);
-        continue;
-      }
-      const data = (await response.json()) as unknown;
-      if (Array.isArray(data) && data.length > 0 && typeof data[0] === 'object' && data[0] !== null) {
-        const set = normalizeMirrorSet(data[0] as Record<string, unknown>, c.mirror);
-        if (set) {
-          res.json({ beatmapset: set, beatmapId: beatmapId ? Number(beatmapId) : undefined, source: c.mirror });
-          return;
+
+  // 1. Exact MD5 lookup (osu.direct v2 + v1 index MD5 reliably; catboy is fallback)
+  if (md5) {
+    const md5Endpoints: Array<{ mirror: 'osudirect' | 'catboy'; url: string }> = [
+      { mirror: 'osudirect', url: `https://osu.direct/api/v2/md5/${md5}` },
+      { mirror: 'osudirect', url: `https://osu.direct/api/md5/${md5}` },
+      { mirror: 'catboy', url: `https://catboy.best/api/v2/md5/${md5}` },
+    ];
+    for (const c of md5Endpoints) {
+      try {
+        const response = await safeFetch(c.url, { timeoutMs: 8_000 });
+        if (!response.ok) {
+          errors.push(`${c.mirror} md5: HTTP ${response.status}`);
+          continue;
         }
-      } else if (data && typeof data === 'object') {
-        const obj = data as Record<string, unknown>;
-        const setId = Number(obj.beatmapset_id ?? (obj.beatmapset as Record<string, unknown> | undefined)?.id ?? 0);
-        const foundDiffId = Number(obj.id ?? 0);
+        const obj = (await response.json()) as Record<string, unknown>;
+        const setId = Number(
+          obj.beatmapset_id ??
+            obj.ParentSetID ??
+            (obj.beatmapset as Record<string, unknown> | undefined)?.id ??
+            0,
+        );
+        const foundDiffId = Number(obj.id ?? obj.BeatmapID ?? 0);
         if (setId > 0) {
-          // Try fetching full set metadata for complete difficulty list
-          const setResp = await safeFetch(
-            c.mirror === 'catboy'
-              ? `https://catboy.best/api/v2/s/${setId}`
-              : `https://osu.direct/api/v2/s/${setId}`,
-            { timeoutMs: 10_000 },
-          );
-          if (setResp.ok) {
-            const setJson = (await setResp.json()) as Record<string, unknown>;
-            const set = normalizeMirrorSet(setJson, c.mirror);
-            if (set) {
-              res.json({
-                beatmapset: set,
-                beatmapId: foundDiffId || (beatmapId ? Number(beatmapId) : undefined),
-                source: c.mirror,
-              });
-              return;
-            }
-          }
+          const fullSet = await fetchFullSet(setId, c.mirror);
           res.json({
-            beatmapset: {
+            beatmapset: fullSet ?? {
               id: setId,
               title: String((obj.beatmapset as Record<string, unknown> | undefined)?.title ?? 'Beatmap'),
               artist: String((obj.beatmapset as Record<string, unknown> | undefined)?.artist ?? ''),
@@ -430,17 +480,130 @@ app.get('/api/maps/lookup', async (req, res) => {
               beatmaps: [],
             },
             beatmapId: foundDiffId || undefined,
+            matchedBy: 'md5',
             source: c.mirror,
           });
           return;
         }
+      } catch (err) {
+        errors.push(`${c.mirror} md5: ${err instanceof Error ? err.message : 'failed'}`);
       }
-    } catch (err) {
-      errors.push(`${c.mirror}: ${err instanceof Error ? err.message : 'failed'}`);
     }
   }
 
-  res.status(404).json({ error: 'Карта не найдена на зеркалах по этому MD5/ID.', errors });
+  // 2. Exact beatmapId lookup
+  if (beatmapId) {
+    const bEndpoints: Array<{ mirror: 'osudirect' | 'catboy'; url: string }> = [
+      { mirror: 'osudirect', url: `https://osu.direct/api/v2/b/${beatmapId}` },
+      { mirror: 'catboy', url: `https://catboy.best/api/v2/b/${beatmapId}` },
+    ];
+    for (const c of bEndpoints) {
+      try {
+        const response = await safeFetch(c.url, { timeoutMs: 8_000 });
+        if (!response.ok) {
+          errors.push(`${c.mirror} b: HTTP ${response.status}`);
+          continue;
+        }
+        const obj = (await response.json()) as Record<string, unknown>;
+        const setId = Number(
+          obj.beatmapset_id ?? (obj.beatmapset as Record<string, unknown> | undefined)?.id ?? 0,
+        );
+        if (setId > 0) {
+          const fullSet = await fetchFullSet(setId, c.mirror);
+          if (fullSet) {
+            res.json({
+              beatmapset: fullSet,
+              beatmapId: Number(beatmapId),
+              matchedBy: 'beatmapId',
+              source: c.mirror,
+            });
+            return;
+          }
+        }
+      } catch (err) {
+        errors.push(`${c.mirror} b: ${err instanceof Error ? err.message : 'failed'}`);
+      }
+    }
+  }
+
+  // 3. Direct BeatmapSetID extracted from osu!droid folder name (e.g. "1011011 Artist - Title")
+  if (setIdRaw) {
+    const parsedSetId = Number(setIdRaw);
+    if (Number.isInteger(parsedSetId) && parsedSetId > 0) {
+      const fullSet = await fetchFullSet(parsedSetId, 'osudirect');
+      if (fullSet) {
+        // Verify it resembles the query if provided to avoid random folder number collisions
+        const score = query ? scoreSetCandidate(fullSet, query, version, creator, md5) : 50;
+        if (!query || score >= 25) {
+          const matchedDiff = version
+            ? fullSet.beatmaps.find((b) => b.version.toLowerCase() === version.toLowerCase())
+            : undefined;
+          res.json({
+            beatmapset: fullSet,
+            beatmapId: matchedDiff?.id,
+            matchedBy: 'setId',
+            source: fullSet.source,
+          });
+          return;
+        }
+      }
+    }
+  }
+
+  // 4. Smart text-search fallback across ALL statuses (ranked, loved, graveyard, pending)
+  if (query) {
+    const searchCandidates: Array<{ mirror: string; url: string }> = [
+      {
+        mirror: 'osudirect',
+        url: `https://osu.direct/api/v2/search?mode=0&amount=12&q=${encodeURIComponent(query)}`,
+      },
+      {
+        mirror: 'catboy',
+        url: `https://catboy.best/api/v2/search?mode=0&limit=12&query=${encodeURIComponent(query)}`,
+      },
+    ];
+    let bestSet: NormalizedBeatmapSet | null = null;
+    let bestScore = -1;
+    for (const c of searchCandidates) {
+      try {
+        const response = await safeFetch(c.url, { timeoutMs: 10_000 });
+        if (!response.ok) {
+          errors.push(`${c.mirror} search: HTTP ${response.status}`);
+          continue;
+        }
+        const payload = (await response.json()) as unknown;
+        const list = Array.isArray(payload) ? payload : [];
+        for (const raw of list) {
+          if (!raw || typeof raw !== 'object') continue;
+          const set = normalizeMirrorSet(raw as Record<string, unknown>, c.mirror);
+          if (!set) continue;
+          const s = scoreSetCandidate(set, query, version, creator, md5);
+          if (s > bestScore) {
+            bestScore = s;
+            bestSet = set;
+          }
+        }
+        if (bestSet && bestScore >= 55) break;
+      } catch (err) {
+        errors.push(`${c.mirror} search: ${err instanceof Error ? err.message : 'failed'}`);
+      }
+    }
+    if (bestSet && bestScore >= 30) {
+      const matchedDiff: NormalizedBeatmapDiff | undefined =
+        (md5 ? bestSet.beatmaps.find((b) => b.checksum?.toLowerCase() === md5) : undefined) ??
+        (version ? bestSet.beatmaps.find((b) => b.version.toLowerCase() === version.toLowerCase()) : undefined) ??
+        (version ? bestSet.beatmaps.find((b) => b.version.toLowerCase().includes(version.toLowerCase())) : undefined);
+      res.json({
+        beatmapset: bestSet,
+        beatmapId: matchedDiff ? matchedDiff.id : undefined,
+        matchedBy: md5 && matchedDiff?.checksum?.toLowerCase() === md5 ? 'md5' : 'search',
+        source: bestSet.source,
+      });
+      return;
+    }
+  }
+
+  res.status(404).json({ error: 'Карта не найдена на зеркалах по MD5, ID или названию.', errors });
 });
 
 app.get('/api/maps/download/:setId', async (req, res) => {
@@ -453,14 +616,16 @@ app.get('/api/maps/download/:setId', async (req, res) => {
 
   const urls = [
     { mirror: 'catboy', url: `https://catboy.best/d/${setId}${noVideo ? 'n' : ''}` },
-    { mirror: 'nerinyan', url: `https://api.nerinyan.moe/d/${setId}${noVideo ? '?nv=1' : ''}` },
     { mirror: 'osudirect', url: `https://osu.direct/api/d/${setId}${noVideo ? '?noVideo=true' : ''}` },
+    { mirror: 'beatconnect', url: `https://beatconnect.io/b/${setId}/` },
+    { mirror: 'sayobot', url: `https://dl.sayobot.cn/beatmaps/download/novideo/${setId}` },
+    { mirror: 'nerinyan', url: `https://api.nerinyan.moe/d/${setId}${noVideo ? '?nv=1' : ''}` },
   ];
 
   const errors: string[] = [];
   for (const item of urls) {
     try {
-      const response = await safeFetch(item.url, { timeoutMs: 35_000 });
+      const response = await safeFetch(item.url, { timeoutMs: 30_000 });
       if (!response.ok) {
         errors.push(`${item.mirror}: HTTP ${response.status}`);
         continue;
@@ -709,9 +874,64 @@ app.get('/api/assets/osudroid/file', async (req, res) => {
 
 async function start() {
   if (!IS_PROD) {
+    // Provide a WebSocket-free /@vite/client shim when HMR is disabled so CSS
+    // injection continues to work without failing WebSocket connection attempts.
+    app.get('/@vite/client', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(`
+const sheets = new Map();
+export function updateStyle(id, content) {
+  let style = sheets.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheets.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheets.get(id);
+  if (style) {
+    style.remove();
+    sheets.delete(id);
+  }
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== '.' && url[0] !== '/') return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + (hash || '');
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+    });
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

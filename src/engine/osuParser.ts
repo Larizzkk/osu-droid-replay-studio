@@ -14,10 +14,10 @@ import type {
 } from '../types/osu';
 
 const DEFAULT_COMBO_COLORS = [
-  '#E84A7F',
-  '#56B6C2',
-  '#E5C07B',
-  '#7AA2F7',
+  '#F4A9C4',
+  '#8FD3E8',
+  '#F2D69B',
+  '#B8B5F5',
 ];
 
 function stripQuotes(val: string): string {
@@ -184,7 +184,10 @@ function applyStacking(hitObjects: HitObject[], stackLeniency: number, preempt: 
         if (objN.type === 'spinner') continue;
         if (objI.time - objN.endTime > stackThreshold) break;
         const endPos = getEndPos(objN);
-        if (Math.hypot(endPos.x - objI.x, endPos.y - objI.y) < stackDistance) {
+        if (
+          Math.hypot(endPos.x - objI.x, endPos.y - objI.y) < stackDistance ||
+          Math.hypot(objN.x - objI.x, objN.y - objI.y) < stackDistance
+        ) {
           objN.stackHeight = objI.stackHeight + 1;
           objI = objN;
         }
@@ -281,6 +284,7 @@ export function parseOsuBeatmap(rawText: string): BeatmapData {
   const comboColors: string[] = [];
   const timingPoints: TimingPoint[] = [];
   const breaks: BreakPeriod[] = [];
+  const rawHitObjectLines: string[] = [];
   const hitObjects: HitObject[] = [];
 
   for (const rawLine of lines) {
@@ -408,127 +412,7 @@ export function parseOsuBeatmap(rawText: string): BeatmapData {
         });
       }
     } else if (section === 'HitObjects') {
-      const p = line.split(',');
-      if (p.length < 5) continue;
-      const x = Number(p[0]);
-      const y = Number(p[1]);
-      const time = Number(p[2]);
-      const rawType = Number(p[3]);
-      const hitSound = Number(p[4]);
-      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(time)) continue;
-
-      const isCircle = (rawType & 1) !== 0;
-      const isSlider = (rawType & 2) !== 0;
-      const newCombo = (rawType & 4) !== 0;
-      const isSpinner = (rawType & 8) !== 0;
-      const comboSkip = (rawType >> 4) & 0b111;
-
-      const obj: HitObject = {
-        index: hitObjects.length,
-        x,
-        y,
-        time,
-        endTime: time,
-        type: isSpinner ? 'spinner' : isSlider ? 'slider' : isCircle ? 'circle' : 'circle',
-        rawType,
-        newCombo,
-        comboSkip,
-        comboIndex: 0,
-        comboNumber: 1,
-        hitSound,
-        stackHeight: 0,
-        stackedX: x,
-        stackedY: y,
-      };
-
-      if (isSlider && p.length >= 8) {
-        const curveSpec = p[5].split('|');
-        const curveLetter = (curveSpec[0] || 'B').trim().toUpperCase();
-        const curveType: CurveType =
-          curveLetter === 'L' || curveLetter === 'P' || curveLetter === 'C' ? curveLetter : 'B';
-        const controlPoints: Vec2[] = [{ x, y }];
-        for (let i = 1; i < curveSpec.length; i++) {
-          const coords = curveSpec[i].split(':');
-          if (coords.length === 2) {
-            const cx = Number(coords[0]);
-            const cy = Number(coords[1]);
-            if (Number.isFinite(cx) && Number.isFinite(cy)) {
-              controlPoints.push({ x: cx, y: cy });
-            }
-          }
-        }
-        const slides = Math.max(1, Number(p[6]) || 1);
-        const length = Math.max(1, Number(p[7]) || 1);
-        const built = buildSliderPath(curveType, controlPoints, length);
-
-        const tp = getTimingPointAt(timingPoints, time);
-        const utp = getUninheritedTimingPointAt(timingPoints, time);
-        const beatLength = Math.max(10, utp?.beatLength ?? 500);
-        const svMultiplier =
-          tp && !tp.uninherited && tp.beatLength < 0
-            ? Math.max(0.1, Math.min(10, -100 / tp.beatLength))
-            : 1.0;
-
-        const slideDuration = (length / (metadata.sliderMultiplier * 100 * svMultiplier)) * beatLength;
-        obj.curveType = curveType;
-        obj.controlPoints = controlPoints;
-        obj.slides = slides;
-        obj.length = length;
-        obj.path = built.path;
-        obj.pathLengths = built.lengths;
-        obj.totalPathLength = built.totalLength;
-        obj.slideDuration = slideDuration;
-        obj.endTime = time + slideDuration * slides;
-        obj.sampleSet = tp?.sampleSet ?? 1;
-        obj.volume = (tp?.volume ?? 100) / 100;
-
-        // Precompute slider ticks (skip very close to head/tail)
-        const ticks: Array<{ time: number; x: number; y: number; span: number }> = [];
-        const tickDistance = (metadata.sliderMultiplier * 100 * svMultiplier) / metadata.sliderTickRate;
-        if (tickDistance > 8 && slides <= 40) {
-          for (let span = 0; span < slides; span++) {
-            const reverse = span % 2 === 1;
-            for (let d = tickDistance; d < length - 10; d += tickDistance) {
-              const frac = d / length;
-              const pathFrac = reverse ? 1 - frac : frac;
-              const pt = sampleSliderPath(built.path, built.lengths, built.totalLength, pathFrac);
-              ticks.push({
-                time: time + span * slideDuration + frac * slideDuration,
-                x: pt.x,
-                y: pt.y,
-                span,
-              });
-            }
-          }
-        }
-        obj.ticks = ticks;
-      } else if (isSpinner && p.length >= 6) {
-        const endTime = Number(p[5]);
-        obj.endTime = Number.isFinite(endTime) ? Math.max(time + 50, endTime) : time + 1000;
-        const tp = getTimingPointAt(timingPoints, time);
-        obj.sampleSet = tp?.sampleSet ?? 1;
-        obj.volume = (tp?.volume ?? 100) / 100;
-      } else {
-        const tp = getTimingPointAt(timingPoints, time);
-        obj.sampleSet = tp?.sampleSet ?? 1;
-        obj.volume = (tp?.volume ?? 100) / 100;
-      }
-
-      // Parse hitSample suffix volume if present
-      const lastPart = p[p.length - 1];
-      if (lastPart && lastPart.includes(':')) {
-        const hs = lastPart.split(':');
-        if (hs.length >= 4) {
-          const ns = Number(hs[0]);
-          const ad = Number(hs[1]);
-          const vol = Number(hs[3]);
-          if (ns > 0) obj.sampleSet = ns;
-          if (ad > 0) obj.additionSet = ad;
-          if (vol > 0) obj.volume = vol / 100;
-        }
-      }
-
-      hitObjects.push(obj);
+      rawHitObjectLines.push(line);
     }
   }
 
@@ -544,7 +428,146 @@ export function parseOsuBeatmap(rawText: string): BeatmapData {
       effects: 0,
     });
   }
-  timingPoints.sort((a, b) => a.time - b.time);
+  // Stable sort: chronological, with uninherited (red) points before inherited (green) at identical timestamps
+  timingPoints.sort((a, b) => {
+    if (a.time !== b.time) return a.time - b.time;
+    if (a.uninherited !== b.uninherited) return a.uninherited ? -1 : 1;
+    return 0;
+  });
+
+  // Now parse HitObjects with accurate sorted TimingPoints
+  for (const line of rawHitObjectLines) {
+    const p = line.split(',');
+    if (p.length < 5) continue;
+    const x = Number(p[0]);
+    const y = Number(p[1]);
+    const time = Number(p[2]);
+    const rawType = Number(p[3]);
+    const hitSound = Number(p[4]);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(time)) continue;
+
+    const isCircle = (rawType & 1) !== 0;
+    const isSlider = (rawType & 2) !== 0;
+    const newCombo = (rawType & 4) !== 0;
+    const isSpinner = (rawType & 8) !== 0;
+    const comboSkip = (rawType >> 4) & 0b111;
+
+    const tp = getTimingPointAt(timingPoints, time);
+    const utp = getUninheritedTimingPointAt(timingPoints, time);
+
+    const obj: HitObject = {
+      index: hitObjects.length,
+      x,
+      y,
+      time,
+      endTime: time,
+      type: isSpinner ? 'spinner' : isSlider ? 'slider' : isCircle ? 'circle' : 'circle',
+      rawType,
+      newCombo,
+      comboSkip,
+      comboIndex: 0,
+      comboNumber: 1,
+      hitSound,
+      stackHeight: 0,
+      stackedX: x,
+      stackedY: y,
+      sampleSet: tp?.sampleSet ?? 1,
+      volume: (tp?.volume ?? 100) / 100,
+    };
+
+    if (isSlider && p.length >= 8) {
+      const curveSpec = p[5].split('|');
+      const curveLetter = (curveSpec[0] || 'B').trim().toUpperCase();
+      const curveType: CurveType =
+        curveLetter === 'L' || curveLetter === 'P' || curveLetter === 'C' ? curveLetter : 'B';
+      const controlPoints: Vec2[] = [{ x, y }];
+      for (let i = 1; i < curveSpec.length; i++) {
+        const coords = curveSpec[i].split(':');
+        if (coords.length === 2) {
+          const cx = Number(coords[0]);
+          const cy = Number(coords[1]);
+          if (Number.isFinite(cx) && Number.isFinite(cy)) {
+            controlPoints.push({ x: cx, y: cy });
+          }
+        }
+      }
+      const slides = Math.max(1, Number(p[6]) || 1);
+      const length = Math.max(1, Number(p[7]) || 1);
+      const built = buildSliderPath(curveType, controlPoints, length);
+
+      const beatLength = Math.max(10, utp?.beatLength ?? 500);
+      const svMultiplier =
+        tp && !tp.uninherited && tp.beatLength < 0
+          ? Math.max(0.1, Math.min(10, -100 / tp.beatLength))
+          : 1.0;
+
+      const slideDuration = (length / (metadata.sliderMultiplier * 100 * svMultiplier)) * beatLength;
+      obj.curveType = curveType;
+      obj.controlPoints = controlPoints;
+      obj.slides = slides;
+      obj.length = length;
+      obj.path = built.path;
+      obj.pathLengths = built.lengths;
+      obj.totalPathLength = built.totalLength;
+      obj.slideDuration = slideDuration;
+      obj.endTime = time + slideDuration * slides;
+
+      // Apply slider head edgeSound/edgeSet if present (p[8], p[9])
+      if (p[8] && p[8].includes('|')) {
+        const headSound = Number(p[8].split('|')[0]);
+        if (Number.isFinite(headSound)) obj.hitSound = headSound;
+      }
+      if (p[9] && p[9].includes('|')) {
+        const headSets = p[9].split('|')[0].split(':');
+        const ns = Number(headSets[0]);
+        const ad = Number(headSets[1]);
+        if (ns > 0) obj.sampleSet = ns;
+        if (ad > 0) obj.additionSet = ad;
+      }
+
+      // Precompute slider ticks accurately (clamp away from head/tail within 10ms)
+      const ticks: Array<{ time: number; x: number; y: number; span: number }> = [];
+      const tickDistance = (metadata.sliderMultiplier * 100 * svMultiplier) / metadata.sliderTickRate;
+      const minTickDist = Math.max(8, (metadata.sliderMultiplier * 100 * svMultiplier * 10) / beatLength);
+      if (tickDistance > 8 && slides <= 40) {
+        for (let span = 0; span < slides; span++) {
+          const reverse = span % 2 === 1;
+          for (let d = tickDistance; d < length - minTickDist; d += tickDistance) {
+            const frac = d / length;
+            const pathFrac = reverse ? 1 - frac : frac;
+            const pt = sampleSliderPath(built.path, built.lengths, built.totalLength, pathFrac);
+            ticks.push({
+              time: time + span * slideDuration + frac * slideDuration,
+              x: pt.x,
+              y: pt.y,
+              span,
+            });
+          }
+        }
+      }
+      obj.ticks = ticks;
+    } else if (isSpinner && p.length >= 6) {
+      const endTime = Number(p[5]);
+      obj.endTime = Number.isFinite(endTime) ? Math.max(time + 50, endTime) : time + 1000;
+    }
+
+    // Parse hitSample suffix volume if present (only when it has 4+ colon-separated fields)
+    const lastPart = p[p.length - 1];
+    if (lastPart && lastPart.includes(':')) {
+      const hs = lastPart.split(':');
+      if (hs.length >= 4 && !lastPart.includes('|')) {
+        const ns = Number(hs[0]);
+        const ad = Number(hs[1]);
+        const vol = Number(hs[3]);
+        if (ns > 0) obj.sampleSet = ns;
+        if (ad > 0) obj.additionSet = ad;
+        if (vol > 0) obj.volume = vol / 100;
+      }
+    }
+
+    hitObjects.push(obj);
+  }
+
   hitObjects.sort((a, b) => a.time - b.time);
 
   // Assign combo colors & numbers
@@ -713,10 +736,10 @@ SliderMultiplier: 1.8
 SliderTickRate: 2
 
 [Colours]
-Combo1 : 232,74,127
-Combo2 : 86,182,194
-Combo3 : 229,192,123
-Combo4 : 122,162,247
+Combo1 : 244,169,196
+Combo2 : 143,211,232
+Combo3 : 242,214,155
+Combo4 : 184,181,245
 
 [TimingPoints]
 0,375,4,1,0,85,1,0

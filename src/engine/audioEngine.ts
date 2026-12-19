@@ -87,6 +87,13 @@ export class AudioEngine {
     return this.ctx;
   }
 
+  public async resume(): Promise<void> {
+    const ctx = this.ensureContext();
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+  }
+
   public getAudioStream(): MediaStream {
     const ctx = this.ensureContext();
     if (!this.captureDest) {
@@ -94,6 +101,14 @@ export class AudioEngine {
       this.masterGain!.connect(this.captureDest);
     }
     return this.captureDest.stream;
+  }
+
+  public hasMusicLoaded(): boolean {
+    return this.musicBuffer !== null;
+  }
+
+  public getSoundEventCount(): number {
+    return this.soundEvents.length;
   }
 
   public async loadBeatmapAudio(map: BeatmapData): Promise<void> {
@@ -246,8 +261,13 @@ export class AudioEngine {
     ev: SoundEvent,
     when: number,
   ): void {
-    const exactKey = `${ev.sampleSet}-${ev.kind}`;
-    const fallbackKey = `normal-${ev.kind}`;
+    // Client .ogg/.wav filenames are normal-hitwhistle, normal-hitfinish, normal-hitclap (not normal-whistle)
+    const suffix =
+      ev.kind === 'whistle' || ev.kind === 'finish' || ev.kind === 'clap'
+        ? `hit${ev.kind}`
+        : ev.kind;
+    const exactKey = `${ev.sampleSet}-${suffix}`;
+    const fallbackKey = `normal-${suffix}`;
     const buf =
       this.skinBuffers.get(exactKey) ??
       this.skinBuffers.get(fallbackKey) ??
@@ -360,28 +380,30 @@ export class AudioEngine {
     hitsoundVol: number,
   ): Promise<AudioBuffer> {
     const sampleRate = 48000;
-    const outDurationSec = Math.max(0.5, durationMs / 1000 / speedMultiplier);
+    const safeSpeed = Number.isFinite(speedMultiplier) && speedMultiplier > 0.1 ? speedMultiplier : 1.0;
+    const safeDurationMs = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 3000;
+    const outDurationSec = Math.max(0.5, safeDurationMs / 1000 / safeSpeed);
     const frameCount = Math.ceil(outDurationSec * sampleRate);
     const offline = new OfflineAudioContext(2, frameCount, sampleRate);
 
     if (this.musicBuffer && musicVol > 0.005) {
       const mGain = offline.createGain();
-      mGain.gain.value = musicVol;
+      mGain.gain.value = Math.max(0, Math.min(1, musicVol));
       mGain.connect(offline.destination);
       const src = offline.createBufferSource();
       src.buffer = this.musicBuffer;
-      src.playbackRate.value = speedMultiplier;
+      src.playbackRate.value = safeSpeed;
       src.connect(mGain);
       src.start(0);
     }
 
     if (hitsoundVol > 0.005 && this.soundEvents.length > 0) {
       const sGain = offline.createGain();
-      sGain.gain.value = hitsoundVol;
+      sGain.gain.value = Math.max(0, Math.min(1, hitsoundVol));
       sGain.connect(offline.destination);
       for (const ev of this.soundEvents) {
-        const when = ev.time / 1000 / speedMultiplier;
-        if (when >= 0 && when < outDurationSec - 0.05) {
+        const when = ev.time / 1000 / safeSpeed;
+        if (when >= 0 && when < outDurationSec - 0.02) {
           this.scheduleSingleSound(offline, sGain, ev, when);
         }
       }

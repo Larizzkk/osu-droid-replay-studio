@@ -186,6 +186,8 @@ export interface ReplayData {
   version: number;
   playerName: string;
   beatmapMd5: string;
+  beatmapsetName?: string;
+  beatmapName?: string;
   mapName: string;
   scoreId?: string;
   timestamp: number;
@@ -207,16 +209,48 @@ export interface ReplayData {
 export interface SkinJsonConfig {
   name?: string;
   author?: string;
+  version?: number;
+  // ComboColor
   comboColors?: string[];
+  forceOverrideComboColor?: boolean;
+  // Slider (official osu!droid skin.json + skin.ini)
+  sliderFollowComboColor?: boolean;
   sliderBorderColor?: string;
   sliderTrackOverride?: string;
+  sliderBodyColor?: string;
+  sliderBodyBaseAlpha?: number;
+  sliderBodyWidth?: number;
+  sliderHintEnable?: boolean;
+  sliderHintAlpha?: number;
+  sliderHintWidth?: number;
+  sliderHintShowMinLength?: number;
+  sliderBallTint?: boolean;
+  // Cursor
   cursorSize?: number;
   cursorRotate?: boolean;
+  cursorExpand?: boolean;
+  cursorCentre?: boolean;
+  // Fonts & prefixes
   hitCirclePrefix?: string;
   hitCircleOverlap?: number;
+  scorePrefix?: string;
   scoreOverlap?: number;
+  comboPrefix?: string;
+  comboOverlap?: number;
   animationFramerate?: number;
-  version?: number;
+  // Utils
+  limitComboTextLength?: boolean;
+  disableKiai?: boolean;
+  // Color (HUD/UI theme colors from skin.json)
+  menuItemDefaultColor?: string;
+  menuItemVersionsDefaultColor?: string;
+  menuItemSelectedTextColor?: string;
+  menuItemDefaultTextColor?: string;
+  // Layout metadata from skin.json
+  layout?: Record<string, { w?: number; h?: number; x?: number; y?: number; scale?: number; scaleWhenHold?: boolean }>;
+  // Detected config files present in skin archive
+  hasSkinIni?: boolean;
+  hasSkinJson?: boolean;
 }
 
 export interface SkinAssets {
@@ -228,6 +262,16 @@ export interface SkinAssets {
   sounds: Record<string, ArrayBuffer>;
   loadedImageCount: number;
   loadedSoundCount: number;
+}
+
+export interface ActivityTask {
+  id: 'skin' | 'map-search' | 'map-download' | 'replay-fetch' | 'replay-lookup' | 'export';
+  label: string;
+  detail?: string;
+  /** 0..1 when determinate, null when indeterminate */
+  progress: number | null;
+  cancellable: boolean;
+  onCancel?: () => void;
 }
 
 export interface StoredSkinMeta {

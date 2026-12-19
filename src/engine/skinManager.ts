@@ -6,27 +6,114 @@ const DB_VERSION = 1;
 const STORE_META = 'meta';
 const STORE_BLOBS = 'blobs';
 
-const SKIN_IMAGE_KEYS = [
+export const SKIN_IMAGE_KEYS = [
   'hitcircle',
   'hitcircleoverlay',
   'approachcircle',
   'cursor',
   'cursortrail',
   'cursormiddle',
+  'lighting',
+  'sliderstartcircle',
+  'sliderstartcircleoverlay',
+  'sliderendcircle',
+  'sliderendcircleoverlay',
   'sliderb0',
+  'sliderb1',
+  'sliderb2',
+  'sliderb3',
+  'sliderb4',
+  'sliderb5',
+  'sliderb6',
+  'sliderb7',
+  'sliderb8',
+  'sliderb9',
   'sliderfollowcircle',
   'reversearrow',
   'sliderscorepoint',
+  'sliderpoint10',
+  'sliderpoint30',
+  'sliderborder',
+  'slidertrack',
   'followpoint',
+  'flashlight_dim_layer',
+  'flashlight_cursor',
   'hit300',
+  'hit300g',
+  'hit300k',
   'hit100',
+  'hit100k',
   'hit50',
   'hit0',
+  'score-0',
+  'score-1',
+  'score-2',
+  'score-3',
+  'score-4',
+  'score-5',
+  'score-6',
+  'score-7',
+  'score-8',
+  'score-9',
+  'score-comma',
+  'score-dot',
+  'score-percent',
+  'score-x',
+  'combo-0',
+  'combo-1',
+  'combo-2',
+  'combo-3',
+  'combo-4',
+  'combo-5',
+  'combo-6',
+  'combo-7',
+  'combo-8',
+  'combo-9',
+  'combo-x',
+  'scorebar-bg',
+  'scorebar-colour',
+  'scorebar-ki',
+  'scorebar-kidanger',
+  'scorebar-kidanger2',
+  'scorebar-marker',
   'spinner-background',
+  'spinner-bottom',
+  'spinner-top',
   'spinner-circle',
   'spinner-approachcircle',
-  'spinner-rpm',
+  'spinner-middle',
+  'spinner-middle2',
+  'spinner-glow',
+  'spinner-metre',
+  'spinner-osu',
+  'spinner-spin',
   'spinner-clear',
+  'spinner-rpm',
+  'ready',
+  'count3',
+  'count2',
+  'count1',
+  'go',
+  'play-warningarrow',
+  'play-skip',
+  'play-unranked',
+  'comboburst',
+  'ranking-x-small',
+  'ranking-xh-small',
+  'ranking-s-small',
+  'ranking-sh-small',
+  'ranking-a-small',
+  'ranking-b-small',
+  'ranking-c-small',
+  'ranking-d-small',
+  'selection-mod-hidden',
+  'selection-mod-hardrock',
+  'selection-mod-doubletime',
+  'selection-mod-nightcore',
+  'selection-mod-easy',
+  'selection-mod-halftime',
+  'selection-mod-flashlight',
+  'selection-mod-nofail',
   'default-0',
   'default-1',
   'default-2',
@@ -56,7 +143,12 @@ const SKIN_SOUND_KEYS = [
   'soft-slidertick',
   'drum-slidertick',
   'combobreak',
+  'comboburst',
   'spinnerbonus',
+  'sectionpass',
+  'sectionfail',
+  'failsound',
+  'applause',
 ];
 
 function openSkinDb(): Promise<IDBDatabase> {
@@ -107,9 +199,9 @@ export async function deleteStoredSkin(id: string): Promise<void> {
 
 function rgbArrayToHex(arr: unknown): string | undefined {
   if (!Array.isArray(arr) || arr.length < 3) return undefined;
-  const r = Math.max(0, Math.min(255, Number(arr[0]) || 0));
-  const g = Math.max(0, Math.min(255, Number(arr[1]) || 0));
-  const b = Math.max(0, Math.min(255, Number(arr[2]) || 0));
+  const r = Math.max(0, Math.min(255, Math.round(Number(arr[0]) || 0)));
+  const g = Math.max(0, Math.min(255, Math.round(Number(arr[1]) || 0)));
+  const b = Math.max(0, Math.min(255, Math.round(Number(arr[2]) || 0)));
   return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
 }
 
@@ -119,41 +211,78 @@ function parseRgbString(str: string): string | undefined {
   return rgbArrayToHex(parts);
 }
 
-function parseSkinIni(text: string): SkinJsonConfig {
-  const cfg: SkinJsonConfig = { comboColors: [] };
-  const lines = text.replace(/\r\n/g, '\n').split('\n');
+function parseBool(val: string): boolean {
+  const v = val.trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'yes';
+}
+
+function normalizeHexColor(val: unknown): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  if (/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(trimmed)) return trimmed;
+  if (/^([0-9a-f]{6})$/i.test(trimmed)) return `#${trimmed}`;
+  return undefined;
+}
+
+/**
+ * Full osu! / osu!droid skin.ini parser matching GameScene.java & SkinIniReader behavior.
+ */
+export function parseSkinIni(text: string): SkinJsonConfig {
+  const cfg: SkinJsonConfig = { comboColors: [], hasSkinIni: true };
+  // Strip UTF-8 BOM if present
+  const clean = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  const lines = clean.split('\n');
   let section = '';
 
   for (const raw of lines) {
-    const line = raw.trim();
-    if (!line || line.startsWith('//')) continue;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith(';')) continue;
+    // Strip inline // comments while preserving hex/paths
+    const commentIdx = trimmed.indexOf('//');
+    const line = (commentIdx >= 0 ? trimmed.slice(0, commentIdx) : trimmed).trim();
+    if (!line) continue;
+
     if (line.startsWith('[') && line.endsWith(']')) {
-      section = line.slice(1, -1).trim();
+      section = line.slice(1, -1).trim().toLowerCase();
       continue;
     }
+
     const idx = line.indexOf(':');
     if (idx === -1) continue;
     const key = line.slice(0, idx).trim();
+    const keyLow = key.toLowerCase();
     const val = line.slice(idx + 1).trim();
 
-    if (section === 'General') {
-      if (key === 'Name') cfg.name = val;
-      if (key === 'Author') cfg.author = val;
-      if (key === 'CursorRotate') cfg.cursorRotate = val === '1' || val.toLowerCase() === 'true';
-      if (key === 'Version') cfg.version = Number(val) || 2;
-    } else if (section === 'Colours') {
-      if (/^Combo\d+$/i.test(key)) {
+    if (section === 'general') {
+      if (keyLow === 'name') cfg.name = val;
+      else if (keyLow === 'author') cfg.author = val;
+      else if (keyLow === 'version') cfg.version = Number(val) || 2;
+      else if (keyLow === 'cursorrotate') cfg.cursorRotate = parseBool(val);
+      else if (keyLow === 'cursorexpand') cfg.cursorExpand = parseBool(val);
+      else if (keyLow === 'cursorcentre') cfg.cursorCentre = parseBool(val);
+      else if (keyLow === 'sliderballtint') cfg.sliderBallTint = parseBool(val);
+      else if (keyLow === 'animationframerate') {
+        const fps = Number(val);
+        if (Number.isFinite(fps) && fps > 0) cfg.animationFramerate = fps;
+      }
+    } else if (section === 'colours' || section === 'colors') {
+      if (/^combo\d+$/i.test(key)) {
         const hex = parseRgbString(val);
         if (hex) cfg.comboColors?.push(hex);
-      } else if (key === 'SliderBorder') {
+      } else if (keyLow === 'sliderborder') {
         cfg.sliderBorderColor = parseRgbString(val);
-      } else if (key === 'SliderTrackOverride') {
-        cfg.sliderTrackOverride = parseRgbString(val);
+      } else if (keyLow === 'slidertrackoverride') {
+        const hex = parseRgbString(val);
+        cfg.sliderTrackOverride = hex;
+        if (hex) cfg.sliderBodyColor = hex;
       }
-    } else if (section === 'Fonts') {
-      if (key === 'HitCirclePrefix') cfg.hitCirclePrefix = val;
-      if (key === 'HitCircleOverlap') cfg.hitCircleOverlap = Number(val) || 0;
-      if (key === 'ScoreOverlap') cfg.scoreOverlap = Number(val) || 0;
+    } else if (section === 'fonts') {
+      if (keyLow === 'hitcircleprefix') cfg.hitCirclePrefix = val.replace(/\\/g, '/').toLowerCase();
+      else if (keyLow === 'hitcircleoverlap') cfg.hitCircleOverlap = Number(val) || 0;
+      else if (keyLow === 'scoreprefix') cfg.scorePrefix = val.replace(/\\/g, '/').toLowerCase();
+      else if (keyLow === 'scoreoverlap') cfg.scoreOverlap = Number(val) || 0;
+      else if (keyLow === 'comboprefix') cfg.comboPrefix = val.replace(/\\/g, '/').toLowerCase();
+      else if (keyLow === 'combooverlap') cfg.comboOverlap = Number(val) || 0;
     }
   }
 
@@ -161,34 +290,152 @@ function parseSkinIni(text: string): SkinJsonConfig {
   return cfg;
 }
 
-function parseSkinJson(text: string): SkinJsonConfig {
+/**
+ * Full official osu!droid skin.json parser (osudroid/osu-droid SkinJsonReader).
+ * Supports ComboColor, Slider, Cursor, Fonts, Utils, Layout, and Color sections.
+ */
+export function parseSkinJson(text: string): SkinJsonConfig {
   try {
-    const raw = JSON.parse(text) as Record<string, unknown>;
-    const cfg: SkinJsonConfig = {};
-    const comboSection = raw.ComboColor as Record<string, unknown> | undefined;
-    if (comboSection && Array.isArray(comboSection.colors)) {
-      const parsed = comboSection.colors
-        .map((c) => (typeof c === 'string' && c.startsWith('#') ? c : undefined))
-        .filter((c): c is string => Boolean(c));
-      if (parsed.length > 0) cfg.comboColors = parsed;
+    const clean = text.replace(/^\uFEFF/, '');
+    const raw = JSON.parse(clean) as Record<string, unknown>;
+    if (!raw || typeof raw !== 'object') return {};
+
+    const cfg: SkinJsonConfig = { hasSkinJson: true };
+
+    // Top-level optional metadata
+    if (typeof raw.name === 'string') cfg.name = raw.name;
+    if (typeof raw.author === 'string') cfg.author = raw.author;
+
+    // ComboColor
+    const comboSection = (raw.ComboColor ?? raw.comboColor) as Record<string, unknown> | undefined;
+    if (comboSection && typeof comboSection === 'object') {
+      if (typeof comboSection.forceOverride === 'boolean') {
+        cfg.forceOverrideComboColor = comboSection.forceOverride;
+      }
+      if (Array.isArray(comboSection.colors)) {
+        const parsed = comboSection.colors
+          .map((c) => normalizeHexColor(c))
+          .filter((c): c is string => Boolean(c));
+        if (parsed.length > 0) cfg.comboColors = parsed;
+      }
     }
-    const cursorSection = raw.Cursor as Record<string, unknown> | undefined;
-    if (cursorSection) {
+
+    // Slider (1-to-1 with osu!droid wiki specification)
+    const sliderSection = (raw.Slider ?? raw.slider) as Record<string, unknown> | undefined;
+    if (sliderSection && typeof sliderSection === 'object') {
+      if (typeof sliderSection.sliderFollowComboColor === 'boolean') {
+        cfg.sliderFollowComboColor = sliderSection.sliderFollowComboColor;
+      }
+      const borderHex = normalizeHexColor(sliderSection.sliderBorderColor);
+      if (borderHex) cfg.sliderBorderColor = borderHex;
+      const bodyHex = normalizeHexColor(sliderSection.sliderBodyColor);
+      if (bodyHex) {
+        cfg.sliderBodyColor = bodyHex;
+        cfg.sliderTrackOverride = bodyHex;
+      }
+      if (typeof sliderSection.sliderBodyBaseAlpha === 'number' && Number.isFinite(sliderSection.sliderBodyBaseAlpha)) {
+        cfg.sliderBodyBaseAlpha = Math.max(0, Math.min(1, sliderSection.sliderBodyBaseAlpha));
+      }
+      if (typeof sliderSection.sliderBodyWidth === 'number' && Number.isFinite(sliderSection.sliderBodyWidth)) {
+        cfg.sliderBodyWidth = Math.max(10, Math.min(120, sliderSection.sliderBodyWidth));
+      }
+      if (typeof sliderSection.sliderHintEnable === 'boolean') {
+        cfg.sliderHintEnable = sliderSection.sliderHintEnable;
+      }
+      if (typeof sliderSection.sliderHintAlpha === 'number' && Number.isFinite(sliderSection.sliderHintAlpha)) {
+        cfg.sliderHintAlpha = Math.max(0, Math.min(1, sliderSection.sliderHintAlpha));
+      }
+      if (typeof sliderSection.sliderHintWidth === 'number' && Number.isFinite(sliderSection.sliderHintWidth)) {
+        cfg.sliderHintWidth = Math.max(0.5, Math.min(20, sliderSection.sliderHintWidth));
+      }
+      if (
+        typeof sliderSection.sliderHintShowMinLength === 'number' &&
+        Number.isFinite(sliderSection.sliderHintShowMinLength)
+      ) {
+        cfg.sliderHintShowMinLength = Math.max(0, sliderSection.sliderHintShowMinLength);
+      }
+      if (typeof sliderSection.sliderBallTint === 'boolean') {
+        cfg.sliderBallTint = sliderSection.sliderBallTint;
+      }
+    }
+
+    // Cursor
+    const cursorSection = (raw.Cursor ?? raw.cursor) as Record<string, unknown> | undefined;
+    if (cursorSection && typeof cursorSection === 'object') {
       if (typeof cursorSection.rotateCursor === 'boolean') cfg.cursorRotate = cursorSection.rotateCursor;
-    }
-    const sliderSection = raw.Slider as Record<string, unknown> | undefined;
-    if (sliderSection) {
-      if (typeof sliderSection.sliderBorderColor === 'string') {
-        cfg.sliderBorderColor = sliderSection.sliderBorderColor;
-      }
-      if (typeof sliderSection.sliderBodyColor === 'string') {
-        cfg.sliderTrackOverride = sliderSection.sliderBodyColor;
+      if (typeof cursorSection.cursorRotate === 'boolean') cfg.cursorRotate = cursorSection.cursorRotate;
+      if (typeof cursorSection.cursorExpand === 'boolean') cfg.cursorExpand = cursorSection.cursorExpand;
+      if (typeof cursorSection.cursorSize === 'number' && Number.isFinite(cursorSection.cursorSize)) {
+        cfg.cursorSize = Math.max(0.4, Math.min(2.5, cursorSection.cursorSize));
       }
     }
-    const layout = raw.Fonts as Record<string, unknown> | undefined;
-    if (layout && typeof layout.hitCirclePrefix === 'string') {
-      cfg.hitCirclePrefix = layout.hitCirclePrefix;
+
+    // Fonts
+    const fontsSection = (raw.Fonts ?? raw.fonts) as Record<string, unknown> | undefined;
+    if (fontsSection && typeof fontsSection === 'object') {
+      if (typeof fontsSection.hitCirclePrefix === 'string') {
+        cfg.hitCirclePrefix = fontsSection.hitCirclePrefix.replace(/\\/g, '/').toLowerCase();
+      }
+      if (typeof fontsSection.hitCircleOverlap === 'number') {
+        cfg.hitCircleOverlap = fontsSection.hitCircleOverlap;
+      }
+      if (typeof fontsSection.scorePrefix === 'string') {
+        cfg.scorePrefix = fontsSection.scorePrefix.replace(/\\/g, '/').toLowerCase();
+      }
+      if (typeof fontsSection.scoreOverlap === 'number') {
+        cfg.scoreOverlap = fontsSection.scoreOverlap;
+      }
+      if (typeof fontsSection.comboPrefix === 'string') {
+        cfg.comboPrefix = fontsSection.comboPrefix.replace(/\\/g, '/').toLowerCase();
+      }
+      if (typeof fontsSection.comboOverlap === 'number') {
+        cfg.comboOverlap = fontsSection.comboOverlap;
+      }
     }
+
+    // Utils
+    const utilsSection = (raw.Utils ?? raw.utils) as Record<string, unknown> | undefined;
+    if (utilsSection && typeof utilsSection === 'object') {
+      if (typeof utilsSection.limitComboTextLength === 'boolean') {
+        cfg.limitComboTextLength = utilsSection.limitComboTextLength;
+      }
+      if (typeof utilsSection.disableKiai === 'boolean') {
+        cfg.disableKiai = utilsSection.disableKiai;
+      }
+      if (typeof utilsSection.animationFramerate === 'number' && utilsSection.animationFramerate > 0) {
+        cfg.animationFramerate = utilsSection.animationFramerate;
+      }
+    }
+
+    // Color
+    const colorSection = (raw.Color ?? raw.color) as Record<string, unknown> | undefined;
+    if (colorSection && typeof colorSection === 'object') {
+      cfg.menuItemDefaultColor = normalizeHexColor(colorSection.MenuItemDefaultColor);
+      cfg.menuItemVersionsDefaultColor = normalizeHexColor(colorSection.MenuItemVersionsDefaultColor);
+      cfg.menuItemSelectedTextColor = normalizeHexColor(colorSection.MenuItemSelectedTextColor);
+      cfg.menuItemDefaultTextColor = normalizeHexColor(colorSection.MenuItemDefaultTextColor);
+    }
+
+    // Layout
+    const layoutSection = (raw.Layout ?? raw.layout) as Record<string, unknown> | undefined;
+    if (layoutSection && typeof layoutSection === 'object') {
+      const parsedLayout: NonNullable<SkinJsonConfig['layout']> = {};
+      for (const [k, v] of Object.entries(layoutSection)) {
+        if (v && typeof v === 'object') {
+          const item = v as Record<string, unknown>;
+          parsedLayout[k] = {
+            w: typeof item.w === 'number' ? item.w : undefined,
+            h: typeof item.h === 'number' ? item.h : undefined,
+            x: typeof item.x === 'number' ? item.x : undefined,
+            y: typeof item.y === 'number' ? item.y : undefined,
+            scale: typeof item.scale === 'number' ? item.scale : undefined,
+            scaleWhenHold: typeof item.scaleWhenHold === 'boolean' ? item.scaleWhenHold : undefined,
+          };
+        }
+      }
+      if (Object.keys(parsedLayout).length > 0) cfg.layout = parsedLayout;
+    }
+
     return cfg;
   } catch {
     return {};
@@ -229,7 +476,14 @@ export function createProceduralSkin(): SkinAssets {
     config: {
       name: 'Studio Vector',
       cursorRotate: false,
-      comboColors: ['#E84A7F', '#56B6C2', '#E5C07B', '#7AA2F7'],
+      cursorExpand: true,
+      comboColors: ['#F4A9C4', '#8FD3E8', '#F2D69B', '#B8B5F5'],
+      sliderFollowComboColor: true,
+      sliderBodyBaseAlpha: 0.72,
+      sliderHintEnable: true,
+      sliderHintAlpha: 0.28,
+      sliderHintWidth: 2.5,
+      sliderHintShowMinLength: 260,
     },
     images: {},
     sounds: {},
@@ -238,12 +492,66 @@ export function createProceduralSkin(): SkinAssets {
   };
 }
 
+const CORE_PRIORITY_KEYS = new Set([
+  'hitcircle',
+  'hitcircleoverlay',
+  'approachcircle',
+  'sliderstartcircle',
+  'sliderstartcircleoverlay',
+  'sliderendcircle',
+  'sliderendcircleoverlay',
+  'cursor',
+  'cursortrail',
+  'sliderb0',
+  'sliderfollowcircle',
+  'reversearrow',
+  'sliderscorepoint',
+  'followpoint',
+  'default-0',
+  'default-1',
+  'default-2',
+  'default-3',
+  'default-4',
+  'default-5',
+  'default-6',
+  'default-7',
+  'default-8',
+  'default-9',
+  'hit300',
+  'hit100',
+  'hit50',
+  'hit0',
+  'lighting',
+  'scorebar-bg',
+  'scorebar-colour',
+  'scorebar-ki',
+  'scorebar-kidanger',
+  'scorebar-kidanger2',
+  'scorebar-marker',
+  'score-0',
+  'score-1',
+  'score-2',
+  'score-3',
+  'score-4',
+  'score-5',
+  'score-6',
+  'score-7',
+  'score-8',
+  'score-9',
+  'score-comma',
+  'score-dot',
+  'score-percent',
+  'score-x',
+]);
+
 /**
- * Loads official osu!droid textures and hitsounds via our cached server proxy
- * targeting https://github.com/osudroid/osu-droid.
+ * Loads official osu!droid textures, skin.json/skin.ini and hitsounds via cached server proxy
+ * targeting https://github.com/osudroid/osu-droid. Supports real AbortSignal cancellation.
  */
 export async function loadOfficialOsuDroidSkin(
-  onProgress?: (loaded: number, total: number) => void,
+  onProgress?: (loaded: number, total: number, currentKey?: string) => void,
+  onPartialUpdate?: (skin: SkinAssets) => void,
+  signal?: AbortSignal,
 ): Promise<SkinAssets> {
   const skin: SkinAssets = {
     id: 'osudroid-official',
@@ -253,6 +561,14 @@ export async function loadOfficialOsuDroidSkin(
       name: 'osu!droid Official',
       author: 'osudroid/osu-droid',
       cursorRotate: false,
+      cursorExpand: true,
+      comboColors: ['#F4A9C4', '#8FD3E8', '#F2D69B', '#B8B5F5'],
+      sliderFollowComboColor: true,
+      sliderBodyBaseAlpha: 0.72,
+      sliderHintEnable: true,
+      sliderHintAlpha: 0.25,
+      sliderHintWidth: 2.5,
+      sliderHintShowMinLength: 300,
     },
     images: {},
     sounds: {},
@@ -262,16 +578,15 @@ export async function loadOfficialOsuDroidSkin(
 
   let manifestFiles: string[] = [];
   try {
-    const res = await fetch('/api/assets/osudroid/list');
+    const res = await fetch('/api/assets/osudroid/list', { signal });
     if (res.ok) {
       const data = (await res.json()) as { files?: string[] };
       manifestFiles = Array.isArray(data.files) ? data.files : [];
     }
-  } catch {
-    // Fallback to direct probing below
+  } catch (err) {
+    if (signal?.aborted) throw err;
   }
 
-  // Build map from lowercase basename (without ext) -> repo path
   const byBase = new Map<string, { path: string; ext: string }>();
   for (const fullPath of manifestFiles) {
     const file = fullPath.split('/').pop() ?? '';
@@ -282,10 +597,24 @@ export async function loadOfficialOsuDroidSkin(
     if (!byBase.has(base)) {
       byBase.set(base, { path: fullPath, ext });
     }
+    // Check for official skin.json / skin.ini in assets
+    if (file.toLowerCase() === 'skin.json' || file.toLowerCase() === 'skin.ini') {
+      try {
+        const cfgRes = await fetch(`/api/assets/osudroid/file?path=${encodeURIComponent(fullPath)}`, { signal });
+        if (cfgRes.ok) {
+          const text = await cfgRes.text();
+          const parsed = file.toLowerCase() === 'skin.json' ? parseSkinJson(text) : parseSkinIni(text);
+          skin.config = { ...skin.config, ...parsed };
+        }
+      } catch {
+        // Ignore config fetch failure
+      }
+    }
   }
 
-  const tasks: Array<{ kind: 'img' | 'snd'; key: string; path: string; mime: string }> = [];
+  const tasks: Array<{ kind: 'img' | 'snd'; key: string; path: string; mime: string; priority: number }> = [];
   for (const key of SKIN_IMAGE_KEYS) {
+    const priority = CORE_PRIORITY_KEYS.has(key) ? 0 : 1;
     const found = byBase.get(key.toLowerCase());
     if (found && (found.ext === '.png' || found.ext === '.jpg' || found.ext === '.webp')) {
       tasks.push({
@@ -293,13 +622,15 @@ export async function loadOfficialOsuDroidSkin(
         key,
         path: found.path,
         mime: found.ext === '.png' ? 'image/png' : found.ext === '.webp' ? 'image/webp' : 'image/jpeg',
+        priority,
       });
     } else if (manifestFiles.length === 0) {
       tasks.push({
         kind: 'img',
         key,
-        path: `assets/gfx/${key}.png`,
+        path: key.startsWith('flashlight_') ? `assets/${key}.png` : `assets/gfx/${key}.png`,
         mime: 'image/png',
+        priority,
       });
     }
   }
@@ -312,27 +643,33 @@ export async function loadOfficialOsuDroidSkin(
         key,
         path: found.path,
         mime: found.ext === '.wav' ? 'audio/wav' : found.ext === '.ogg' ? 'audio/ogg' : 'audio/mpeg',
+        priority: 2,
       });
     } else if (manifestFiles.length === 0) {
       tasks.push({
         kind: 'snd',
         key,
-        path: `assets/sfx/${key}.wav`,
-        mime: 'audio/wav',
+        path: `assets/sfx/${key}.ogg`,
+        mime: 'audio/ogg',
+        priority: 2,
       });
     }
   }
 
+  tasks.sort((a, b) => a.priority - b.priority);
+
   let completed = 0;
+  let lastNotifyAt = 0;
   const total = Math.max(1, tasks.length);
-  const concurrency = 6;
+  const concurrency = 10;
   let cursor = 0;
 
   async function worker() {
     while (cursor < tasks.length) {
+      if (signal?.aborted) return;
       const task = tasks[cursor++];
       try {
-        const res = await fetch(`/api/assets/osudroid/file?path=${encodeURIComponent(task.path)}`);
+        const res = await fetch(`/api/assets/osudroid/file?path=${encodeURIComponent(task.path)}`, { signal });
         if (!res.ok) continue;
         const ab = await res.arrayBuffer();
         if (ab.byteLength < 64) continue;
@@ -341,16 +678,21 @@ export async function loadOfficialOsuDroidSkin(
           if (decoded) {
             skin.images[task.key] = decoded;
             skin.loadedImageCount++;
+            const now = performance.now();
+            if (onPartialUpdate && !signal?.aborted && (skin.loadedImageCount <= 6 || now - lastNotifyAt > 120)) {
+              lastNotifyAt = now;
+              onPartialUpdate({ ...skin, images: { ...skin.images }, sounds: { ...skin.sounds } });
+            }
           }
         } else {
           skin.sounds[task.key] = ab;
           skin.loadedSoundCount++;
         }
       } catch {
-        // Ignore missing individual asset — procedural fallback covers it
+        if (signal?.aborted) return;
       } finally {
         completed++;
-        onProgress?.(completed, total);
+        onProgress?.(completed, total, task.key);
       }
     }
   }
@@ -359,29 +701,66 @@ export async function loadOfficialOsuDroidSkin(
   return skin;
 }
 
+function matchesPrefixKey(baseNoExt: string, prefix: string | undefined, targetPrefix: string): string | null {
+  if (!prefix) return null;
+  const norm = prefix.replace(/\\/g, '/').toLowerCase().trim();
+  const baseName = norm.split('/').pop() ?? norm;
+  if (!baseName) return null;
+  if (baseNoExt.startsWith(`${baseName}-`)) {
+    const suffix = baseNoExt.slice(baseName.length + 1);
+    if (/^[0-9]$/.test(suffix) || suffix === 'comma' || suffix === 'dot' || suffix === 'percent' || suffix === 'x') {
+      return `${targetPrefix}-${suffix}`;
+    }
+  }
+  return null;
+}
+
 async function decodeSkinFromFiles(
   id: string,
   fallbackName: string,
   files: Record<string, Uint8Array>,
+  onProgress?: (loaded: number, total: number) => void,
 ): Promise<SkinAssets> {
   const decoder = new TextDecoder('utf-8');
   let config: SkinJsonConfig = {};
+  let iniConfig: SkinJsonConfig = {};
+  let jsonConfig: SkinJsonConfig = {};
 
-  // Parse skin.json / skin.ini first
+  // Parse skin.ini first, then overlay osu!droid skin.json on top (matches osu!droid priority!)
   for (const [rawKey, bytes] of Object.entries(files)) {
     const base = (rawKey.replace(/\\/g, '/').split('/').pop() ?? '').toLowerCase();
-    if (base === 'skin.json') {
-      config = { ...config, ...parseSkinJson(decoder.decode(bytes)) };
-    } else if (base === 'skin.ini') {
-      config = { ...parseSkinIni(decoder.decode(bytes)), ...config };
+    if (base === 'skin.ini') {
+      iniConfig = parseSkinIni(decoder.decode(bytes));
+    } else if (base === 'skin.json') {
+      jsonConfig = parseSkinJson(decoder.decode(bytes));
     }
   }
+
+  config = {
+    ...iniConfig,
+    ...jsonConfig,
+    ...(iniConfig.hasSkinIni ? { hasSkinIni: true } : {}),
+    ...(jsonConfig.hasSkinJson ? { hasSkinJson: true } : {}),
+    // Keep name/author from skin.ini if skin.json didn't specify them
+    name: jsonConfig.name || iniConfig.name,
+    author: jsonConfig.author || iniConfig.author,
+    comboColors: jsonConfig.comboColors?.length ? jsonConfig.comboColors : iniConfig.comboColors,
+  };
 
   const images: Record<string, ImageBitmap | HTMLImageElement> = {};
   const sounds: Record<string, ArrayBuffer> = {};
 
   const entries = Object.entries(files);
+  const total = Math.max(1, entries.length);
+  let processed = 0;
+  const knownImageSet = new Set(SKIN_IMAGE_KEYS);
+  const knownSoundSet = new Set(SKIN_SOUND_KEYS);
+
   for (const [rawKey, bytes] of entries) {
+    processed++;
+    if (processed % 8 === 0 || processed === total) {
+      onProgress?.(processed, total);
+    }
     if (bytes.byteLength < 32) continue;
     const baseFile = (rawKey.replace(/\\/g, '/').split('/').pop() ?? '').toLowerCase();
     const dot = baseFile.lastIndexOf('.');
@@ -389,25 +768,35 @@ async function decodeSkinFromFiles(
     let base = baseFile.slice(0, dot);
     const ext = baseFile.slice(dot);
 
-    // Strip @2x retina suffix preferring 2x or standard
     const is2x = base.endsWith('@2x');
     if (is2x) base = base.slice(0, -3);
 
     if (ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.webp') {
+      // Map custom font prefixes from skin.ini / skin.json into standard engine keys!
+      const mappedDefault = matchesPrefixKey(base, config.hitCirclePrefix, 'default');
+      const mappedScore = matchesPrefixKey(base, config.scorePrefix, 'score');
+      const mappedCombo = matchesPrefixKey(base, config.comboPrefix, 'combo');
+      const targetKey = mappedDefault ?? mappedScore ?? mappedCombo ?? base;
+
       const interesting =
-        SKIN_IMAGE_KEYS.includes(base) ||
-        base.startsWith('default-') ||
-        base.startsWith('hit300') ||
-        base.startsWith('hit100') ||
-        base.startsWith('hit50') ||
-        base.startsWith('hit0');
+        knownImageSet.has(targetKey) ||
+        targetKey.startsWith('default-') ||
+        targetKey.startsWith('score-') ||
+        targetKey.startsWith('combo-') ||
+        targetKey.startsWith('hit300') ||
+        targetKey.startsWith('hit100') ||
+        targetKey.startsWith('hit50') ||
+        targetKey.startsWith('hit0') ||
+        targetKey.startsWith('ranking-') ||
+        targetKey.startsWith('selection-mod-');
+
       if (!interesting) continue;
-      if (images[base] && !is2x) continue;
+      if (images[targetKey] && !is2x && !mappedDefault && !mappedScore && !mappedCombo) continue;
       const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
       const decoded = await decodeImage(bytes, mime);
-      if (decoded) images[base] = decoded;
+      if (decoded) images[targetKey] = decoded;
     } else if (ext === '.wav' || ext === '.ogg' || ext === '.mp3') {
-      if (!SKIN_SOUND_KEYS.includes(base)) continue;
+      if (!knownSoundSet.has(base)) continue;
       const copy = new Uint8Array(bytes.byteLength);
       copy.set(bytes);
       sounds[base] = copy.buffer;
@@ -426,14 +815,16 @@ async function decodeSkinFromFiles(
   };
 }
 
-export async function importCustomSkinZip(file: File): Promise<SkinAssets> {
+export async function importCustomSkinZip(
+  file: File,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<SkinAssets> {
   const raw = new Uint8Array(await file.arrayBuffer());
   const files = unzipSync(raw);
   const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const cleanName = file.name.replace(/\.(osk|zip)$/i, '').slice(0, 64) || 'Custom Skin';
-  const skin = await decodeSkinFromFiles(id, cleanName, files);
+  const skin = await decodeSkinFromFiles(id, cleanName, files, onProgress);
 
-  // Persist raw archive in IndexedDB for instant reload
   try {
     const db = await openSkinDb();
     const meta: StoredSkinMeta = {
@@ -457,7 +848,10 @@ export async function importCustomSkinZip(file: File): Promise<SkinAssets> {
   return skin;
 }
 
-export async function loadStoredSkin(id: string): Promise<SkinAssets | null> {
+export async function loadStoredSkin(
+  id: string,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<SkinAssets | null> {
   try {
     const db = await openSkinDb();
     const meta = await new Promise<StoredSkinMeta | undefined>((resolve, reject) => {
@@ -474,7 +868,7 @@ export async function loadStoredSkin(id: string): Promise<SkinAssets | null> {
     });
     if (!meta || !record) return null;
     const files = unzipSync(new Uint8Array(record.bytes));
-    return await decodeSkinFromFiles(id, meta.name, files);
+    return await decodeSkinFromFiles(id, meta.name, files, onProgress);
   } catch {
     return null;
   }
