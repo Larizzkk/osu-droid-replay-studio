@@ -1302,6 +1302,12 @@ app.post('/api/bot/prepare', async (req, res) => {
   if (body.exportFormat === 'webm' || body.exportFormat === 'mp4') {
     params.set('format', body.exportFormat);
   }
+  if (body.spinnerStyle === 'modern' || body.spinnerStyle === 'classic') {
+    params.set('spinner', body.spinnerStyle);
+  }
+  if (body.exportEncoderSpeed === 'fast' || body.exportEncoderSpeed === 'quality') {
+    params.set('encoder', body.exportEncoderSpeed);
+  }
   params.set('autorun', '1');
   params.set('bot', '1');
 

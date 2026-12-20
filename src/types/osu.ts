@@ -303,8 +303,9 @@ export interface RenderSettings {
   backgroundDim: number; // 0..1
   playfieldSize: number; // 0.50..1.00 (GameScene.java SmoothCamera zoom)
   playfieldVerticalPos: number; // 0..1 (Config.playfieldVerticalPosition, 0.5 = center)
-  showPlayfieldBorder: boolean; // GameScene.java sceneBorder & 512x384 bounds
+  showPlayfieldBorder: boolean; // GameScene.java sceneBorder when playfieldSize < 1.0
   circleSizeMode: 'droid' | 'standard'; // osu!droid GameMode.Droid vs osu!standard
+  spinnerStyle: 'modern' | 'classic'; // GameplayModernSpinner vs GameplaySpinner
   showSliderEndCircles: boolean; // toggle GameplaySlider tailCirclePiece
   showComboNumbers: boolean; // toggle NumberedCirclePiece digits
   includeIntro: boolean; // optional pre-gameplay beatmap card intro
@@ -314,10 +315,18 @@ export interface RenderSettings {
   showHud: boolean;
   showKeyOverlay: boolean;
   showHitErrorBar: boolean;
+  showUrCounter?: boolean;
+  showPpCounter?: boolean;
+  showHitCounters?: boolean;
+  showSpeedCounters?: boolean;
+  showColorHitErrorMeter?: boolean;
+  showAimErrorMeter?: boolean;
+  showLinearProgress?: boolean;
+  showLeaderboard?: boolean;
+  showBackButton?: boolean;
   showStrainOverlay: boolean;
   showFollowPoints: boolean;
   showHitBursts: boolean;
-  showTouchRipples: boolean;
   snakingSliders: boolean;
   musicVolume: number; // 0..1
   hitsoundVolume: number; // 0..1
@@ -333,6 +342,7 @@ export interface RenderSettings {
   exportQualityPreset?: 'compact' | 'balanced' | 'high' | 'ultra' | 'custom';
   exportKeyframeIntervalSec?: 1 | 2 | 4;
   exportAudioBitrateKbps?: 128 | 192 | 256 | 320;
+  exportEncoderSpeed?: 'fast' | 'quality';
   exportAspect: '16:9' | '4:3' | '9:16';
   exportFormat: 'auto' | 'mp4' | 'webm';
   exportIncludeAudio: boolean;
@@ -402,7 +412,13 @@ export interface ActiveGameplayState {
   count50: number;
   countMiss: number;
   hp: number;
-  recentHitOffsets: Array<{ time: number; offset: number; judgement: 300 | 100 | 50 | 0 }>;
+  recentHitOffsets: Array<{
+    time: number;
+    offset: number;
+    judgement: 300 | 100 | 50 | 0;
+    aimDx?: number;
+    aimDy?: number;
+  }>;
   activePointers: Array<{ id: number; x: number; y: number; down: boolean }>;
   k1Pressed: boolean;
   k2Pressed: boolean;

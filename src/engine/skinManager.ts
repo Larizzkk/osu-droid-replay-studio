@@ -97,6 +97,7 @@ export const SKIN_IMAGE_KEYS = [
   'play-warningarrow',
   'play-skip',
   'play-unranked',
+  'back-arrow',
   'section-pass',
   'section-fail',
   'comboburst',

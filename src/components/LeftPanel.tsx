@@ -1032,7 +1032,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
               </div>
             </div>
 
-            <div className="pt-4 border-t border-[#241B21] space-y-2">
+            <div className="pt-4 border-t border-[#241B21] space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-[#B6A3AD]">Расчёт кругов (CS)</span>
                 <div className="flex items-center gap-0.5 bg-[#000000] p-0.5 rounded-md border border-[#241B21]">
@@ -1051,6 +1051,29 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       }`}
                     >
                       {mode.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[#B6A3AD]">Стиль спиннера</span>
+                <div className="flex items-center gap-0.5 bg-[#000000] p-0.5 rounded-md border border-[#241B21]">
+                  {[
+                    { id: 'modern' as const, label: 'Modern' },
+                    { id: 'classic' as const, label: 'Classic' },
+                  ].map((sp) => (
+                    <button
+                      key={sp.id}
+                      type="button"
+                      onClick={() => onUpdateSettings({ spinnerStyle: sp.id })}
+                      className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
+                        (settings.spinnerStyle ?? 'modern') === sp.id
+                          ? 'bg-[#26161E] text-[#F4A9C4]'
+                          : 'text-[#7A6771] hover:text-[#FAF4F7]'
+                      }`}
+                    >
+                      {sp.label}
                     </button>
                   ))}
                 </div>
@@ -1151,20 +1174,110 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
 
             <div className="pt-4 border-t border-[#241B21] space-y-2.5">
               <div className="text-xs font-medium text-[#B6A3AD]">Элементы GameScene</div>
-              {[
-                { key: 'showPlayfieldBorder' as const, label: 'Границы и рамка поля 512×384' },
-                { key: 'showSliderEndCircles' as const, label: 'Концы слайдеров (Slider End Circle)' },
-                { key: 'showComboNumbers' as const, label: 'Номера на кругах (Combo Numbers)' },
-                { key: 'includeIntro' as const, label: 'Интро перед картой' },
-                { key: 'includeOutro' as const, label: 'Оутро с результатами' },
-                { key: 'showHud' as const, label: 'HUD (счёт, HP, ранг, комбо)' },
-                { key: 'showKeyOverlay' as const, label: 'Оверлей нажатий (K1 / K2)' },
-                { key: 'showHitErrorBar' as const, label: 'Линейка точности (UR)' },
-                { key: 'showFollowPoints' as const, label: 'Направляющие точки' },
-                { key: 'showHitBursts' as const, label: 'Оценки 300 / 100 / 50 / X' },
-                { key: 'snakingSliders' as const, label: 'Выдвижение слайдеров' },
-                { key: 'showTouchRipples' as const, label: 'Волны касаний (мультитач)' },
-              ].map((item) => (
+              {(
+                [
+                  {
+                    key: 'showPlayfieldBorder',
+                    label: 'Рамка поля при уменьшении',
+                    checked: settings.showPlayfieldBorder,
+                  },
+                  {
+                    key: 'showSliderEndCircles',
+                    label: 'Концы слайдеров (Slider End Circle)',
+                    checked: settings.showSliderEndCircles,
+                  },
+                  {
+                    key: 'showComboNumbers',
+                    label: 'Номера на кругах (Combo Numbers)',
+                    checked: settings.showComboNumbers,
+                  },
+                  {
+                    key: 'includeIntro',
+                    label: 'Интро перед картой',
+                    checked: settings.includeIntro,
+                  },
+                  {
+                    key: 'includeOutro',
+                    label: 'Оутро с результатами',
+                    checked: settings.includeOutro,
+                  },
+                  {
+                    key: 'showHud',
+                    label: 'HUD (счёт, HP, ранг, комбо)',
+                    checked: settings.showHud,
+                  },
+                  {
+                    key: 'showKeyOverlay',
+                    label: 'Оверлей нажатий (K1 / K2)',
+                    checked: settings.showKeyOverlay,
+                  },
+                  {
+                    key: 'showHitErrorBar',
+                    label: 'Линейка точности (Hit Error)',
+                    checked: settings.showHitErrorBar,
+                  },
+                  {
+                    key: 'showUrCounter',
+                    label: 'Счётчики UR и Avg Offset',
+                    checked: settings.showUrCounter !== false,
+                  },
+                  {
+                    key: 'showPpCounter',
+                    label: 'Счётчик PP',
+                    checked: Boolean(settings.showPpCounter),
+                  },
+                  {
+                    key: 'showHitCounters',
+                    label: 'Счётчики оценок (300/100/50/X)',
+                    checked: Boolean(settings.showHitCounters),
+                  },
+                  {
+                    key: 'showSpeedCounters',
+                    label: 'Счётчики BPM / NPS / TPS',
+                    checked: Boolean(settings.showSpeedCounters),
+                  },
+                  {
+                    key: 'showColorHitErrorMeter',
+                    label: 'Цветная линейка ошибок',
+                    checked: Boolean(settings.showColorHitErrorMeter),
+                  },
+                  {
+                    key: 'showAimErrorMeter',
+                    label: 'Радар точности прицела (Aim)',
+                    checked: Boolean(settings.showAimErrorMeter),
+                  },
+                  {
+                    key: 'showLinearProgress',
+                    label: 'Линейный прогресс песни',
+                    checked: Boolean(settings.showLinearProgress),
+                  },
+                  {
+                    key: 'showLeaderboard',
+                    label: 'Таблица рекордов (HUD)',
+                    checked: Boolean(settings.showLeaderboard),
+                  },
+                  {
+                    key: 'showBackButton',
+                    label: 'Кнопка «Назад» (клиент)',
+                    checked: Boolean(settings.showBackButton),
+                  },
+                  {
+                    key: 'showFollowPoints',
+                    label: 'Направляющие точки',
+                    checked: settings.showFollowPoints,
+                  },
+                  {
+                    key: 'showHitBursts',
+                    label: 'Оценки 300 / 100 / 50 / X',
+                    checked: settings.showHitBursts,
+                  },
+                  {
+                    key: 'snakingSliders',
+                    label: 'Выдвижение слайдеров',
+                    checked: settings.snakingSliders,
+                  },
+                ] as Array<{ key: keyof RenderSettings; label: string; checked: boolean }>
+              ).map((item) => (
                 <label
                   key={item.key}
                   className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer"
@@ -1172,7 +1285,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   <span>{item.label}</span>
                   <input
                     type="checkbox"
-                    checked={settings[item.key]}
+                    checked={item.checked}
                     onChange={(e) => onUpdateSettings({ [item.key]: e.target.checked })}
                     className="w-4 h-4 accent-[#F4A9C4] rounded"
                   />
@@ -1398,6 +1511,22 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     </select>
                   </div>
                 </label>
+
+                <label className="col-span-2 space-y-1">
+                  <span className="text-[11px] text-[#B6A3AD]">Скорость кодирования</span>
+                  <select
+                    value={settings.exportEncoderSpeed ?? 'fast'}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        exportEncoderSpeed: e.target.value as 'fast' | 'quality',
+                      })
+                    }
+                    className="w-full h-9 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] focus:outline-none focus:border-[#F4A9C4]"
+                  >
+                    <option value="fast">Быстрая (VM / HW · без потери резкости)</option>
+                    <option value="quality">Макс. сжатие (медленнее на CPU)</option>
+                  </select>
+                </label>
               </div>
 
               <label className="block space-y-1.5 pt-1">
@@ -1614,6 +1743,8 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 if (settings.includeOutro) p.set('outro', '1');
                 if (!settings.showSliderEndCircles) p.set('noEndCircles', '1');
                 if (!settings.showComboNumbers) p.set('noNumbers', '1');
+                if (settings.spinnerStyle === 'classic') p.set('spinner', 'classic');
+                if (settings.exportEncoderSpeed === 'quality') p.set('encoder', 'quality');
                 p.set('playfieldSize', settings.playfieldSize.toFixed(2));
                 p.set('fps', String(settings.exportFps));
                 p.set('res', String(settings.exportHeight));

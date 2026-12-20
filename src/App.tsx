@@ -65,6 +65,7 @@ const DEFAULT_SETTINGS: RenderSettings = {
   playfieldVerticalPos: 0.5,
   showPlayfieldBorder: true,
   circleSizeMode: 'droid',
+  spinnerStyle: 'modern',
   showSliderEndCircles: true,
   showComboNumbers: true,
   includeIntro: false,
@@ -74,10 +75,18 @@ const DEFAULT_SETTINGS: RenderSettings = {
   showHud: true,
   showKeyOverlay: true,
   showHitErrorBar: true,
+  showUrCounter: true,
+  showPpCounter: false,
+  showHitCounters: false,
+  showSpeedCounters: false,
+  showColorHitErrorMeter: false,
+  showAimErrorMeter: false,
+  showLinearProgress: false,
+  showLeaderboard: false,
+  showBackButton: false,
   showStrainOverlay: true,
   showFollowPoints: true,
   showHitBursts: true,
-  showTouchRipples: true,
   snakingSliders: true,
   musicVolume: 0.65,
   hitsoundVolume: 0.75,
@@ -92,6 +101,7 @@ const DEFAULT_SETTINGS: RenderSettings = {
   exportQualityPreset: 'balanced',
   exportKeyframeIntervalSec: 2,
   exportAudioBitrateKbps: 192,
+  exportEncoderSpeed: 'fast',
   exportAspect: '16:9',
   exportFormat: 'auto',
   exportIncludeAudio: true,
@@ -230,6 +240,7 @@ export default function App() {
   const beatmapRef = useRef(beatmap);
   const replayRef = useRef(replay);
   const playerAvatarUrlRef = useRef(playerAvatarUrl);
+  const apiScoresRef = useRef(apiScores);
   const activeSkinRef = useRef(activeSkin);
   const skinLoadPromiseRef = useRef<Promise<SkinAssets> | null>(null);
   const isPlayingRef = useRef(isPlaying);
@@ -240,9 +251,15 @@ export default function App() {
   beatmapRef.current = beatmap;
   replayRef.current = replay;
   playerAvatarUrlRef.current = playerAvatarUrl;
+  apiScoresRef.current = apiScores;
   activeSkinRef.current = activeSkin;
   isPlayingRef.current = isPlaying;
   currentTimeRef.current = currentTimeMs;
+
+  useEffect(() => {
+    rendererRef.current?.setLeaderboard(apiScores);
+    dirtyRef.current = true;
+  }, [apiScores]);
 
   useEffect(() => {
     try {
@@ -1233,6 +1250,7 @@ export default function App() {
         settings: settingsRef.current,
         audioEngine: audio,
         playerAvatarUrl: playerAvatarUrlRef.current,
+        leaderboardScores: apiScoresRef.current,
         signal: controller.signal,
         onProgress: (state) => setRenderJob(state),
       });
@@ -1603,6 +1621,10 @@ export default function App() {
     }
     const csMode = params.get('csMode');
     if (csMode === 'droid' || csMode === 'standard') patch.circleSizeMode = csMode;
+    const spinnerParam = params.get('spinner');
+    if (spinnerParam === 'modern' || spinnerParam === 'classic') patch.spinnerStyle = spinnerParam;
+    const encoderParam = params.get('encoder');
+    if (encoderParam === 'fast' || encoderParam === 'quality') patch.exportEncoderSpeed = encoderParam;
 
     const fpsParam = Number(params.get('fps'));
     if (

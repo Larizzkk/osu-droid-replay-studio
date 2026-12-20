@@ -2,17 +2,20 @@ import { getSliderBallPosition, sampleSliderPath } from './curveMath';
 import { applyStackOffsets, computeDifficulty, type ComputedDifficulty } from './osuParser';
 import {
   buildReplayTimelineStats,
-  getReplayDownEventsInWindow,
+  getReplayTapStatsAt,
+  precomputeSpinnerSamples,
   sampleAutoCursor,
   sampleReplayPointers,
   sampleReplayTrailStrokes,
   type SampledReplayPointer,
+  type SpinnerSampleTrack,
 } from './replayParser';
 import type {
   ActiveGameplayState,
   BeatmapData,
   HitObject,
   HudElementLayoutConfig,
+  OsuDroidApiScore,
   RenderSettings,
   ReplayData,
   SkinAssets,
@@ -24,12 +27,6 @@ interface SliderCacheEntry {
   offsetY: number;
   width: number;
   height: number;
-}
-
-interface RippleEffect {
-  x: number;
-  y: number;
-  time: number;
 }
 
 interface TrailPoint {
@@ -46,13 +43,18 @@ interface JudgementEvent {
   score: number;
   combo: number;
   comboIndex: number;
-  // Precomputed prefix sums for O(log N) state lookup per frame
+  aimDx: number;
+  aimDy: number;
+  // Precomputed prefix sums & Welford stats for O(1) HUD lookup per frame
   count300: number;
   count100: number;
   count50: number;
   countMiss: number;
   maxCombo: number;
   hp: number;
+  hitCount: number;
+  offsetMean: number;
+  offsetM2: number;
 }
 
 const OSU_WIDTH = 512;
@@ -65,6 +67,8 @@ const DEFAULT_HUD_LAYOUT: HudElementLayoutConfig[] = [
   { type: 'health_bar', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 0, y: 0 },
   { type: 'score_counter', anchor: 'TopRight', origin: 'TopRight', scale: 0.96, x: -10, y: 0 },
   { type: 'hit_error_meter', anchor: 'BottomCenter', origin: 'BottomCenter', scale: 1, x: 0, y: 0 },
+  { type: 'ur_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -10, y: -32 },
+  { type: 'avg_offset_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -10, y: -59 },
 ];
 
 export interface RenderTimeline {
@@ -135,28 +139,31 @@ export class OsuReplayRenderer {
   private approachSpriteCache = new Map<string, HTMLCanvasElement>();
   private lightingSpriteCache = new Map<string, HTMLCanvasElement>();
   private sliderBallFrames: Array<ImageBitmap | HTMLImageElement> = [];
+  private spinnerTrackCache = new Map<number, SpinnerSampleTrack>();
+  private aimMeterBgCache: HTMLCanvasElement | null = null;
+  private aimMeterBgSize = 0;
   private lastSpriteRadius = 0;
 
   // Reusable scratch buffers to avoid per-frame GC allocations
   private tintScratchCanvas: HTMLCanvasElement | null = null;
   private tmpImgs: Array<ImageBitmap | HTMLImageElement | undefined> = [];
   private tmpWidths: number[] = [];
-  private tmpRecent: Array<{ time: number; offset: number; judgement: 300 | 100 | 50 | 0 }> = [];
+  private tmpRecent: Array<{ time: number; offset: number; judgement: 300 | 100 | 50 | 0; aimDx: number; aimDy: number }> = [];
 
-  // Ephemeral state (Auto trail + touch ripples + deterministic rolling HUD smoothing)
+  // Ephemeral state (Auto trail + deterministic rolling HUD smoothing)
   private autoTrail: TrailPoint[] = [];
-  private ripples: RippleEffect[] = [];
+  private autoTapTimestamps: number[] = [];
   private lastRenderTimeMs = -1;
-  private lastRippleScanTimeMs = -1;
   private k1Count = 0;
   private k2Count = 0;
   private lastTapIndex = -1;
+  private tapsPerSec = 0;
   private spinnerAngleRad = 0;
-  private spinnerProgress = 0;
   private lastSpinnerObjIdx = -1;
   private displayScore = 0;
   private displayAcc = 1;
   private displayHp = 1;
+  private displayPp = 0;
 
   // Cached playfield geometry & SmoothCamera transform (GameScene.java)
   private pfX = 0;
@@ -170,6 +177,7 @@ export class OsuReplayRenderer {
   private lastCacheCsMode: 'droid' | 'standard' = 'droid';
   private playerAvatarImg: HTMLImageElement | null = null;
   private playerAvatarUrl = '';
+  private leaderboardScores: OsuDroidApiScore[] = [];
   public onAssetReady?: () => void;
 
   constructor(initialSkin: SkinAssets) {
@@ -192,6 +200,10 @@ export class OsuReplayRenderer {
       }
     };
     img.src = clean;
+  }
+
+  public setLeaderboard(scores: OsuDroidApiScore[]): void {
+    this.leaderboardScores = Array.isArray(scores) ? scores : [];
   }
 
   private refreshSliderBallFrames(): void {
@@ -286,9 +298,25 @@ export class OsuReplayRenderer {
       this.diff.hitWindow100,
       this.diff.hitWindow50,
       this.diff.circleRadius,
+      mods,
     );
 
-    // Precompute prefix sums + authentic Geki/Katsu + GameScene.java HP drain/gain simulation
+    // Precompute spinner rotation tracks once for O(log M) drawSpinner lookup
+    this.spinnerTrackCache.clear();
+    const useRealReplay = settings.useReplay && this.replay !== null && this.replay.frames.length > 0;
+    if (useRealReplay && this.replay) {
+      for (let i = 0; i < this.map.hitObjects.length; i++) {
+        const obj = this.map.hitObjects[i];
+        if (obj.type === 'spinner') {
+          this.spinnerTrackCache.set(
+            obj.index,
+            precomputeSpinnerSamples(this.replay, obj.time, obj.endTime, false, this.map),
+          );
+        }
+      }
+    }
+
+    // Precompute prefix sums + Welford UR/AvgOffset + authentic Geki/Katsu + GameScene.java HP drain/gain simulation
     let c300 = 0;
     let c100 = 0;
     let c50 = 0;
@@ -297,6 +325,9 @@ export class OsuReplayRenderer {
     let hp = 1.0;
     let comboHas100 = false;
     let comboHas50OrMiss = false;
+    let hitCount = 0;
+    let offsetMean = 0;
+    let offsetM2 = 0;
     const hitObjs = this.map.hitObjects;
     const hpDiff = Math.max(0, this.diff.hp);
     const drainScale = (0.008 + hpDiff * 0.004) / 1000;
@@ -310,6 +341,13 @@ export class OsuReplayRenderer {
       }
 
       if (ev.combo > maxCombo) maxCombo = ev.combo;
+      if (ev.judgement !== 0) {
+        hitCount++;
+        const delta = ev.offset - offsetMean;
+        offsetMean += delta / hitCount;
+        offsetM2 += delta * (ev.offset - offsetMean);
+      }
+
       if (ev.judgement === 300) {
         c300++;
         hp = Math.min(1, hp + 0.055);
@@ -361,6 +399,9 @@ export class OsuReplayRenderer {
         countMiss: cMiss,
         maxCombo,
         hp,
+        hitCount,
+        offsetMean,
+        offsetM2,
       };
     });
 
@@ -373,18 +414,18 @@ export class OsuReplayRenderer {
 
   public resetEphemeral(): void {
     this.autoTrail.length = 0;
-    this.ripples.length = 0;
+    this.autoTapTimestamps.length = 0;
     this.lastRenderTimeMs = -1;
-    this.lastRippleScanTimeMs = -1;
     this.k1Count = 0;
     this.k2Count = 0;
     this.lastTapIndex = -1;
+    this.tapsPerSec = 0;
     this.spinnerAngleRad = 0;
-    this.spinnerProgress = 0;
     this.lastSpinnerObjIdx = -1;
     this.displayScore = 0;
     this.displayAcc = 1;
     this.displayHp = 1;
+    this.displayPp = 0;
   }
 
   private getComboColors(): string[] {
@@ -529,15 +570,16 @@ export class OsuReplayRenderer {
   }
 
   /**
-   * Pre-bakes a combo-tinted hitcircle (or sliderstart/sliderend) sprite onto an offscreen canvas.
+   * Pre-bakes a combo-tinted hitcircle (or sliderstart/sliderend) sprite onto an offscreen canvas
+   * strictly keyed to base unexpanded circle radius so explode scaling never thrashes the cache.
    */
   private getCircleSprite(
     color: string,
-    rPx: number,
+    baseRPx: number,
     variant: 'circle' | 'sliderstart' | 'sliderend' = 'circle',
   ): HTMLCanvasElement {
-    const bucketR = Math.max(8, Math.round(rPx));
-    if (Math.abs(this.lastSpriteRadius - bucketR) > 3) {
+    const bucketR = Math.max(8, Math.round(baseRPx));
+    if (Math.abs(this.lastSpriteRadius - bucketR) > 1.5) {
       this.circleSpriteCache.clear();
       this.sliderEndSpriteCache.clear();
       this.approachSpriteCache.clear();
@@ -828,6 +870,8 @@ export class OsuReplayRenderer {
     const safeW = Math.max(64, Math.floor(Number.isFinite(canvasW) ? canvasW : 960));
     const safeH = Math.max(64, Math.floor(Number.isFinite(canvasH) ? canvasH : 540));
     const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'medium';
     const wantCsMode = settings.circleSizeMode ?? 'droid';
     if (this.map && this.lastCacheCsMode !== wantCsMode) {
       this.recomputeModState(settings);
@@ -844,10 +888,9 @@ export class OsuReplayRenderer {
       timeMs > this.lastRenderTimeMs + 500;
     if (didSeek) {
       this.autoTrail.length = 0;
-      this.ripples.length = 0;
-      this.lastRippleScanTimeMs = -1;
+      this.autoTapTimestamps.length = 0;
+      this.lastTapIndex = -1;
       this.spinnerAngleRad = 0;
-      this.spinnerProgress = 0;
       this.lastSpinnerObjIdx = -1;
     }
     const prevRenderTimeMs = this.lastRenderTimeMs;
@@ -962,28 +1005,15 @@ export class OsuReplayRenderer {
       if (Math.abs(state.score - this.displayScore) < 1) this.displayScore = state.score;
     }
 
-    // 4. Sample active pointers / Auto cursor + genuine ACTION_DOWN tap counts & touch ripples
+    // 4. Sample active pointers / Auto cursor + O(log N) tap counts & TPS
+    const speedMult = this.diff.speedMultiplier || 1;
     let pointers: SampledReplayPointer[];
     if (useRealReplay && this.replay) {
       pointers = sampleReplayPointers(this.replay, timeMs, hardRock, this.map);
-      const winStart =
-        this.lastRippleScanTimeMs >= 0 && timeMs >= this.lastRippleScanTimeMs
-          ? this.lastRippleScanTimeMs
-          : timeMs - 40;
-      const downInfo = getReplayDownEventsInWindow(this.replay, winStart, timeMs, hardRock, this.map);
-      this.lastRippleScanTimeMs = timeMs;
-      this.k1Count = downInfo.k1Count;
-      this.k2Count = downInfo.k2Count;
-      if (settings.showTouchRipples) {
-        for (let d = 0; d < downInfo.events.length; d++) {
-          const ev = downInfo.events[d];
-          this.ripples.push({
-            x: this.osuToCanvasX(ev.x),
-            y: this.osuToCanvasY(ev.y),
-            time: ev.time,
-          });
-        }
-      }
+      const tapStats = getReplayTapStatsAt(this.replay, timeMs, 1000 * speedMult);
+      this.k1Count = tapStats.k1Count;
+      this.k2Count = tapStats.k2Count;
+      this.tapsPerSec = tapStats.tapsInWindow;
       state.k1Pressed = pointers.some((p) => p.down && p.id % 2 === 0);
       state.k2Pressed = pointers.some((p) => p.down && p.id % 2 === 1);
     } else {
@@ -1004,14 +1034,13 @@ export class OsuReplayRenderer {
         if (auto.k1) this.k1Count++;
         if (auto.k2) this.k2Count++;
         this.lastTapIndex = auto.tapIndex;
-        if (settings.showTouchRipples) {
-          this.ripples.push({
-            x: this.osuToCanvasX(auto.x),
-            y: this.osuToCanvasY(auto.y),
-            time: timeMs,
-          });
-        }
+        this.autoTapTimestamps.push(timeMs);
       }
+      const cutoff = timeMs - 1000 * speedMult;
+      while (this.autoTapTimestamps.length > 0 && this.autoTapTimestamps[0] < cutoff) {
+        this.autoTapTimestamps.shift();
+      }
+      this.tapsPerSec = this.autoTapTimestamps.length;
     }
     state.activePointers = pointers;
     state.k1Count = this.k1Count;
@@ -1023,7 +1052,7 @@ export class OsuReplayRenderer {
     ctx.scale(this.camZoom, this.camZoom);
     ctx.translate(-this.camCenterX, -this.camCenterY);
 
-    // bgScene: sceneBorder + 512x384 bounds -> Spinners -> FollowPoints -> Hit Lighting
+    // bgScene: sceneBorder -> Spinners -> FollowPoints -> Hit Lighting
     if (settings.showPlayfieldBorder) {
       this.drawPlayfieldBounds(ctx, canvasW, canvasH, settings.backgroundDim);
     }
@@ -1031,7 +1060,18 @@ export class OsuReplayRenderer {
     for (let i = endIdx - 1; i >= startIdx; i--) {
       const obj = hitObjects[i];
       if (obj.type === 'spinner') {
-        this.drawSpinner(ctx, obj, timeMs, canvasW, canvasH, pointers, useRealReplay, frameDt);
+        this.drawSpinner(
+          ctx,
+          obj,
+          timeMs,
+          canvasW,
+          canvasH,
+          pointers,
+          useRealReplay,
+          frameDt,
+          hidden,
+          settings.spinnerStyle ?? 'modern',
+        );
       }
     }
 
@@ -1039,7 +1079,8 @@ export class OsuReplayRenderer {
       this.drawFollowPoints(ctx, hitObjects, startIdx, endIdx, timeMs, hardRock);
     }
 
-    if (settings.showHitBursts && lastJudgIdx >= 0) {
+    // Hidden mod disables hit lighting / burst glow on hit (GameScene.java:3180)
+    if (settings.showHitBursts && !hidden && lastJudgIdx >= 0) {
       this.drawHitLighting(ctx, timeMs, hardRock, lastJudgIdx, comboColors);
     }
 
@@ -1098,7 +1139,7 @@ export class OsuReplayRenderer {
       this.drawHitBursts(ctx, timeMs, hardRock, lastJudgIdx, startIdx, endIdx, useRealReplay);
     }
 
-    // fgScene inside playfield camera: Ripples, CursorTrail, & Multi-touch Cursors
+    // fgScene inside playfield camera: CursorTrail & Multi-touch Cursors
     this.drawPointers(ctx, pointers, timeMs, settings, useRealReplay, hitObjects, startIdx, endIdx);
 
     ctx.restore();
@@ -1127,7 +1168,7 @@ export class OsuReplayRenderer {
     this.drawComboBurst(ctx, canvasW, canvasH, state, lastJudgIdx, timeMs);
 
     if (settings.showHud) {
-      this.drawHud(ctx, canvasW, canvasH, state, settings, useRealReplay, activeBreak);
+      this.drawHud(ctx, canvasW, canvasH, state, lastJudgIdx, settings, useRealReplay, activeBreak, startIdx, endIdx);
     } else if (settings.showHitErrorBar) {
       const hudScale = Math.min(canvasW / 1280, canvasH / 720);
       this.drawHitErrorBar(ctx, canvasW, canvasH, hudScale, canvasW * 0.5, canvasH, 'BottomCenter', state.recentHitOffsets, timeMs);
@@ -1145,12 +1186,7 @@ export class OsuReplayRenderer {
     canvasH: number,
     backgroundDim: number,
   ): void {
-    // 1. Subtle neutral 512x384 gameplay playfield frame inside RES_WIDTH x RES_HEIGHT
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-    ctx.lineWidth = Math.max(1, 1.4 * this.scale);
-    ctx.strokeRect(this.pfX, this.pfY, this.pfW, this.pfH);
-
-    // 2. GameScene.java sceneBorder around zoomed camera viewport when playfieldSize < 1.0
+    // GameScene.java sceneBorder around zoomed camera viewport when playfieldSize < 1.0 (no extra 512x384 inner box!)
     if (this.camZoom < 0.995) {
       const brightness = Math.max(0, Math.min(1, 1 - backgroundDim));
       const borderAlpha = 0.2 + (0.8 - 0.2) * brightness;
@@ -1444,17 +1480,21 @@ export class OsuReplayRenderer {
     let alpha = 1;
     let expand = 1;
     let missDrop = 0;
-    if (timeMs < hitTime && dt > 0) {
-      const effectiveFadeIn = hidden ? preempt * 0.4 : fadeIn;
-      alpha = Math.min(1, (preempt - dt) / Math.max(1, effectiveFadeIn));
+    if (timeMs < hitTime) {
       if (hidden) {
+        // GameplayHitCircle.java Hidden fadeout: fade in [0..0.4*preempt], fade out [0.4*preempt..0.7*preempt], stay 0 thereafter
         const hdStart = preempt * 0.6;
-        const hdDur = preempt * 0.3;
+        const hdEnd = preempt * 0.3;
+        if (dt <= hdEnd) return;
+        alpha = Math.min(1, (preempt - dt) / Math.max(1, preempt * 0.4));
         if (dt < hdStart) {
-          alpha *= Math.max(0, (dt - (hdStart - hdDur)) / Math.max(1, hdDur));
+          alpha *= Math.max(0, (dt - hdEnd) / Math.max(1, hdStart - hdEnd));
         }
+      } else {
+        alpha = Math.min(1, (preempt - dt) / Math.max(1, fadeIn));
       }
-    } else if (timeMs >= hitTime) {
+    } else {
+      // Disable hit expand/fade animation when Hidden is active
       if (hidden) return;
       const since = Math.max(0, timeMs - hitTime);
       if (isMiss) {
@@ -1472,10 +1512,10 @@ export class OsuReplayRenderer {
 
     const cx = this.osuToCanvasX(obj.stackedX);
     const cy = this.osuToCanvasY(hardRock ? OSU_HEIGHT - obj.stackedY : obj.stackedY) + missDrop;
-    const rPx = radius * this.scale * expand;
+    const baseRPx = radius * this.scale;
 
     ctx.globalAlpha = alpha;
-    this.drawCircleBody(ctx, cx, cy, rPx, color, obj.comboNumber, 'circle', showComboNumbers);
+    this.drawCircleBody(ctx, cx, cy, baseRPx, expand, color, obj.comboNumber, 'circle', showComboNumbers);
     ctx.globalAlpha = 1;
   }
 
@@ -1525,18 +1565,20 @@ export class OsuReplayRenderer {
     ctx: CanvasRenderingContext2D,
     cx: number,
     cy: number,
-    rPx: number,
+    baseRPx: number,
+    expand: number,
     color: string,
     comboNumber: number,
     variant: 'circle' | 'sliderstart' | 'sliderend' = 'circle',
     showComboNumbers = true,
   ): void {
-    const sprite = this.getCircleSprite(color, rPx, variant);
-    const scaleRatio = rPx / Math.max(8, this.lastSpriteRadius);
+    const sprite = this.getCircleSprite(color, baseRPx, variant);
+    const scaleRatio = (baseRPx * expand) / Math.max(8, this.lastSpriteRadius);
     const drawSize = sprite.width * scaleRatio;
     ctx.drawImage(sprite, cx - drawSize * 0.5, cy - drawSize * 0.5, drawSize, drawSize);
 
     if (variant === 'sliderend' || !showComboNumbers) return;
+    const rPx = baseRPx * expand;
 
     const effectiveNum = this.skin.config.limitComboTextLength ? comboNumber % 10 : comboNumber;
     const numStr = String(effectiveNum);
@@ -1722,9 +1764,10 @@ export class OsuReplayRenderer {
       ctx.globalAlpha = alpha;
     }
 
-    // 3. Slider end circle (toggleable via showSliderEndCircles)
+    // 3. Slider end circle (toggleable via showSliderEndCircles; hidden during snaking)
     if (
       showSliderEndCircles &&
+      snakeProgress >= 0.95 &&
       obj.path &&
       obj.path.length >= 2 &&
       obj.pathLengths &&
@@ -1736,12 +1779,12 @@ export class OsuReplayRenderer {
         obj.path,
         obj.pathLengths,
         obj.totalPathLength,
-        Math.min(endFrac, snakeProgress >= 0.98 ? endFrac : snakeProgress),
+        endFrac,
       );
       const tx = this.osuToCanvasX(tailPt.x + ox);
       const ty = this.osuToCanvasY(hardRock ? OSU_HEIGHT - (tailPt.y + oy) : tailPt.y + oy);
       if (this.skin.images['sliderendcircle'] || this.skin.images['sliderendcircleoverlay']) {
-        this.drawCircleBody(ctx, tx, ty, rPx, color, obj.comboNumber, 'sliderend', false);
+        this.drawCircleBody(ctx, tx, ty, rPx, 1, color, obj.comboNumber, 'sliderend', false);
       }
     }
 
@@ -1795,11 +1838,24 @@ export class OsuReplayRenderer {
       }
     }
 
-    // 5. Slider head circle (approach ring rendered in dedicated TOP pass)
-    if (dt >= -10) {
-      const hx = this.osuToCanvasX(obj.stackedX);
-      const hy = this.osuToCanvasY(hardRock ? OSU_HEIGHT - obj.stackedY : obj.stackedY);
-      this.drawCircleBody(ctx, hx, hy, rPx, color, obj.comboNumber, 'sliderstart', showComboNumbers);
+    // 5. Slider head circle (fades out cleanly before hit when Hidden is active)
+    if (dt >= (hidden ? preempt * 0.3 : -10)) {
+      let headAlpha = alpha;
+      if (hidden) {
+        const hdStart = preempt * 0.6;
+        const hdEnd = preempt * 0.3;
+        headAlpha =
+          dt < hdStart
+            ? alpha * Math.max(0, (dt - hdEnd) / Math.max(1, hdStart - hdEnd))
+            : alpha;
+      }
+      if (headAlpha > 0.01) {
+        const hx = this.osuToCanvasX(obj.stackedX);
+        const hy = this.osuToCanvasY(hardRock ? OSU_HEIGHT - obj.stackedY : obj.stackedY);
+        ctx.globalAlpha = headAlpha;
+        this.drawCircleBody(ctx, hx, hy, rPx, 1, color, obj.comboNumber, 'sliderstart', showComboNumbers);
+        ctx.globalAlpha = alpha;
+      }
     }
 
     // 6. Active slider ball & tracking follow circle (GameplaySlider.java cursor proximity check)
@@ -1927,6 +1983,64 @@ export class OsuReplayRenderer {
     ctx.globalAlpha = 1;
   }
 
+  private sampleSpinnerTrackAt(track: SpinnerSampleTrack, timeMs: number): { rotations: number; angle: number } {
+    const times = track.times;
+    if (times.length === 0) return { rotations: 0, angle: 0 };
+    if (timeMs <= times[0]) return { rotations: track.rotations[0], angle: track.angles[0] };
+    const last = times.length - 1;
+    if (timeMs >= times[last]) return { rotations: track.rotations[last], angle: track.angles[last] };
+
+    let lo = 0;
+    let hi = last - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (times[mid] <= timeMs) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    const idx = Math.max(0, Math.min(last - 1, hi));
+    const span = Math.max(1e-6, times[idx + 1] - times[idx]);
+    const frac = Math.max(0, Math.min(1, (timeMs - times[idx]) / span));
+    const rot = track.rotations[idx] + (track.rotations[idx + 1] - track.rotations[idx]) * frac;
+    let da = track.angles[idx + 1] - track.angles[idx];
+    while (da > Math.PI) da -= Math.PI * 2;
+    while (da < -Math.PI) da += Math.PI * 2;
+    return { rotations: rot, angle: track.angles[idx] + da * frac };
+  }
+
+  private drawTintedImage(
+    ctx: CanvasRenderingContext2D,
+    img: ImageBitmap | HTMLImageElement,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    tintCss: string,
+  ): void {
+    const tw = Math.max(8, Math.round(w));
+    const th = Math.max(8, Math.round(h));
+    if (!this.tintScratchCanvas) {
+      this.tintScratchCanvas = document.createElement('canvas');
+    }
+    const scratch = this.tintScratchCanvas;
+    if (scratch.width !== tw) scratch.width = tw;
+    if (scratch.height !== th) scratch.height = th;
+    const tctx = scratch.getContext('2d');
+    if (!tctx) {
+      ctx.drawImage(img, x, y, w, h);
+      return;
+    }
+    tctx.globalCompositeOperation = 'source-over';
+    tctx.clearRect(0, 0, tw, th);
+    tctx.drawImage(img, 0, 0, tw, th);
+    tctx.globalCompositeOperation = 'multiply';
+    tctx.fillStyle = tintCss;
+    tctx.fillRect(0, 0, tw, th);
+    tctx.globalCompositeOperation = 'destination-in';
+    tctx.drawImage(img, 0, 0, tw, th);
+    tctx.globalCompositeOperation = 'source-over';
+    ctx.drawImage(scratch, x, y, w, h);
+  }
+
   private drawSpinner(
     ctx: CanvasRenderingContext2D,
     obj: HitObject,
@@ -1936,6 +2050,8 @@ export class OsuReplayRenderer {
     pointers: SampledReplayPointer[],
     useRealReplay: boolean,
     frameDt: number,
+    hidden: boolean,
+    spinnerStyle: 'modern' | 'classic',
   ): void {
     if (timeMs < obj.time - 300 || timeMs > obj.endTime + 240) return;
     const dur = Math.max(1, obj.endTime - obj.time);
@@ -1947,174 +2063,208 @@ export class OsuReplayRenderer {
           ? Math.max(0, 1 - (timeMs - obj.endTime) / 240)
           : 1;
 
-    // GameplayModernSpinner.java rotation & completion percentage
     if (this.lastSpinnerObjIdx !== obj.index) {
       this.lastSpinnerObjIdx = obj.index;
       this.spinnerAngleRad = 0;
-      this.spinnerProgress = 0;
     }
 
     const od = this.diff?.od ?? 7;
     const needRotations = Math.max(1, (2 + (2 * od) / 10) * (dur / 1000));
-    let percent = timeFrac;
+    let rotations = 0;
     if (useRealReplay && this.replay && timeMs >= obj.time) {
-      let rotations = 0;
-      const sampleStep = 10;
-      const tEnd = Math.min(timeMs, obj.endTime);
-      let prevAngle: number | null = null;
-      for (let t = obj.time; t <= tEnd; t += sampleStep) {
-        const pts = sampleReplayPointers(this.replay, t, false, this.map);
-        const active = pts.find((p) => p.down);
-        if (!active) {
-          prevAngle = null;
-          continue;
-        }
-        const a = Math.atan2(active.y - 192, active.x - 256);
-        if (prevAngle !== null) {
-          let da = a - prevAngle;
-          while (da > Math.PI) da -= Math.PI * 2;
-          while (da < -Math.PI) da += Math.PI * 2;
-          rotations += Math.abs(da) / (Math.PI * 2);
-        }
-        prevAngle = a;
-      }
-      percent = Math.max(0, Math.min(1, rotations / needRotations));
-      const livePtr = pointers.find((p) => p.down);
-      if (livePtr) {
-        this.spinnerAngleRad = Math.atan2(livePtr.y - 192, livePtr.x - 256);
+      const track = this.spinnerTrackCache.get(obj.index);
+      if (track) {
+        const sampled = this.sampleSpinnerTrackAt(track, Math.min(timeMs, obj.endTime));
+        rotations = sampled.rotations;
+        const livePtr = pointers.find((p) => p.down);
+        this.spinnerAngleRad = livePtr ? Math.atan2(livePtr.y - 192, livePtr.x - 256) : sampled.angle;
       } else {
         this.spinnerAngleRad += frameDt * 0.004;
+        rotations = timeFrac * needRotations;
       }
     } else {
       this.spinnerAngleRad = (timeMs - obj.time) * (0.014 + timeFrac * 0.022);
-      percent = Math.min(1, timeFrac * 1.18);
+      rotations = timeFrac * needRotations * 1.45;
     }
-    this.spinnerProgress = percent;
+    const percent = Math.max(0, Math.min(1, rotations / needRotations));
+    const bonusCount = Math.max(0, Math.floor(rotations - needRotations));
+    const bonusScore = bonusCount * 1000;
 
     const cx = canvasW * 0.5;
     const cy = canvasH * 0.5;
     const baseSize = 720 * this.scale;
     const outerR = baseSize * 0.36;
-    const scaleMod = 0.9 + percent * 0.1;
-    const innerScale = Math.max(0, 1 - timeFrac);
     const angle = this.spinnerAngleRad;
-
-    const spBg = this.skin.images['spinner-background'];
-    const spBottom = this.skin.images['spinner-bottom'];
-    const spGlow = this.skin.images['spinner-glow'];
-    const spCircle = this.skin.images['spinner-circle'];
-    const spApproach = this.skin.images['spinner-approachcircle'];
-    const spTop = this.skin.images['spinner-top'];
-    const spMiddle = this.skin.images['spinner-middle'];
-    const spMiddle2 = this.skin.images['spinner-middle2'];
-    const spMetre = this.skin.images['spinner-metre'];
-    const spOsu = this.skin.images['spinner-osu'];
-    const spSpin = this.skin.images['spinner-spin'];
-    const spClear = this.skin.images['spinner-clear'];
 
     ctx.globalAlpha = alpha;
 
-    if (spCircle || spApproach || spBottom || spTop) {
-      if (spBg) {
-        ctx.globalAlpha = alpha * 0.55;
-        ctx.drawImage(spBg, 0, 0, canvasW, canvasH);
-        ctx.globalAlpha = alpha;
-      }
-      if (spMetre) {
-        const { w: mw, h: mh } = this.getImageLogicalSize('spinner-metre', spMetre);
-        const drawH = canvasH;
-        const drawW = drawH * (mw / Math.max(1, mh));
-        const clipTop = drawH * (1 - percent);
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect((canvasW - drawW) * 0.5, clipTop, drawW, drawH - clipTop);
-        ctx.clip();
-        ctx.globalAlpha = alpha * 0.85;
-        ctx.drawImage(spMetre, (canvasW - drawW) * 0.5, 0, drawW, drawH);
-        ctx.restore();
-        ctx.globalAlpha = alpha;
-      }
+    if (spinnerStyle === 'modern') {
+      // GameplayModernSpinner.java exact layers: glow (cyan 0,204,255), bottom (angle/2), top (angle), middle (1, 1-p, 1-p), middle2
+      const spBottom = this.skin.images['spinner-bottom'];
+      const spGlow = this.skin.images['spinner-glow'];
+      const spTop = this.skin.images['spinner-top'];
+      const spMiddle = this.skin.images['spinner-middle'];
+      const spMiddle2 = this.skin.images['spinner-middle2'];
 
-      const d = outerR * 2 * scaleMod;
-      if (spGlow && percent > 0.05) {
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.globalAlpha = alpha * percent * 0.8;
-        const gSize = outerR * 2.35 * scaleMod;
-        ctx.drawImage(spGlow, cx - gSize * 0.5, cy - gSize * 0.5, gSize, gSize);
-        ctx.restore();
-      }
-      if (spBottom) {
-        ctx.save();
-        ctx.translate(cx, cy);
-        ctx.rotate(angle * 0.5);
-        ctx.drawImage(spBottom, -d * 0.5, -d * 0.5, d, d);
-        ctx.restore();
-      }
-      if (spCircle) {
-        ctx.save();
-        ctx.translate(cx, cy);
-        ctx.rotate(angle);
-        ctx.drawImage(spCircle, -outerR * 0.92 * scaleMod, -outerR * 0.92 * scaleMod, outerR * 1.84 * scaleMod, outerR * 1.84 * scaleMod);
-        ctx.restore();
-      }
-      if (spTop) {
-        ctx.save();
-        ctx.translate(cx, cy);
-        ctx.rotate(angle);
-        ctx.drawImage(spTop, -outerR * 0.92 * scaleMod, -outerR * 0.92 * scaleMod, outerR * 1.84 * scaleMod, outerR * 1.84 * scaleMod);
-        ctx.restore();
-      }
-      if (spMiddle) {
-        // GameplayModernSpinner: middle tints redder (1, 1 - percent, 1 - percent) as completion grows
-        const mSz = outerR * 1.84 * scaleMod;
-        ctx.save();
+      if (spBottom || spTop || spMiddle || spMiddle2) {
+        const scaleMod = 0.9 + percent * 0.1;
+        const d = outerR * 2 * scaleMod;
+
+        if (spGlow && percent > 0.02) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = alpha * percent * 0.8;
+          const gSize = d * 1.15;
+          this.drawTintedImage(ctx, spGlow, cx - gSize * 0.5, cy - gSize * 0.5, gSize, gSize, 'rgb(0, 204, 255)');
+          ctx.restore();
+        }
         ctx.globalAlpha = alpha;
-        ctx.drawImage(spMiddle, cx - mSz * 0.5, cy - mSz * 0.5, mSz, mSz);
-        ctx.restore();
+        if (spBottom) {
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(angle * 0.5);
+          ctx.drawImage(spBottom, -d * 0.5, -d * 0.5, d, d);
+          ctx.restore();
+        }
+        if (spTop) {
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(angle);
+          ctx.drawImage(spTop, -d * 0.5, -d * 0.5, d, d);
+          ctx.restore();
+        }
+        if (spMiddle) {
+          const gb = Math.max(0, Math.min(255, Math.round(255 * (1 - percent))));
+          this.drawTintedImage(ctx, spMiddle, cx - d * 0.5, cy - d * 0.5, d, d, `rgb(255, ${gb}, ${gb})`);
+        }
+        if (spMiddle2) {
+          const { w: m2w, h: m2h } = this.getImageLogicalSize('spinner-middle2', spMiddle2);
+          const dw = m2w * this.scale * scaleMod;
+          const dh = m2h * this.scale * scaleMod;
+          ctx.drawImage(spMiddle2, cx - dw * 0.5, cy - dh * 0.5, dw, dh);
+        }
+        if (bonusScore > 0) {
+          const scoreRes = this.drawScoreSpriteText(
+            ctx,
+            String(bonusScore),
+            cx,
+            cy + 100 * this.scale,
+            34 * this.scale,
+            'center',
+            'score',
+            false,
+          );
+          if (!scoreRes.drawn) {
+            ctx.fillStyle = '#FFFFFF';
+            ctx.font = `700 ${Math.max(14, Math.round(24 * this.scale))}px "JetBrains Mono", monospace`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'top';
+            ctx.fillText(String(bonusScore), cx, cy + 100 * this.scale);
+          }
+        }
+        ctx.globalAlpha = 1;
+        return;
       }
-      if (spMiddle2) {
-        const m2 = Math.max(10, outerR * 0.055);
-        ctx.drawImage(spMiddle2, cx - m2, cy - m2, m2 * 2, m2 * 2);
+    } else {
+      // Classic GameplaySpinner.java exact layers: background, metre, circle, approachcircle (!hidden), spin, clear
+      const spBg = this.skin.images['spinner-background'];
+      const spCircle = this.skin.images['spinner-circle'];
+      const spApproach = this.skin.images['spinner-approachcircle'];
+      const spMetre = this.skin.images['spinner-metre'];
+      const spSpin = this.skin.images['spinner-spin'];
+      const spClear = this.skin.images['spinner-clear'];
+
+      if (spCircle || spApproach || spBg || spMetre) {
+        if (spBg) {
+          ctx.globalAlpha = alpha * 0.55;
+          ctx.drawImage(spBg, 0, 0, canvasW, canvasH);
+          ctx.globalAlpha = alpha;
+        }
+        if (spMetre) {
+          const { w: mw, h: mh } = this.getImageLogicalSize('spinner-metre', spMetre);
+          const drawH = canvasH;
+          const drawW = drawH * (mw / Math.max(1, mh));
+          const clipTop = drawH * (1 - percent);
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect((canvasW - drawW) * 0.5, clipTop, drawW, drawH - clipTop);
+          ctx.clip();
+          ctx.globalAlpha = alpha * 0.85;
+          ctx.drawImage(spMetre, (canvasW - drawW) * 0.5, 0, drawW, drawH);
+          ctx.restore();
+          ctx.globalAlpha = alpha;
+        }
+        if (spCircle) {
+          const { w: cw, h: ch } = this.getImageLogicalSize('spinner-circle', spCircle);
+          const dh = Math.min(canvasH, ch * this.scale * 1.15);
+          const dw = dh * (cw / Math.max(1, ch));
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(angle);
+          ctx.drawImage(spCircle, -dw * 0.5, -dh * 0.5, dw, dh);
+          ctx.restore();
+        }
+        // GameplaySpinner.java:104: approachCircle only added when !GameHelper.isHidden()
+        if (spApproach && !hidden) {
+          const { w: aw, h: ah } = this.getImageLogicalSize('spinner-approachcircle', spApproach);
+          const apScale = Math.max(0, 1 - timeFrac);
+          const aH = outerR * 2 * apScale;
+          const aW = aH * (aw / Math.max(1, ah));
+          ctx.globalAlpha = alpha * (0.75 + 0.25 * timeFrac);
+          ctx.drawImage(spApproach, cx - aW * 0.5, cy - aH * 0.5, aW, aH);
+          ctx.globalAlpha = alpha;
+        }
+        if (percent < 1 && spSpin) {
+          const { w: sw0, h: sh0 } = this.getImageLogicalSize('spinner-spin', spSpin);
+          const sh = Math.min(outerR * 0.26, sh0 * this.scale);
+          const sw = sh * (sw0 / Math.max(1, sh0));
+          ctx.drawImage(spSpin, cx - sw * 0.5, canvasH * 0.72 - sh * 0.5, sw, sh);
+        } else if (percent >= 1 && spClear) {
+          const { w: cw0, h: ch0 } = this.getImageLogicalSize('spinner-clear', spClear);
+          const ch = Math.min(outerR * 0.28, ch0 * this.scale);
+          const cw = ch * (cw0 / Math.max(1, ch0));
+          ctx.drawImage(spClear, cx - cw * 0.5, canvasH * 0.25 - ch * 0.5, cw, ch);
+        }
+        if (bonusScore > 0) {
+          const scoreRes = this.drawScoreSpriteText(
+            ctx,
+            String(bonusScore),
+            cx,
+            cy + 100 * this.scale,
+            34 * this.scale,
+            'center',
+            'score',
+            false,
+          );
+          if (!scoreRes.drawn) {
+            ctx.fillStyle = '#FFFFFF';
+            ctx.font = `700 ${Math.max(14, Math.round(24 * this.scale))}px "JetBrains Mono", monospace`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'top';
+            ctx.fillText(String(bonusScore), cx, cy + 100 * this.scale);
+          }
+        }
+        ctx.globalAlpha = 1;
+        return;
       }
-      if (spApproach) {
-        const { w: aw, h: ah } = this.getImageLogicalSize('spinner-approachcircle', spApproach);
-        const aH = outerR * 2 * innerScale;
-        const aW = aH * (aw / Math.max(1, ah));
-        ctx.drawImage(spApproach, cx - aW * 0.5, cy - aH * 0.5, aW, aH);
-      }
-      if (spOsu) {
-        const { w: ow, h: oh } = this.getImageLogicalSize('spinner-osu', spOsu);
-        const ohDraw = outerR * 0.2;
-        const owDraw = ohDraw * (ow / Math.max(1, oh));
-        ctx.drawImage(spOsu, cx - owDraw * 0.5, cy - outerR * 0.58, owDraw, ohDraw);
-      }
-      if (percent < 1 && spSpin) {
-        const { w: sw0, h: sh0 } = this.getImageLogicalSize('spinner-spin', spSpin);
-        const sh = outerR * 0.26;
-        const sw = sh * (sw0 / Math.max(1, sh0));
-        ctx.drawImage(spSpin, cx - sw * 0.5, cy + outerR * 0.36, sw, sh);
-      } else if (percent >= 1 && spClear) {
-        const { w: cw0, h: ch0 } = this.getImageLogicalSize('spinner-clear', spClear);
-        const ch = outerR * 0.28;
-        const cw = ch * (cw0 / Math.max(1, ch0));
-        ctx.drawImage(spClear, cx - cw * 0.5, cy - outerR * 0.52 - ch * 0.5, cw, ch);
-      }
-      ctx.globalAlpha = 1;
-      return;
     }
 
+    // Minimal geometric fallback when procedural skin has no spinner textures
+    const scaleMod = 0.9 + percent * 0.1;
+    const innerScale = Math.max(0, 1 - timeFrac);
     ctx.beginPath();
     ctx.arc(cx, cy, outerR * scaleMod, 0, Math.PI * 2);
     ctx.strokeStyle = 'rgba(255,255,255,0.22)';
     ctx.lineWidth = 3;
     ctx.stroke();
 
-    ctx.beginPath();
-    ctx.arc(cx, cy, outerR * innerScale, 0, Math.PI * 2);
-    ctx.strokeStyle = '#F4A9C4';
-    ctx.lineWidth = 3.5;
-    ctx.stroke();
+    if (!(spinnerStyle === 'classic' && hidden)) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, outerR * innerScale, 0, Math.PI * 2);
+      ctx.strokeStyle = '#F4A9C4';
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+    }
 
     ctx.save();
     ctx.translate(cx, cy);
@@ -2134,7 +2284,7 @@ export class OsuReplayRenderer {
     ctx.font = `600 ${Math.max(12, Math.round(outerR * 0.14))}px "JetBrains Mono", monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(percent >= 1 ? 'CLEAR' : 'SPIN', cx, cy + outerR * 0.65);
+    ctx.fillText(bonusScore > 0 ? `+${bonusScore}` : percent >= 1 ? 'CLEAR' : 'SPIN', cx, cy + outerR * 0.65);
     ctx.globalAlpha = 1;
   }
 
@@ -2380,30 +2530,7 @@ export class OsuReplayRenderer {
     const trailDurationMs =
       maxTrail <= 0 ? 0 : 100 + Math.max(0, maxTrail - 18) * 6;
 
-    // 1. Prune and draw genuine ACTION_DOWN touch ripples
-    let rDrop = 0;
-    while (rDrop < this.ripples.length && timeMs - this.ripples[rDrop].time > 280) {
-      rDrop++;
-    }
-    if (rDrop > 0) this.ripples.splice(0, rDrop);
-
-    if (this.ripples.length > 0) {
-      ctx.strokeStyle = '#F4A9C4';
-      ctx.lineWidth = Math.max(1.5, 2 * this.scale);
-      for (let i = 0; i < this.ripples.length; i++) {
-        const r = this.ripples[i];
-        const age = timeMs - r.time;
-        if (age < 0 || age > 280) continue;
-        const frac = age / 280;
-        ctx.globalAlpha = (1 - frac) * 0.4;
-        ctx.beginPath();
-        ctx.arc(r.x, r.y, (10 + frac * 32) * this.scale, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.globalAlpha = 1;
-    }
-
-    // 2. Multi-touch CursorTrails (disconnected at ACTION_DOWN/UP, fades cleanly after UP)
+    // 1. Multi-touch CursorTrails (disconnected at ACTION_DOWN/UP, fades cleanly after UP; zero touch ripples)
     const trailImg = this.skin.images['cursortrail'];
     const rotateCursor = Boolean(this.skin.config.cursorRotate);
     const rotAngle = rotateCursor ? ((timeMs / 14000) * Math.PI * 2) % (Math.PI * 2) : 0;
@@ -2425,7 +2552,7 @@ export class OsuReplayRenderer {
           const tScale = settings.cursorSize * (this.skin.config.cursorSize ?? 1) * this.scale * 1.45;
           const drawW = tw * tScale;
           const drawH = th * tScale;
-          const stepPx = Math.max(3.5, Math.min(drawW, drawH) * 0.28);
+          const stepPx = Math.max(5.5, Math.min(drawW, drawH) * 0.34);
 
           for (let s = 0; s < strokes.length; s++) {
             const pts = strokes[s].points;
@@ -2659,8 +2786,14 @@ export class OsuReplayRenderer {
     this.tmpRecent.length = 0;
     for (let i = lastJudgIdx; i >= 0; i--) {
       const ev = this.judgementEvents[i];
-      if (timeMs - ev.time > 3400) break;
-      this.tmpRecent.push({ time: ev.time, offset: ev.offset, judgement: ev.judgement });
+      if (timeMs - ev.time > 5000) break;
+      this.tmpRecent.push({
+        time: ev.time,
+        offset: ev.offset,
+        judgement: ev.judgement,
+        aimDx: ev.aimDx,
+        aimDy: ev.aimDy,
+      });
     }
 
     return {
@@ -2803,21 +2936,145 @@ export class OsuReplayRenderer {
     return { ox, oy };
   }
 
+  private estimateLivePp(
+    lastJudgIdx: number,
+    state: ActiveGameplayState,
+    settings: RenderSettings,
+    useRealReplay: boolean,
+  ): number {
+    if (!this.map || !this.diff) return 0;
+    const totalObjs = Math.max(1, this.map.hitObjects.length);
+    const doneObjs = Math.max(0, lastJudgIdx + 1);
+    if (doneObjs === 0) return 0;
+
+    // Estimate target full-map PP from beatmap complexity, OD, AR, and speed/mods
+    const drainSec = Math.max(
+      10,
+      ((this.map.hitObjects[totalObjs - 1]?.endTime ?? this.map.metadata.duration) -
+        (this.map.hitObjects[0]?.time ?? 0)) /
+        1000 /
+        this.diff.speedMultiplier,
+    );
+    const nps = totalObjs / drainSec;
+    const estimatedSr = Math.max(
+      1.2,
+      Math.min(11.5, 1.45 * Math.pow(nps, 0.56) * (0.88 + this.diff.cs * 0.03) * (0.9 + this.diff.od * 0.02)),
+    );
+    const baseMaxPp = Math.pow(Math.max(0.5, 5 * Math.max(1, estimatedSr / 0.0675) - 4), 2.2) / 10000;
+    const modBonus =
+      (settings.mods.includes('HD') ? 1.06 : 1) *
+      (settings.mods.includes('HR') ? 1.04 : 1) *
+      (settings.mods.includes('FL') ? 1.12 : 1);
+    const accFactor = Math.pow(Math.max(0.1, state.accuracy), 4.2);
+    const missPenalty = Math.pow(0.97, state.countMiss);
+    const comboFactor = Math.min(1, Math.pow(Math.max(1, state.maxCombo) / Math.max(1, doneObjs), 0.35));
+    const progressFactor = Math.pow(doneObjs / totalObjs, 0.85);
+
+    const replayTargetPp =
+      useRealReplay && this.replay && this.replay.scoreId
+        ? this.leaderboardScores.find((s) => s.scoreId === this.replay?.scoreId)?.pp
+        : undefined;
+    if (replayTargetPp && replayTargetPp > 0) {
+      return replayTargetPp * progressFactor * (accFactor / Math.max(0.25, Math.pow(state.accuracy, 4.2)));
+    }
+    return Math.max(0, baseMaxPp * modBonus * accFactor * missPenalty * comboFactor * progressFactor);
+  }
+
+  private ensureAimMeterBgCache(sizePx: number): HTMLCanvasElement {
+    const sz = Math.max(64, Math.min(360, Math.round(sizePx)));
+    if (this.aimMeterBgCache && this.aimMeterBgSize === sz) return this.aimMeterBgCache;
+    if (!this.aimMeterBgCache) this.aimMeterBgCache = document.createElement('canvas');
+    this.aimMeterBgCache.width = sz;
+    this.aimMeterBgCache.height = sz;
+    this.aimMeterBgSize = sz;
+    const actx = this.aimMeterBgCache.getContext('2d');
+    if (actx) {
+      actx.imageSmoothingEnabled = true;
+      actx.imageSmoothingQuality = 'high';
+      const r = sz * 0.5;
+      actx.clearRect(0, 0, sz, sz);
+      // HUDAimErrorMeter.kt dark background circle
+      actx.beginPath();
+      actx.arc(r, r, r - 2, 0, Math.PI * 2);
+      actx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      actx.fill();
+      actx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+      actx.lineWidth = Math.max(1.2, sz * 0.016);
+      actx.stroke();
+      // Subtle horizontal & vertical reticle lines
+      actx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+      actx.lineWidth = Math.max(1, sz * 0.012);
+      actx.beginPath();
+      actx.moveTo(4, r);
+      actx.lineTo(sz - 4, r);
+      actx.moveTo(r, 4);
+      actx.lineTo(r, sz - 4);
+      actx.stroke();
+      // Center dot
+      actx.beginPath();
+      actx.arc(r, r, Math.max(1.5, sz * 0.025), 0, Math.PI * 2);
+      actx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+      actx.fill();
+    }
+    return this.aimMeterBgCache;
+  }
+
   private drawHud(
     ctx: CanvasRenderingContext2D,
     w: number,
     h: number,
     state: ActiveGameplayState,
+    lastJudgIdx: number,
     settings: RenderSettings,
     useRealReplay: boolean,
     activeBreak: { start: number; end: number; length: number } | null,
+    startIdx: number,
+    endIdx: number,
   ): void {
     // Authentic 1280x720 virtual coordinate system (Config.RES_HEIGHT = 720, GameplayHUD.kt)
     const hudScale = Math.min(w / 1280, h / 720);
-    const layout =
+    const skinLayout =
       this.skin.config.hudLayout && this.skin.config.hudLayout.length > 0
         ? this.skin.config.hudLayout
         : DEFAULT_HUD_LAYOUT;
+
+    // Build active layout list cleanly combining skin.json HUD + enabled client HUD settings (zero duplicates)
+    const layout: HudElementLayoutConfig[] = [...skinLayout];
+    const hasType = (t: string) => layout.some((el) => el.type === t);
+
+    if (settings.showUrCounter !== false) {
+      if (!hasType('ur_counter')) layout.push({ type: 'ur_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -10, y: -32 });
+      if (!hasType('avg_offset_counter')) layout.push({ type: 'avg_offset_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -10, y: -59 });
+    }
+    if (settings.showPpCounter && !hasType('pp_counter')) {
+      layout.push({ type: 'pp_counter', anchor: 'TopRight', origin: 'TopRight', scale: 0.72, x: -10, y: 120 });
+    }
+    if (settings.showHitCounters) {
+      if (!hasType('great_counter')) layout.push({ type: 'great_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -12, y: -164 });
+      if (!hasType('ok_counter')) layout.push({ type: 'ok_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -12, y: -140 });
+      if (!hasType('meh_counter')) layout.push({ type: 'meh_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -12, y: -116 });
+      if (!hasType('miss_counter')) layout.push({ type: 'miss_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -12, y: -92 });
+    }
+    if (settings.showSpeedCounters) {
+      if (!hasType('bpm_counter')) layout.push({ type: 'bpm_counter', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 14, y: 78 });
+      if (!hasType('notes_per_second_counter')) layout.push({ type: 'notes_per_second_counter', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 14, y: 98 });
+      if (!hasType('taps_per_second_counter')) layout.push({ type: 'taps_per_second_counter', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 14, y: 118 });
+    }
+    if (settings.showColorHitErrorMeter && !hasType('color_hit_error_meter')) {
+      layout.push({ type: 'color_hit_error_meter', anchor: 'BottomCenter', origin: 'BottomCenter', scale: 1, x: 0, y: -30 });
+    }
+    if (settings.showAimErrorMeter && !hasType('aim_error_meter')) {
+      layout.push({ type: 'aim_error_meter', anchor: 'BottomLeft', origin: 'BottomLeft', scale: 1, x: 14, y: -88 });
+    }
+    if (settings.showLinearProgress && !hasType('linear_song_progress')) {
+      layout.push({ type: 'linear_song_progress', anchor: 'BottomLeft', origin: 'BottomLeft', scale: 1, x: 0, y: 0 });
+    }
+    if (settings.showLeaderboard && !hasType('leaderboard')) {
+      layout.push({ type: 'leaderboard', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 0, y: 83 });
+    }
+    if (settings.showBackButton && !hasType('back_button')) {
+      layout.push({ type: 'back_button', anchor: 'CenterRight', origin: 'CenterRight', scale: 1, x: -20, y: 0 });
+    }
 
     const firstObjTime = this.map?.hitObjects[0]?.time ?? 0;
     const lastObjEndTime = this.map?.hitObjects[this.map.hitObjects.length - 1]?.endTime ?? this.map?.metadata.duration ?? 1;
@@ -2833,6 +3090,7 @@ export class OsuReplayRenderer {
 
     let accLeftX = w - 140 * hudScale;
     let accCenterY = scoreBottomY + 24 * hudScale;
+    const judgEv = lastJudgIdx >= 0 ? this.judgementEvents[lastJudgIdx] : null;
 
     for (let idx = 0; idx < layout.length; idx++) {
       const el = layout[idx];
@@ -2982,7 +3240,6 @@ export class OsuReplayRenderer {
           prog = Math.max(0, Math.min(1, (state.time - firstObjTime) / Math.max(1, lastObjEndTime - firstObjTime)));
         }
 
-        // Background dim circle + white outer ring
         ctx.beginPath();
         ctx.arc(cx, cy, r * 0.92, 0, Math.PI * 2);
         ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
@@ -2994,7 +3251,6 @@ export class OsuReplayRenderer {
         ctx.lineWidth = Math.max(1.2, 2.2 * hudScale * elScale);
         ctx.stroke();
 
-        // Pie sector (-90deg clockwise)
         if (prog > 0.005) {
           ctx.beginPath();
           ctx.moveTo(cx, cy);
@@ -3008,22 +3264,21 @@ export class OsuReplayRenderer {
           ctx.fill();
         }
 
-        // Center 4px dot
         ctx.beginPath();
         ctx.arc(cx, cy, Math.max(1.5, 2 * hudScale * elScale), 0, Math.PI * 2);
         ctx.fillStyle = '#FFFFFF';
         ctx.fill();
       } else if (el.type === 'linear_song_progress') {
-        const barW = 240 * hudScale * elScale;
-        const barH = Math.max(3, 5 * hudScale * elScale);
-        const { ox, oy } = this.originOffset(el.origin, barW, barH);
-        const bx = ex - ox;
-        const by = ey - oy;
-        const prog = Math.max(0, Math.min(1, (state.time - firstObjTime) / Math.max(1, lastObjEndTime - firstObjTime)));
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-        ctx.fillRect(bx, by, barW, barH);
-        ctx.fillStyle = '#F4A9C4';
-        ctx.fillRect(bx, by, barW * prog, barH);
+        // HUDSongProgress.kt: full-width 7px bottom bar (green rgb(153,204,51) during lead-in, yellow rgb(255,255,150) during song)
+        const barH = Math.max(3, 7 * hudScale * elScale);
+        const inLead = state.time < firstObjTime && firstObjTime > 0;
+        const prog = inLead
+          ? Math.max(0, Math.min(1, state.time / Math.max(1, firstObjTime)))
+          : Math.max(0, Math.min(1, (state.time - firstObjTime) / Math.max(1, lastObjEndTime - firstObjTime)));
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+        ctx.fillRect(0, h - barH, w, barH);
+        ctx.fillStyle = inLead ? 'rgb(153, 204, 51)' : 'rgb(255, 255, 150)';
+        ctx.fillRect(0, h - barH, w * prog, barH);
       } else if (el.type === 'combo_counter') {
         // HUDComboCounter.kt: scale 1.28 * comboTextScale, 0.3s 1.56->1.0 ghost echo + 0.1s 1.0->1.1->1.0 pop
         const comboStr = `${state.combo}x`;
@@ -3078,25 +3333,289 @@ export class OsuReplayRenderer {
         }
       } else if (el.type === 'hit_error_meter' && settings.showHitErrorBar) {
         this.drawHitErrorBar(ctx, w, h, hudScale * elScale, ex, ey, el.origin, state.recentHitOffsets, state.time);
-      } else if ((el.type === 'ur_counter' || el.type === 'avg_offset_counter') && state.recentHitOffsets.length > 0) {
-        const offsets = state.recentHitOffsets.filter((o) => o.judgement !== 0).map((o) => o.offset);
-        if (offsets.length > 0) {
-          const mean = offsets.reduce((a, b) => a + b, 0) / offsets.length;
-          let label = '';
-          if (el.type === 'avg_offset_counter') {
-            label = `${mean >= 0 ? '+' : ''}${mean.toFixed(1)}ms`;
-          } else {
-            const variance = offsets.reduce((s, v) => s + (v - mean) * (v - mean), 0) / offsets.length;
-            label = `UR ${(Math.sqrt(variance) * 10).toFixed(1)}`;
-          }
-          ctx.save();
-          ctx.fillStyle = 'rgba(250, 244, 247, 0.85)';
-          ctx.font = `600 ${Math.max(11, Math.round(18 * hudScale * elScale))}px "JetBrains Mono", monospace`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(label, ex, ey);
-          ctx.restore();
+      } else if (el.type === 'color_hit_error_meter') {
+        // HUDColorHitErrorMeter.kt: 20 squares over 0.6 alpha black strip fading by 0.05 per hit
+        const maxBars = 20;
+        const sq = Math.max(6, Math.round(10 * hudScale * elScale));
+        const gap = Math.max(2, Math.round(3 * hudScale * elScale));
+        const stripW = maxBars * sq + (maxBars - 1) * gap + gap * 2;
+        const stripH = sq + gap * 2;
+        const { ox, oy } = this.originOffset(el.origin, stripW, stripH);
+        const bx = ex - ox;
+        const by = ey - oy;
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+        ctx.fillRect(bx, by, stripW, stripH);
+
+        const count = Math.min(maxBars, state.recentHitOffsets.length);
+        for (let b = 0; b < count; b++) {
+          const ev = state.recentHitOffsets[b];
+          const slot = maxBars - 1 - b;
+          const barAlpha = Math.max(0.05, 1 - b * 0.05);
+          ctx.globalAlpha = barAlpha;
+          ctx.fillStyle =
+            ev.judgement === 300
+              ? 'rgb(70, 180, 220)'
+              : ev.judgement === 100
+                ? 'rgb(100, 220, 40)'
+                : ev.judgement === 50
+                  ? 'rgb(200, 180, 110)'
+                  : 'rgb(255, 0, 0)';
+          ctx.fillRect(bx + gap + slot * (sq + gap), by + gap, sq, sq);
         }
+        ctx.globalAlpha = 1;
+      } else if (el.type === 'aim_error_meter') {
+        // HUDAimErrorMeter.kt: 125x125 radar plotting cursor-to-object error markers & exponential moving average
+        const size = Math.max(68, Math.round(125 * hudScale * elScale));
+        const { ox, oy } = this.originOffset(el.origin, size, size);
+        const bx = ex - ox;
+        const by = ey - oy;
+        const cx = bx + size * 0.5;
+        const cy = by + size * 0.5;
+        const bgCanvas = this.ensureAimMeterBgCache(size);
+        ctx.drawImage(bgCanvas, bx, by, size, size);
+
+        const cr = Math.max(12, this.diff?.circleRadius ?? 32);
+        const radarScale = (size * 0.44) / cr;
+        let emaX = 0;
+        let emaY = 0;
+        let hasEma = false;
+
+        for (let i = state.recentHitOffsets.length - 1; i >= 0; i--) {
+          const ev = state.recentHitOffsets[i];
+          const age = 1 - (state.time - ev.time) / 5000;
+          if (age <= 0.02) continue;
+          const adx = ev.aimDx ?? 0;
+          const ady = ev.aimDy ?? 0;
+          const rx = Math.max(-size * 0.44, Math.min(size * 0.44, adx * radarScale));
+          const ry = Math.max(-size * 0.44, Math.min(size * 0.44, ady * radarScale));
+          if (!hasEma) {
+            emaX = rx;
+            emaY = ry;
+            hasEma = true;
+          } else {
+            emaX = 0.1 * rx + 0.9 * emaX;
+            emaY = 0.1 * ry + 0.9 * emaY;
+          }
+          const normDist = Math.hypot(adx, ady) / cr;
+          const col =
+            ev.judgement === 0 || normDist >= 0.425
+              ? 'rgb(255, 0, 0)'
+              : normDist >= 0.2975
+                ? 'rgb(200, 180, 110)'
+                : normDist >= 0.17
+                  ? 'rgb(100, 220, 40)'
+                  : 'rgb(70, 180, 220)';
+          const mx = cx + rx;
+          const my = cy + ry;
+          const arm = Math.max(2.2, size * 0.026);
+          ctx.globalAlpha = age * 0.9;
+          ctx.strokeStyle = col;
+          ctx.lineWidth = Math.max(1.2, size * 0.015);
+          ctx.beginPath();
+          ctx.moveTo(mx - arm, my - arm);
+          ctx.lineTo(mx + arm, my + arm);
+          ctx.moveTo(mx - arm, my + arm);
+          ctx.lineTo(mx + arm, my - arm);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+        if (hasEma) {
+          const arm = Math.max(3, size * 0.036);
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = Math.max(1.5, size * 0.018);
+          ctx.beginPath();
+          ctx.moveTo(cx + emaX - arm, cy + emaY);
+          ctx.lineTo(cx + emaX + arm, cy + emaY);
+          ctx.moveTo(cx + emaX, cy + emaY - arm);
+          ctx.lineTo(cx + emaX, cy + emaY + arm);
+          ctx.stroke();
+        }
+      } else if (el.type === 'ur_counter' || el.type === 'avg_offset_counter') {
+        if (settings.showUrCounter === false && !this.skin.config.hudLayout?.length) continue;
+        const n = judgEv?.hitCount ?? 0;
+        const mean = judgEv?.offsetMean ?? 0;
+        const variance = n > 1 ? (judgEv?.offsetM2 ?? 0) / n : 0;
+        const ur = Math.sqrt(Math.max(0, variance)) * 10;
+        const label =
+          el.type === 'avg_offset_counter'
+            ? `${mean >= 0 ? '+' : ''}${mean.toFixed(1)}ms`
+            : `UR ${ur.toFixed(1)}`;
+        const align = el.origin.toLowerCase().includes('right')
+          ? 'right'
+          : el.origin.toLowerCase().includes('left')
+            ? 'left'
+            : 'center';
+        ctx.save();
+        ctx.fillStyle = 'rgba(250, 244, 247, 0.88)';
+        ctx.font = `600 ${Math.max(11, Math.round(18 * hudScale * elScale))}px "JetBrains Mono", monospace`;
+        ctx.textAlign = align;
+        ctx.textBaseline = el.origin.toLowerCase().includes('bottom') ? 'bottom' : 'middle';
+        ctx.fillText(label, ex, ey);
+        ctx.restore();
+      } else if (el.type === 'pp_counter') {
+        const targetPp = this.estimateLivePp(lastJudgIdx, state, settings, useRealReplay);
+        this.displayPp += (targetPp - this.displayPp) * 0.22;
+        const suffix = settings.circleSizeMode === 'standard' ? 'pp' : 'dpp';
+        const ppText = `${Math.round(this.displayPp)}${suffix}`;
+        const align = el.origin.toLowerCase().includes('right')
+          ? 'right'
+          : el.origin.toLowerCase().includes('left')
+            ? 'left'
+            : 'center';
+        ctx.save();
+        ctx.fillStyle = '#FAF4F7';
+        ctx.font = `700 ${Math.max(12, Math.round(24 * hudScale * elScale))}px "JetBrains Mono", monospace`;
+        ctx.textAlign = align;
+        ctx.textBaseline = 'top';
+        ctx.fillText(ppText, ex, ey);
+        ctx.restore();
+      } else if (
+        el.type === 'great_counter' ||
+        el.type === 'ok_counter' ||
+        el.type === 'meh_counter' ||
+        el.type === 'miss_counter'
+      ) {
+        const meta =
+          el.type === 'great_counter'
+            ? { label: 'Great', val: state.count300, color: '#46B4DC' }
+            : el.type === 'ok_counter'
+              ? { label: 'Ok', val: state.count100, color: '#64DC28' }
+              : el.type === 'meh_counter'
+                ? { label: 'Meh', val: state.count50, color: '#C8B46E' }
+                : { label: 'Miss', val: state.countMiss, color: '#FF4D6A' };
+        const align = el.origin.toLowerCase().includes('right')
+          ? 'right'
+          : el.origin.toLowerCase().includes('left')
+            ? 'left'
+            : 'center';
+        ctx.save();
+        ctx.font = `600 ${Math.max(10, Math.round(14 * hudScale * elScale))}px "JetBrains Mono", monospace`;
+        ctx.textAlign = align;
+        ctx.textBaseline = el.origin.toLowerCase().includes('bottom') ? 'bottom' : 'top';
+        ctx.fillStyle = meta.color;
+        ctx.fillText(`${meta.label} ${meta.val}`, ex, ey);
+        ctx.restore();
+      } else if (el.type === 'bpm_counter' || el.type === 'notes_per_second_counter' || el.type === 'taps_per_second_counter') {
+        let label = '';
+        if (el.type === 'bpm_counter') {
+          let beatLen = 60000 / Math.max(40, this.map?.metadata.bpmMain || 120);
+          const tps = this.map?.timingPoints;
+          if (tps) {
+            for (let t = 0; t < tps.length; t++) {
+              if (tps[t].time <= state.time && tps[t].uninherited && tps[t].beatLength > 0) {
+                beatLen = tps[t].beatLength;
+              } else if (tps[t].time > state.time) {
+                break;
+              }
+            }
+          }
+          const bpm = Math.round((60000 / Math.max(1, beatLen)) * (this.diff?.speedMultiplier ?? 1));
+          label = `${bpm} BPM`;
+        } else if (el.type === 'notes_per_second_counter') {
+          const hitObjects = this.map?.hitObjects ?? [];
+          const win = 1000 * (this.diff?.speedMultiplier ?? 1);
+          const minT = state.time - win;
+          let count = 0;
+          for (let i = startIdx; i < endIdx; i++) {
+            const o = hitObjects[i];
+            if (o.time >= minT && o.time <= state.time) count++;
+          }
+          label = `${count.toFixed(0)} NPS`;
+        } else {
+          label = `${this.tapsPerSec.toFixed(0)} TPS`;
+        }
+        const align = el.origin.toLowerCase().includes('right')
+          ? 'right'
+          : el.origin.toLowerCase().includes('left')
+            ? 'left'
+            : 'center';
+        ctx.save();
+        ctx.fillStyle = 'rgba(250, 244, 247, 0.85)';
+        ctx.font = `600 ${Math.max(10, Math.round(14 * hudScale * elScale))}px "JetBrains Mono", monospace`;
+        ctx.textAlign = align;
+        ctx.textBaseline = 'top';
+        ctx.fillText(label, ex, ey);
+        ctx.restore();
+      } else if (el.type === 'leaderboard') {
+        // HUDLeaderboard.kt: TopLeft compact scoreboard from real API scores + live player row
+        const rowW = Math.round(212 * hudScale * elScale);
+        const rowH = Math.round(26 * hudScale * elScale);
+        const gap = Math.round(4 * hudScale * elScale);
+        const playerName = useRealReplay && this.replay ? this.replay.playerName : 'Autoplay';
+        const liveScoreId = this.replay?.scoreId ?? '';
+
+        const entries: Array<{ name: string; score: number; combo: number; isSelf: boolean }> = [];
+        for (let s = 0; s < this.leaderboardScores.length; s++) {
+          const sc = this.leaderboardScores[s];
+          if (liveScoreId && sc.scoreId === liveScoreId) continue;
+          entries.push({ name: sc.username, score: sc.score, combo: sc.combo, isSelf: false });
+        }
+        entries.push({ name: playerName, score: Math.round(state.score), combo: state.maxCombo, isSelf: true });
+        entries.sort((a, b) => b.score - a.score);
+
+        const maxShow = Math.min(5, entries.length);
+        const selfIdx = entries.findIndex((e) => e.isSelf);
+        const visible: Array<{ rank: number; name: string; score: number; combo: number; isSelf: boolean }> = [];
+        for (let i = 0; i < Math.min(maxShow, entries.length); i++) {
+          if (selfIdx >= maxShow && i === maxShow - 1) {
+            visible.push({ rank: selfIdx + 1, ...entries[selfIdx] });
+          } else {
+            visible.push({ rank: i + 1, ...entries[i] });
+          }
+        }
+
+        ctx.save();
+        for (let i = 0; i < visible.length; i++) {
+          const item = visible[i];
+          const ry = ey + i * (rowH + gap);
+          ctx.fillStyle = item.isSelf ? 'rgba(244, 169, 196, 0.24)' : 'rgba(10, 8, 12, 0.58)';
+          ctx.fillRect(ex, ry, rowW, rowH);
+          ctx.fillStyle = item.isSelf ? '#F4A9C4' : 'rgba(255,255,255,0.22)';
+          ctx.fillRect(ex, ry, 2.5 * hudScale, rowH);
+
+          const fontPx = Math.max(9, Math.round(11 * hudScale * elScale));
+          ctx.font = `600 ${fontPx}px "JetBrains Mono", monospace`;
+          ctx.textBaseline = 'middle';
+          ctx.textAlign = 'left';
+          ctx.fillStyle = item.isSelf ? '#FAF4F7' : '#C8B8C1';
+          this.drawTruncatedText(ctx, `#${item.rank} ${item.name}`, ex + 7 * hudScale, ry + rowH * 0.5, rowW * 0.56);
+          ctx.textAlign = 'right';
+          ctx.fillStyle = item.isSelf ? '#F4A9C4' : '#FAF4F7';
+          ctx.fillText(item.score.toLocaleString('en-US'), ex + rowW - 6 * hudScale, ry + rowH * 0.5);
+        }
+        ctx.restore();
+      } else if (el.type === 'back_button') {
+        // HUDBackButton.kt: CenterRight (-20, 0), #002626 button with back-arrow sprite
+        const btnSize = Math.max(24, Math.round(44 * hudScale * elScale));
+        const { ox, oy } = this.originOffset(el.origin, btnSize, btnSize);
+        const cx = ex - ox + btnSize * 0.5;
+        const cy = ey - oy + btnSize * 0.5;
+        const arrowImg = this.skin.images['back-arrow'];
+        ctx.save();
+        ctx.globalAlpha = 0.72;
+        ctx.beginPath();
+        ctx.arc(cx, cy, btnSize * 0.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#002626';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+        ctx.lineWidth = Math.max(1.2, 1.5 * hudScale);
+        ctx.stroke();
+        if (arrowImg) {
+          const asz = btnSize * 0.58;
+          ctx.drawImage(arrowImg, cx - asz * 0.5, cy - asz * 0.5, asz, asz);
+        } else {
+          const arm = btnSize * 0.2;
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = Math.max(1.6, 2 * hudScale);
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(cx + arm * 0.4, cy - arm * 0.8);
+          ctx.lineTo(cx - arm * 0.6, cy);
+          ctx.lineTo(cx + arm * 0.4, cy + arm * 0.8);
+          ctx.stroke();
+        }
+        ctx.restore();
       }
     }
 

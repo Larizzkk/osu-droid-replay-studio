@@ -1339,18 +1339,43 @@ export interface SampledTrailStroke {
   points: SampledTrailPoint[];
 }
 
-export interface ReplayDownEvent {
-  pointerId: number;
+export interface SpinnerSampleTrack {
+  times: Float64Array;
+  rotations: Float64Array;
+  angles: Float32Array;
+}
+
+interface CachedDownFrame {
   time: number;
-  x: number;
-  y: number;
+  pointerId: number;
+  k1Total: number;
+  k2Total: number;
+}
+
+const downFramesCache = new WeakMap<ReplayData, CachedDownFrame[]>();
+
+function getCachedDownFrames(replay: ReplayData): CachedDownFrame[] {
+  const existing = downFramesCache.get(replay);
+  if (existing) return existing;
+  const list: CachedDownFrame[] = [];
+  let k1 = 0;
+  let k2 = 0;
+  for (let i = 0; i < replay.frames.length; i++) {
+    const f = replay.frames[i];
+    if (f.type !== 'down') continue;
+    if (f.pointerId % 2 === 0) k1++;
+    else k2++;
+    list.push({ time: f.time, pointerId: f.pointerId, k1Total: k1, k2Total: k2 });
+  }
+  downFramesCache.set(replay, list);
+  return list;
 }
 
 /**
  * Samples all multi-touch cursor tracks matching GameScene.java + CursorEntity.java + CursorSprite.java:
  * - Each finger (0..9) interpolates smoothly up to the next MOVE frame (`GameScene.java:1668`).
  * - Tracks `lastDownTime` for the deterministic 0.25s + 0.25s `CursorSprite.handleClick()` 1.25x pulse.
- * - Exposes `down` (`!latestEvent.isActionUp()`) cleanly; short taps that lift stay traceable for trails & ripples.
+ * - Exposes `down` (`!latestEvent.isActionUp()`) cleanly; short taps that lift stay traceable for trails.
  */
 export function sampleReplayPointers(
   replay: ReplayData,
@@ -1585,39 +1610,107 @@ export function sampleReplayTrailStrokes(
 }
 
 /**
- * Returns all genuine ACTION_DOWN press events within [fromTimeMs, toTimeMs] plus cumulative
- * per-track tap counts up to `toTimeMs` (used for touch ripples and K1/K2 tap counters).
+ * Returns cumulative K1/K2 tap counts up to `timeMs` plus tap count within `[timeMs - windowMs, timeMs]`
+ * in O(log N) time using precomputed down-frame prefix sums.
  */
-export function getReplayDownEventsInWindow(
+export function getReplayTapStatsAt(
   replay: ReplayData,
-  fromTimeMs: number,
-  toTimeMs: number,
-  hardRock: boolean,
-  map?: BeatmapData | null,
-): { events: ReplayDownEvent[]; k1Count: number; k2Count: number } {
-  if (replay.frames.length === 0) return { events: [], k1Count: 0, k2Count: 0 };
-  const flipY = shouldFlipReplayY(replay, hardRock, map);
-  const events: ReplayDownEvent[] = [];
-  let k1Count = 0;
-  let k2Count = 0;
+  timeMs: number,
+  windowMs = 1000,
+): { k1Count: number; k2Count: number; tapsInWindow: number } {
+  const downs = getCachedDownFrames(replay);
+  if (downs.length === 0) return { k1Count: 0, k2Count: 0, tapsInWindow: 0 };
 
-  for (let i = 0; i < replay.frames.length; i++) {
-    const f = replay.frames[i];
-    if (f.time > toTimeMs) break;
-    if (f.type !== 'down') continue;
-    if (f.pointerId % 2 === 0) k1Count++;
-    else k2Count++;
-    if (f.time >= fromTimeMs && Number.isFinite(f.x) && Number.isFinite(f.y)) {
-      events.push({
-        pointerId: f.pointerId,
-        time: f.time,
-        x: f.x,
-        y: flipY ? 384 - f.y : f.y,
-      });
+  let lo = 0;
+  let hi = downs.length - 1;
+  let rightIdx = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (downs[mid].time <= timeMs) {
+      rightIdx = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
     }
   }
+  if (rightIdx < 0) return { k1Count: 0, k2Count: 0, tapsInWindow: 0 };
 
-  return { events, k1Count, k2Count };
+  const cur = downs[rightIdx];
+  const minTime = timeMs - windowMs;
+  lo = 0;
+  hi = rightIdx + 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (downs[mid].time < minTime) lo = mid + 1;
+    else hi = mid;
+  }
+
+  return {
+    k1Count: cur.k1Total,
+    k2Count: cur.k2Total,
+    tapsInWindow: Math.max(0, rightIdx - lo + 1),
+  };
+}
+
+/**
+ * Precomputes cumulative spinner rotations & pointer angles across `[startTimeMs, endTimeMs]`
+ * once per map/replay change so rendering each spinner frame is O(log M).
+ */
+export function precomputeSpinnerSamples(
+  replay: ReplayData,
+  startTimeMs: number,
+  endTimeMs: number,
+  hardRock: boolean,
+  map?: BeatmapData | null,
+): SpinnerSampleTrack {
+  const stepMs = 12;
+  const dur = Math.max(1, endTimeMs - startTimeMs);
+  const count = Math.max(2, Math.ceil(dur / stepMs) + 1);
+  const times = new Float64Array(count);
+  const rotations = new Float64Array(count);
+  const angles = new Float32Array(count);
+
+  let totalRot = 0;
+  let prevAngle: number | null = null;
+  let lastValidAngle = 0;
+
+  for (let i = 0; i < count; i++) {
+    const t = i === count - 1 ? endTimeMs : Math.min(endTimeMs, startTimeMs + i * stepMs);
+    times[i] = t;
+    const pts = sampleReplayPointers(replay, t, hardRock, map);
+    const active = pts.find((p) => p.down);
+    if (!active) {
+      prevAngle = null;
+      angles[i] = lastValidAngle;
+      rotations[i] = totalRot;
+      continue;
+    }
+    const a = Math.atan2(active.y - 192, active.x - 256);
+    if (prevAngle !== null) {
+      let da = a - prevAngle;
+      while (da > Math.PI) da -= Math.PI * 2;
+      while (da < -Math.PI) da += Math.PI * 2;
+      totalRot += Math.abs(da) / (Math.PI * 2);
+    }
+    prevAngle = a;
+    lastValidAngle = a;
+    angles[i] = a;
+    rotations[i] = totalRot;
+  }
+
+  return { times, rotations, angles };
+}
+
+function computeScoreModMultiplier(mods: ModKey[]): number {
+  let mult = 1.0;
+  if (mods.includes('EZ')) mult *= 0.5;
+  if (mods.includes('NF')) mult *= 0.5;
+  if (mods.includes('HT')) mult *= 0.3;
+  if (mods.includes('HR')) mult *= 1.06;
+  if (mods.includes('HD')) mult *= 1.06;
+  if (mods.includes('DT') || mods.includes('NC')) mult *= 1.12;
+  if (mods.includes('FL')) mult *= 1.12;
+  return mult;
 }
 
 /**
@@ -1634,10 +1727,27 @@ export function buildReplayTimelineStats(
   hitWindow100: number,
   hitWindow50: number,
   circleRadius: number,
+  mods: ModKey[] = [],
 ): {
-  events: Array<{ time: number; judgement: 300 | 100 | 50 | 0; offset: number; score: number; combo: number }>;
+  events: Array<{
+    time: number;
+    judgement: 300 | 100 | 50 | 0;
+    offset: number;
+    score: number;
+    combo: number;
+    aimDx: number;
+    aimDy: number;
+  }>;
 } {
-  const events: Array<{ time: number; judgement: 300 | 100 | 50 | 0; offset: number; score: number; combo: number }> = [];
+  const events: Array<{
+    time: number;
+    judgement: 300 | 100 | 50 | 0;
+    offset: number;
+    score: number;
+    combo: number;
+    aimDx: number;
+    aimDy: number;
+  }> = [];
   let combo = 0;
   let score = 0;
   const activeReplay = useReplay && replay ? replay : null;
@@ -1647,18 +1757,31 @@ export function buildReplayTimelineStats(
     activeReplay.judgementEvents.length === map.hitObjects.length;
   const flipReplayY = activeReplay ? shouldFlipReplayY(activeReplay, hardRock, map) : false;
 
+  const drainSec =
+    map.hitObjects.length >= 2
+      ? Math.max(1, (map.hitObjects[map.hitObjects.length - 1].endTime - map.hitObjects[0].time) / 1000)
+      : Math.max(1, map.metadata.duration / 1000);
+  const objRateBonus = Math.max(0, Math.min(16, (map.hitObjects.length / drainSec) * 8));
+  const diffMultiplier = Math.max(
+    1,
+    Math.round(((map.metadata.hp + map.metadata.od + map.metadata.cs + objRateBonus) / 38) * 5),
+  );
+  const modMultiplier = computeScoreModMultiplier(mods);
+
   for (let i = 0; i < map.hitObjects.length; i++) {
     const obj = map.hitObjects[i];
     let judgement: 300 | 100 | 50 | 0 = 300;
     let offset = 0;
+    const targetX = obj.stackedX;
+    const targetY = hardRock ? 384 - obj.stackedY : obj.stackedY;
+    let aimDx = 0;
+    let aimDy = 0;
 
     if (hasExactObjectData && activeReplay) {
       const exact = activeReplay.judgementEvents[i];
       judgement = exact.judgement;
       offset = exact.offset;
     } else if (activeReplay && activeReplay.frames.length > 0 && obj.type !== 'spinner') {
-      const targetX = obj.stackedX;
-      const targetY = hardRock ? 384 - obj.stackedY : obj.stackedY;
       let bestOffset = Infinity;
       let bestDist = Infinity;
 
@@ -1680,6 +1803,8 @@ export function buildReplayTimelineStats(
           if (d <= circleRadius * 1.45 && Math.abs(off) < Math.abs(bestOffset)) {
             bestOffset = off;
             bestDist = d;
+            aimDx = f.x - targetX;
+            aimDy = fy - targetY;
           }
         }
       }
@@ -1696,15 +1821,44 @@ export function buildReplayTimelineStats(
       }
     }
 
+    const evTime =
+      hasExactObjectData && judgement !== 0 ? Math.max(0, obj.time + offset) : obj.time;
+
+    // Sample cursor aim error at hit time when exact objectData was used
+    if (hasExactObjectData && activeReplay && obj.type !== 'spinner' && activeReplay.frames.length > 0) {
+      const pts = sampleReplayPointers(activeReplay, evTime, hardRock, map);
+      if (pts.length > 0) {
+        let bestD = Infinity;
+        for (let p = 0; p < pts.length; p++) {
+          const dx = pts[p].x - targetX;
+          const dy = pts[p].y - targetY;
+          const d = dx * dx + dy * dy;
+          if (d < bestD) {
+            bestD = d;
+            aimDx = dx;
+            aimDy = dy;
+          }
+        }
+      }
+    }
+
     if (judgement === 0) {
       combo = 0;
     } else {
       combo++;
-      score += Math.round(judgement * (1 + Math.max(0, combo - 1) / 25));
+      score += Math.round(judgement * (1 + (Math.max(0, combo - 1) * diffMultiplier * modMultiplier) / 25));
     }
-    const evTime =
-      hasExactObjectData && judgement !== 0 ? Math.max(0, obj.time + offset) : obj.time;
-    events.push({ time: evTime, judgement, offset, score, combo });
+    events.push({ time: evTime, judgement, offset, score, combo, aimDx, aimDy });
+  }
+
+  // Calibrate cumulative score curve smoothly to exact replay total score when available
+  if (activeReplay && activeReplay.stats.score > 0 && score > 0) {
+    const ratio = activeReplay.stats.score / score;
+    if (Math.abs(ratio - 1) > 0.002) {
+      for (let i = 0; i < events.length; i++) {
+        events[i].score = i === events.length - 1 ? activeReplay.stats.score : Math.round(events[i].score * ratio);
+      }
+    }
   }
 
   return { events };

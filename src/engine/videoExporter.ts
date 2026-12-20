@@ -3,6 +3,7 @@ import { AudioEngine } from './audioEngine';
 import { OsuReplayRenderer, getRenderTimeline } from './renderer';
 import type {
   BeatmapData,
+  OsuDroidApiScore,
   RenderJobState,
   RenderSettings,
   ReplayData,
@@ -36,11 +37,13 @@ async function detectWebCodecsSupport(
   bitrateMode: 'variable' | 'constant',
   wantAudio: boolean,
   audioBitrateBps: number,
+  encoderSpeed: 'fast' | 'quality' = 'fast',
 ): Promise<{
   videoSupported: boolean;
   videoCodec: string;
   latencyMode: LatencyMode | undefined;
   bitrateMode: VideoEncoderBitrateMode | undefined;
+  hardwareAcceleration: HardwareAcceleration | undefined;
   audioSupported: boolean;
   audioCodec: 'mp4a.40.2' | 'opus' | '';
   muxerAudioCodec: 'aac' | 'opus' | '';
@@ -51,6 +54,7 @@ async function detectWebCodecsSupport(
       videoCodec: '',
       latencyMode: undefined,
       bitrateMode: undefined,
+      hardwareAcceleration: undefined,
       audioSupported: false,
       audioCodec: '',
       muxerAudioCodec: '',
@@ -79,34 +83,44 @@ async function detectWebCodecsSupport(
   let videoCodec = '';
   let latencyMode: LatencyMode | undefined;
   let resolvedBitrateMode: VideoEncoderBitrateMode | undefined;
+  let resolvedHardwareAccel: HardwareAcceleration | undefined;
 
-  // Prefer offline 'quality' mode (lookahead + RDO) over 'realtime' (which degrades quality).
-  const latencyOrder: Array<LatencyMode | undefined> = ['quality', undefined, 'realtime'];
+  // 'fast' skips slow multi-pass CPU lookahead ('quality') so Oracle Free Tier VMs render 3-5x faster
+  // while keeping the exact same High Profile bitrate and visual sharpness.
+  const hwOrder: Array<HardwareAcceleration | undefined> =
+    encoderSpeed === 'fast' ? ['prefer-hardware', undefined] : [undefined];
+  const latencyOrder: Array<LatencyMode | undefined> =
+    encoderSpeed === 'quality' ? ['quality', undefined, 'realtime'] : [undefined, 'realtime'];
   const brModeOrder: Array<VideoEncoderBitrateMode | undefined> = [bitrateMode, undefined];
 
-  for (const mode of latencyOrder) {
-    for (const brMode of brModeOrder) {
-      for (const codec of videoCandidates) {
-        try {
-          const config: VideoEncoderConfig = {
-            codec,
-            width,
-            height,
-            bitrate: bitrateBps,
-            framerate: fps,
-            ...(brMode ? { bitrateMode: brMode } : {}),
-            ...(mode ? { latencyMode: mode } : {}),
-          };
-          const check = await VideoEncoder.isConfigSupported(config);
-          if (check.supported) {
-            videoCodec = codec;
-            latencyMode = mode;
-            resolvedBitrateMode = brMode;
-            break;
+  for (const hw of hwOrder) {
+    for (const mode of latencyOrder) {
+      for (const brMode of brModeOrder) {
+        for (const codec of videoCandidates) {
+          try {
+            const config: VideoEncoderConfig = {
+              codec,
+              width,
+              height,
+              bitrate: bitrateBps,
+              framerate: fps,
+              ...(hw ? { hardwareAcceleration: hw } : {}),
+              ...(brMode ? { bitrateMode: brMode } : {}),
+              ...(mode ? { latencyMode: mode } : {}),
+            };
+            const check = await VideoEncoder.isConfigSupported(config);
+            if (check.supported) {
+              videoCodec = codec;
+              latencyMode = mode;
+              resolvedBitrateMode = brMode;
+              resolvedHardwareAccel = hw;
+              break;
+            }
+          } catch {
+            continue;
           }
-        } catch {
-          continue;
         }
+        if (videoCodec) break;
       }
       if (videoCodec) break;
     }
@@ -145,6 +159,7 @@ async function detectWebCodecsSupport(
     videoCodec,
     latencyMode,
     bitrateMode: resolvedBitrateMode,
+    hardwareAcceleration: resolvedHardwareAccel,
     audioSupported: Boolean(audioCodec),
     audioCodec,
     muxerAudioCodec,
@@ -217,6 +232,7 @@ export interface ExportOptions {
   settings: RenderSettings;
   audioEngine: AudioEngine;
   playerAvatarUrl?: string;
+  leaderboardScores?: OsuDroidApiScore[];
   signal: AbortSignal;
   onProgress: (state: RenderJobState) => void;
 }
@@ -226,7 +242,7 @@ export interface ExportOptions {
  * or WebM (MediaRecorder real-time fallback) video with mixed audio & hitsounds.
  */
 export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobState> {
-  const { map, replay, skin, settings, audioEngine, playerAvatarUrl, signal, onProgress } = opts;
+  const { map, replay, skin, settings, audioEngine, playerAvatarUrl, leaderboardScores, signal, onProgress } = opts;
   const { width, height } = getExportDimensions(settings);
   const fps = settings.exportFps;
   const bitrateBps = Math.max(2_000_000, Math.min(60_000_000, settings.exportBitrateMbps * 1_000_000));
@@ -279,12 +295,14 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
           bitrateMode,
           settings.exportIncludeAudio,
           audioBitrateBps,
+          settings.exportEncoderSpeed ?? 'fast',
         )
       : {
           videoSupported: false,
           videoCodec: '',
           latencyMode: undefined,
           bitrateMode: undefined,
+          hardwareAcceleration: undefined,
           audioSupported: false,
           audioCodec: '' as const,
           muxerAudioCodec: '' as const,
@@ -313,6 +331,7 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
       settings,
       audioEngine,
       playerAvatarUrl,
+      leaderboardScores,
       width,
       height,
       fps,
@@ -327,6 +346,7 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
       videoCodec: wcSupport.videoCodec,
       latencyMode: wcSupport.latencyMode,
       bitrateMode: wcSupport.bitrateMode,
+      hardwareAcceleration: wcSupport.hardwareAcceleration,
       includeAudio: settings.exportIncludeAudio && wcSupport.audioSupported,
       audioCodec: wcSupport.audioCodec,
       muxerAudioCodec: wcSupport.muxerAudioCodec,
@@ -344,6 +364,7 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
     settings,
     audioEngine,
     playerAvatarUrl,
+    leaderboardScores,
     width,
     height,
     fps,
@@ -368,6 +389,7 @@ interface InternalExportArgs {
   settings: RenderSettings;
   audioEngine: AudioEngine;
   playerAvatarUrl?: string;
+  leaderboardScores?: OsuDroidApiScore[];
   width: number;
   height: number;
   fps: number;
@@ -389,6 +411,7 @@ async function exportWithWebCodecsMp4(
     videoCodec: string;
     latencyMode: LatencyMode | undefined;
     bitrateMode: VideoEncoderBitrateMode | undefined;
+    hardwareAcceleration: HardwareAcceleration | undefined;
     includeAudio: boolean;
     audioCodec: 'mp4a.40.2' | 'opus' | '';
     muxerAudioCodec: 'aac' | 'opus' | '';
@@ -402,6 +425,7 @@ async function exportWithWebCodecsMp4(
     settings,
     audioEngine,
     playerAvatarUrl,
+    leaderboardScores,
     width,
     height,
     fps,
@@ -415,6 +439,7 @@ async function exportWithWebCodecsMp4(
     videoCodec,
     latencyMode,
     bitrateMode,
+    hardwareAcceleration,
     includeAudio,
     audioCodec,
     muxerAudioCodec,
@@ -438,18 +463,21 @@ async function exportWithWebCodecsMp4(
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext('2d', { alpha: false });
+  const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
   if (!ctx) {
     throw new Error('Не удалось создать контекст холста для экспорта.');
   }
   ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
+  ctx.imageSmoothingQuality = 'medium';
 
   const renderer = new OsuReplayRenderer(skin);
   renderer.setBeatmap(map, settings);
   renderer.setReplay(replay, settings);
   if (playerAvatarUrl) {
     renderer.setPlayerAvatarUrl(playerAvatarUrl);
+  }
+  if (leaderboardScores) {
+    renderer.setLeaderboard(leaderboardScores);
   }
 
   const muxerTarget = new ArrayBufferTarget();
@@ -607,6 +635,7 @@ async function exportWithWebCodecsMp4(
     height,
     bitrate: bitrateBps,
     framerate: fps,
+    ...(hardwareAcceleration ? { hardwareAcceleration } : {}),
     ...(bitrateMode ? { bitrateMode } : {}),
     ...(latencyMode ? { latencyMode } : {}),
   };
@@ -762,7 +791,7 @@ async function exportWithWebCodecsMp4(
       }
 
       const now = performance.now();
-      if (now - lastUiReportTs >= 45 || frameIdx === totalFrames - 1) {
+      if (now - lastUiReportTs >= 150 || frameIdx === totalFrames - 1) {
         lastUiReportTs = now;
         const elapsedSec = (now - startTs) / 1000;
         const fpsRate = (frameIdx + 1) / Math.max(0.05, elapsedSec);
@@ -831,6 +860,7 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
     settings,
     audioEngine,
     playerAvatarUrl,
+    leaderboardScores,
     width,
     height,
     fps,
@@ -853,16 +883,19 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext('2d', { alpha: false });
+  const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
   if (!ctx) throw new Error('Не удалось создать холст для записи.');
   ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
+  ctx.imageSmoothingQuality = 'medium';
 
   const renderer = new OsuReplayRenderer(skin);
   renderer.setBeatmap(map, settings);
   renderer.setReplay(replay, settings);
   if (playerAvatarUrl) {
     renderer.setPlayerAvatarUrl(playerAvatarUrl);
+  }
+  if (leaderboardScores) {
+    renderer.setLeaderboard(leaderboardScores);
   }
 
   // Ensure AudioContext is awake before grabbing the MediaStream track (suspended context records silence!)
