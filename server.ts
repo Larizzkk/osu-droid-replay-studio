@@ -416,34 +416,25 @@ async function fetchFullSet(setId: number, preferMirror: 'osudirect' | 'catboy')
   return null;
 }
 
-app.get('/api/maps/lookup', async (req, res) => {
-  const md5 = String(req.query.md5 ?? '').trim().toLowerCase();
-  const beatmapId = String(req.query.beatmapId ?? '').trim();
-  const setIdRaw = String(req.query.setId ?? '').trim();
-  const query = String(req.query.query ?? '').trim().slice(0, 100);
-  const version = String(req.query.version ?? '').trim().slice(0, 80);
-  const creator = String(req.query.creator ?? '').trim().slice(0, 60);
+interface LookupResult {
+  beatmapset: NormalizedBeatmapSet;
+  beatmapId?: number;
+  matchedBy: 'md5' | 'beatmapId' | 'setId' | 'search';
+  source: string;
+}
 
-  if (md5 && !/^[a-f0-9]{32}$/.test(md5)) {
-    res.status(400).json({ error: 'Некорректный MD5-хеш карты.' });
-    return;
-  }
-  if (beatmapId && !/^\d{1,12}$/.test(beatmapId)) {
-    res.status(400).json({ error: 'Некорректный ID карты.' });
-    return;
-  }
-  if (setIdRaw && !/^\d{1,12}$/.test(setIdRaw)) {
-    res.status(400).json({ error: 'Некорректный ID битмапсета.' });
-    return;
-  }
-  if (!md5 && !beatmapId && !setIdRaw && !query) {
-    res.status(400).json({ error: 'Укажи md5, beatmapId, setId или query.' });
-    return;
-  }
-
+async function lookupBeatmapInternal(params: {
+  md5?: string;
+  beatmapId?: string;
+  setIdRaw?: string;
+  query?: string;
+  version?: string;
+  creator?: string;
+}): Promise<{ result?: LookupResult; errors: string[] }> {
+  const { md5 = '', beatmapId = '', setIdRaw = '', query = '', version = '', creator = '' } = params;
   const errors: string[] = [];
 
-  // 1. Exact MD5 lookup (osu.direct v2 + v1 index MD5 reliably; catboy is fallback)
+  // 1. Exact MD5 lookup
   if (md5) {
     const md5Endpoints: Array<{ mirror: 'osudirect' | 'catboy'; url: string }> = [
       { mirror: 'osudirect', url: `https://osu.direct/api/v2/md5/${md5}` },
@@ -467,23 +458,25 @@ app.get('/api/maps/lookup', async (req, res) => {
         const foundDiffId = Number(obj.id ?? obj.BeatmapID ?? 0);
         if (setId > 0) {
           const fullSet = await fetchFullSet(setId, c.mirror);
-          res.json({
-            beatmapset: fullSet ?? {
-              id: setId,
-              title: String((obj.beatmapset as Record<string, unknown> | undefined)?.title ?? 'Beatmap'),
-              artist: String((obj.beatmapset as Record<string, unknown> | undefined)?.artist ?? ''),
-              creator: String((obj.beatmapset as Record<string, unknown> | undefined)?.creator ?? ''),
-              status: 'unknown',
-              bpm: Number(obj.bpm ?? 0),
+          return {
+            errors,
+            result: {
+              beatmapset: fullSet ?? {
+                id: setId,
+                title: String((obj.beatmapset as Record<string, unknown> | undefined)?.title ?? 'Beatmap'),
+                artist: String((obj.beatmapset as Record<string, unknown> | undefined)?.artist ?? ''),
+                creator: String((obj.beatmapset as Record<string, unknown> | undefined)?.creator ?? ''),
+                status: 'unknown',
+                bpm: Number(obj.bpm ?? 0),
+                source: c.mirror,
+                coverUrl: `/api/maps/cover/${setId}`,
+                beatmaps: [],
+              },
+              beatmapId: foundDiffId || undefined,
+              matchedBy: 'md5',
               source: c.mirror,
-              coverUrl: `/api/maps/cover/${setId}`,
-              beatmaps: [],
             },
-            beatmapId: foundDiffId || undefined,
-            matchedBy: 'md5',
-            source: c.mirror,
-          });
-          return;
+          };
         }
       } catch (err) {
         errors.push(`${c.mirror} md5: ${err instanceof Error ? err.message : 'failed'}`);
@@ -511,13 +504,15 @@ app.get('/api/maps/lookup', async (req, res) => {
         if (setId > 0) {
           const fullSet = await fetchFullSet(setId, c.mirror);
           if (fullSet) {
-            res.json({
-              beatmapset: fullSet,
-              beatmapId: Number(beatmapId),
-              matchedBy: 'beatmapId',
-              source: c.mirror,
-            });
-            return;
+            return {
+              errors,
+              result: {
+                beatmapset: fullSet,
+                beatmapId: Number(beatmapId),
+                matchedBy: 'beatmapId',
+                source: c.mirror,
+              },
+            };
           }
         }
       } catch (err) {
@@ -526,31 +521,32 @@ app.get('/api/maps/lookup', async (req, res) => {
     }
   }
 
-  // 3. Direct BeatmapSetID extracted from osu!droid folder name (e.g. "1011011 Artist - Title")
+  // 3. Direct BeatmapSetID
   if (setIdRaw) {
     const parsedSetId = Number(setIdRaw);
     if (Number.isInteger(parsedSetId) && parsedSetId > 0) {
       const fullSet = await fetchFullSet(parsedSetId, 'osudirect');
       if (fullSet) {
-        // Verify it resembles the query if provided to avoid random folder number collisions
         const score = query ? scoreSetCandidate(fullSet, query, version, creator, md5) : 50;
         if (!query || score >= 25) {
           const matchedDiff = version
             ? fullSet.beatmaps.find((b) => b.version.toLowerCase() === version.toLowerCase())
             : undefined;
-          res.json({
-            beatmapset: fullSet,
-            beatmapId: matchedDiff?.id,
-            matchedBy: 'setId',
-            source: fullSet.source,
-          });
-          return;
+          return {
+            errors,
+            result: {
+              beatmapset: fullSet,
+              beatmapId: matchedDiff?.id,
+              matchedBy: 'setId',
+              source: fullSet.source,
+            },
+          };
         }
       }
     }
   }
 
-  // 4. Smart text-search fallback across ALL statuses (ranked, loved, graveyard, pending)
+  // 4. Smart text-search fallback
   if (query) {
     const searchCandidates: Array<{ mirror: string; url: string }> = [
       {
@@ -593,14 +589,58 @@ app.get('/api/maps/lookup', async (req, res) => {
         (md5 ? bestSet.beatmaps.find((b) => b.checksum?.toLowerCase() === md5) : undefined) ??
         (version ? bestSet.beatmaps.find((b) => b.version.toLowerCase() === version.toLowerCase()) : undefined) ??
         (version ? bestSet.beatmaps.find((b) => b.version.toLowerCase().includes(version.toLowerCase())) : undefined);
-      res.json({
-        beatmapset: bestSet,
-        beatmapId: matchedDiff ? matchedDiff.id : undefined,
-        matchedBy: md5 && matchedDiff?.checksum?.toLowerCase() === md5 ? 'md5' : 'search',
-        source: bestSet.source,
-      });
-      return;
+      return {
+        errors,
+        result: {
+          beatmapset: bestSet,
+          beatmapId: matchedDiff ? matchedDiff.id : undefined,
+          matchedBy: md5 && matchedDiff?.checksum?.toLowerCase() === md5 ? 'md5' : 'search',
+          source: bestSet.source,
+        },
+      };
     }
+  }
+
+  return { errors };
+}
+
+app.get('/api/maps/lookup', async (req, res) => {
+  const md5 = String(req.query.md5 ?? '').trim().toLowerCase();
+  const beatmapId = String(req.query.beatmapId ?? '').trim();
+  const setIdRaw = String(req.query.setId ?? '').trim();
+  const query = String(req.query.query ?? '').trim().slice(0, 100);
+  const version = String(req.query.version ?? '').trim().slice(0, 80);
+  const creator = String(req.query.creator ?? '').trim().slice(0, 60);
+
+  if (md5 && !/^[a-f0-9]{32}$/.test(md5)) {
+    res.status(400).json({ error: 'Некорректный MD5-хеш карты.' });
+    return;
+  }
+  if (beatmapId && !/^\d{1,12}$/.test(beatmapId)) {
+    res.status(400).json({ error: 'Некорректный ID карты.' });
+    return;
+  }
+  if (setIdRaw && !/^\d{1,12}$/.test(setIdRaw)) {
+    res.status(400).json({ error: 'Некорректный ID битмапсета.' });
+    return;
+  }
+  if (!md5 && !beatmapId && !setIdRaw && !query) {
+    res.status(400).json({ error: 'Укажи md5, beatmapId, setId или query.' });
+    return;
+  }
+
+  const { result, errors } = await lookupBeatmapInternal({
+    md5,
+    beatmapId,
+    setIdRaw,
+    query,
+    version,
+    creator,
+  });
+
+  if (result) {
+    res.json(result);
+    return;
   }
 
   res.status(404).json({ error: 'Карта не найдена на зеркалах по MD5, ID или названию.', errors });
@@ -745,6 +785,7 @@ app.get('/api/replays/fetch', async (req, res) => {
         const metaHeader = Buffer.from(
           JSON.stringify({
             id: scoreId,
+            uid: scoreMeta.uid ?? scoreMeta.userid ?? undefined,
             username: scoreMeta.username ?? scoreMeta.player ?? undefined,
             hash: scoreMeta.hash ?? scoreMeta.mapHash ?? scoreMeta.md5 ?? undefined,
             beatmapId: scoreMeta.beatmap_id ?? scoreMeta.beatmapId ?? undefined,
@@ -770,6 +811,479 @@ app.get('/api/replays/fetch', async (req, res) => {
     error: `Реплей #${scoreId} не найден на серверах osudroid.moe. Можно загрузить файл .odr / .osr локально.`,
     scoreId,
     errors,
+  });
+});
+
+// ================= osu!droid API v2 Proxy (https://new.osudroid.moe/api2/docs) =================
+
+function formatApiMods(rawMods: unknown): string {
+  if (typeof rawMods === 'string') return rawMods;
+  if (Array.isArray(rawMods)) {
+    return rawMods
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).acronym === 'string') {
+          return String((item as Record<string, unknown>).acronym);
+        }
+        return '';
+      })
+      .filter(Boolean)
+      .join('');
+  }
+  return '';
+}
+
+function normalizeOsuDroidScore(raw: Record<string, unknown>): {
+  scoreId: string;
+  uid: number;
+  username: string;
+  filename: string;
+  hash: string;
+  beatmapId?: number;
+  score: number;
+  combo: number;
+  mark: string;
+  mods: string;
+  accuracy: number;
+  pp?: number;
+  perfect?: number;
+  good?: number;
+  bad?: number;
+  miss?: number;
+  date?: string | number;
+  rank?: number;
+  avatarUrl: string;
+} | null {
+  const rawId = raw.id ?? raw.ScoreId ?? raw.scoreId ?? raw.scoreid ?? '';
+  const scoreId = String(rawId).trim();
+  if (!/^\d{1,12}$/.test(scoreId)) return null;
+
+  const uid = Number(raw.uid ?? raw.UserId ?? raw.userid ?? 0) || 0;
+  let accuracy = Number(raw.accuracy ?? raw.MapAccuracy ?? 1);
+  if (accuracy > 1.0001) accuracy = accuracy / 100;
+  accuracy = Math.max(0, Math.min(1, Number.isFinite(accuracy) ? accuracy : 1));
+
+  const beatmapUrl = typeof raw.beatmapUrl === 'string' ? raw.beatmapUrl : '';
+  const urlBidMatch = beatmapUrl.match(/\/b\/(\d+)/);
+  const beatmapId = Number(raw.beatmapId ?? raw.beatmap_id ?? urlBidMatch?.[1] ?? 0) || undefined;
+
+  return {
+    scoreId,
+    uid,
+    username: String(raw.username ?? raw.Username ?? 'Player'),
+    filename: String(raw.filename ?? raw.Filename ?? 'Unknown Beatmap'),
+    hash: String(raw.hash ?? raw.MapHash ?? '').toLowerCase(),
+    beatmapId,
+    score: Number(raw.score ?? raw.MapScore ?? raw.MapTotalScore ?? 0) || 0,
+    combo: Number(raw.combo ?? raw.MapCombo ?? 0) || 0,
+    mark: String(raw.mark ?? raw.MapRank ?? 'C'),
+    mods: formatApiMods(raw.mods ?? raw.Mods),
+    accuracy,
+    pp: raw.pp !== undefined || raw.MapPP !== undefined ? Number(raw.pp ?? raw.MapPP) : undefined,
+    perfect: raw.perfect !== undefined || raw.MapPerfect !== undefined ? Number(raw.perfect ?? raw.MapPerfect) : undefined,
+    good: raw.good !== undefined || raw.MapGood !== undefined ? Number(raw.good ?? raw.MapGood) : undefined,
+    bad: raw.bad !== undefined || raw.MapBad !== undefined ? Number(raw.bad ?? raw.MapBad) : undefined,
+    miss: raw.miss !== undefined || raw.MapMiss !== undefined ? Number(raw.miss ?? raw.MapMiss) : undefined,
+    date: (raw.date ?? raw.PlayedDate) as string | number | undefined,
+    rank: raw.Rank !== undefined ? Number(raw.Rank) : undefined,
+    avatarUrl: uid > 0 ? `/api/osudroid/avatar/${uid}` : '/api/osudroid/avatar/0',
+  };
+}
+
+app.get('/api/osudroid/avatar/:uid', async (req, res) => {
+  const uid = req.params.uid.trim();
+  if (!/^\d{1,12}$/.test(uid)) {
+    res.status(400).end();
+    return;
+  }
+  const cacheKey = `osudroid-avatar:${uid}`;
+  const cached = assetCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.setHeader('Content-Type', cached.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(cached.data);
+    return;
+  }
+  const urls =
+    uid === '0'
+      ? ['https://new.osudroid.moe/api2/frontend/avatar/default']
+      : [
+          `https://new.osudroid.moe/api2/frontend/avatar/userid/${uid}?size=128`,
+          'https://new.osudroid.moe/api2/frontend/avatar/default',
+        ];
+  for (const url of urls) {
+    try {
+      const r = await safeFetch(url, { timeoutMs: 7_000 });
+      if (!r.ok) continue;
+      const buf = await readBoundedBuffer(r, 2 * 1024 * 1024);
+      const ct = r.headers.get('content-type') || 'image/webp';
+      setCache(cacheKey, buf, ct, 60 * 60 * 1000);
+      res.setHeader('Content-Type', ct);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.send(buf);
+      return;
+    } catch {
+      continue;
+    }
+  }
+  res.status(404).end();
+});
+
+app.get('/api/osudroid/activity', async (_req, res) => {
+  const cacheKey = 'osudroid:activity';
+  const cached = assetCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(cached.data);
+    return;
+  }
+  try {
+    const r = await safeFetch('https://new.osudroid.moe/api2/frontend/activity-feed', { timeoutMs: 8_000 });
+    if (r.status === 429) {
+      res.status(429).json({ error: 'Лимит запросов osu!droid API (20/мин). Подожди немного.' });
+      return;
+    }
+    if (!r.ok) {
+      res.status(r.status).json({ error: `osu!droid API HTTP ${r.status}` });
+      return;
+    }
+    const raw = (await r.json()) as unknown;
+    const arr = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? [raw] : [];
+    const items = arr
+      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+      .map((x) => {
+        const uid = Number(x.uid ?? 0) || 0;
+        const beatmapUrl = typeof x.beatmapUrl === 'string' ? x.beatmapUrl : '';
+        const bidMatch = beatmapUrl.match(/\/b\/(\d+)/);
+        return {
+          uid,
+          username: String(x.username ?? 'Player'),
+          filename: String(x.filename ?? ''),
+          mark: String(x.mark ?? 'B'),
+          mapRank: Number(x.mapRank ?? 0) || 0,
+          beatmapId: bidMatch ? Number(bidMatch[1]) : undefined,
+          avatarUrl: `/api/osudroid/avatar/${uid}`,
+        };
+      });
+    const out = Buffer.from(JSON.stringify({ items }), 'utf8');
+    setCache(cacheKey, out, 'application/json', 15_000);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(out);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Ошибка API osu!droid' });
+  }
+});
+
+app.get('/api/osudroid/profile', async (req, res) => {
+  const uid = String(req.query.uid ?? '').trim();
+  const username = String(req.query.username ?? '').trim();
+
+  if (uid && !/^\d{1,12}$/.test(uid)) {
+    res.status(400).json({ error: 'Некорректный UID игрока.' });
+    return;
+  }
+  if (!uid && (!username || !/^[a-zA-Z0-9_\-\s\[\].]{1,32}$/.test(username))) {
+    res.status(400).json({ error: 'Укажи UID или никнейм игрока.' });
+    return;
+  }
+
+  const cacheKey = `osudroid:profile:${uid || username.toLowerCase()}`;
+  const cached = assetCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(cached.data);
+    return;
+  }
+
+  const url = uid
+    ? `https://new.osudroid.moe/api2/frontend/profile-uid/${uid}`
+    : `https://new.osudroid.moe/api2/frontend/profile-username/${encodeURIComponent(username)}`;
+
+  try {
+    const r = await safeFetch(url, { timeoutMs: 10_000 });
+    if (r.status === 404) {
+      res.status(404).json({ error: 'Игрок не найден в osu!droid.' });
+      return;
+    }
+    if (r.status === 429) {
+      res.status(429).json({ error: 'Лимит запросов osu!droid API (20/мин). Подожди немного.' });
+      return;
+    }
+    if (!r.ok) {
+      res.status(r.status).json({ error: `osu!droid API HTTP ${r.status}` });
+      return;
+    }
+    const raw = (await r.json()) as Record<string, unknown>;
+    const resolvedUid = Number(raw.UserId ?? raw.uid ?? 0) || 0;
+    const resolvedUsername = String(raw.Username ?? raw.username ?? username);
+    const rawPlays = Array.isArray(raw.Top50Plays)
+      ? raw.Top50Plays
+      : Array.isArray(raw.RecentPlays)
+        ? raw.RecentPlays
+        : [];
+    const topPlays = rawPlays
+      .map((item) => {
+        if (!item || typeof item !== 'object') return null;
+        return normalizeOsuDroidScore({
+          uid: resolvedUid,
+          username: resolvedUsername,
+          ...(item as Record<string, unknown>),
+        });
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    let acc = Number(raw.OverallAccuracy ?? 0);
+    if (acc > 1.0001) acc /= 100;
+
+    const payload = {
+      profile: {
+        uid: resolvedUid,
+        username: resolvedUsername,
+        globalRank: Number(raw.GlobalRank ?? 0) || 0,
+        countryRank: Number(raw.CountryRank ?? 0) || 0,
+        region: String(raw.Region ?? ''),
+        overallScore: Number(raw.OverallScore ?? 0) || 0,
+        overallPp: Number(raw.OverallPP ?? 0) || 0,
+        overallAccuracy: acc,
+        playcount: Number(raw.OverallPlaycount ?? 0) || 0,
+        avatarUrl: `/api/osudroid/avatar/${resolvedUid}`,
+        topPlays,
+      },
+    };
+    const out = Buffer.from(JSON.stringify(payload), 'utf8');
+    setCache(cacheKey, out, 'application/json', 30_000);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(out);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Ошибка API osu!droid' });
+  }
+});
+
+app.get('/api/osudroid/scores', async (req, res) => {
+  const uid = String(req.query.uid ?? '').trim();
+  const username = String(req.query.username ?? '').trim();
+  const hash = String(req.query.hash ?? '').trim().toLowerCase();
+  const order = String(req.query.order ?? 'date').trim().toLowerCase();
+
+  if (uid && !/^\d{1,12}$/.test(uid)) {
+    res.status(400).json({ error: 'Некорректный UID.' });
+    return;
+  }
+  if (username && !/^[a-zA-Z0-9_\-\s\[\].]{1,32}$/.test(username)) {
+    res.status(400).json({ error: 'Некорректный никнейм.' });
+    return;
+  }
+  if (hash && !/^[a-f0-9]{32}$/.test(hash)) {
+    res.status(400).json({ error: 'Некорректный MD5 карты.' });
+    return;
+  }
+  const safeOrder = order === 'score' || order === 'pp' ? order : 'date';
+  if (!uid && !username && !hash) {
+    res.status(400).json({ error: 'Укажи uid, username или hash карты.' });
+    return;
+  }
+
+  const params = new URLSearchParams({ order: safeOrder });
+  if (uid) params.set('uid', uid);
+  if (username) params.set('username', username);
+  if (hash) params.set('hash', hash);
+
+  const cacheKey = `osudroid:scores:${params.toString()}`;
+  const cached = assetCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(cached.data);
+    return;
+  }
+
+  try {
+    const r = await safeFetch(`https://new.osudroid.moe/api2/frontend/score-search?${params.toString()}`, {
+      timeoutMs: 10_000,
+    });
+    if (r.status === 429) {
+      res.status(429).json({ error: 'Лимит запросов osu!droid API (20/мин). Подожди 20–30 сек.' });
+      return;
+    }
+    if (!r.ok) {
+      res.status(r.status).json({ error: `osu!droid API HTTP ${r.status}` });
+      return;
+    }
+    const raw = (await r.json()) as unknown;
+    const list = Array.isArray(raw) ? raw : [];
+    const scores = list
+      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+      .map(normalizeOsuDroidScore)
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    const out = Buffer.from(JSON.stringify({ scores }), 'utf8');
+    setCache(cacheKey, out, 'application/json', 20_000);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(out);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Ошибка API osu!droid' });
+  }
+});
+
+app.get('/api/osudroid/leaderboard', async (req, res) => {
+  const hash = String(req.query.hash ?? '').trim().toLowerCase();
+  const type = String(req.query.type ?? 'score').trim().toLowerCase() === 'pp' ? 'pp' : 'score';
+  const uid = String(req.query.uid ?? '').trim();
+
+  if (!/^[a-f0-9]{32}$/.test(hash)) {
+    res.status(400).json({ error: 'Некорректный MD5-хеш карты.' });
+    return;
+  }
+  if (uid && !/^\d{1,12}$/.test(uid)) {
+    res.status(400).json({ error: 'Некорректный UID.' });
+    return;
+  }
+
+  const params = new URLSearchParams({ hash, type });
+  if (uid) params.set('uid', uid);
+
+  const cacheKey = `osudroid:lb:${params.toString()}`;
+  const cached = assetCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(cached.data);
+    return;
+  }
+
+  try {
+    const r = await safeFetch(`https://new.osudroid.moe/api2/game/leaderboard/?${params.toString()}`, {
+      timeoutMs: 10_000,
+    });
+    if (r.status === 429) {
+      res.status(429).json({ error: 'Лимит запросов osu!droid API (20/мин).' });
+      return;
+    }
+    if (!r.ok) {
+      res.status(r.status).json({ error: `osu!droid API HTTP ${r.status}` });
+      return;
+    }
+    const raw = (await r.json()) as Record<string, unknown>;
+    const top50 = Array.isArray(raw.Top50Plays) ? raw.Top50Plays : [];
+    const scores = top50
+      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+      .map((item) => normalizeOsuDroidScore({ hash, ...item }))
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    const out = Buffer.from(JSON.stringify({ hash, type, scores }), 'utf8');
+    setCache(cacheKey, out, 'application/json', 25_000);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(out);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Ошибка API osu!droid' });
+  }
+});
+
+// ================= Telegram / Discord Bot Automation Endpoint =================
+
+const VALID_MODS = new Set(['HD', 'HR', 'DT', 'NC', 'EZ', 'HT', 'FL', 'NF', 'AT']);
+
+app.post('/api/bot/prepare', async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const rawScoreInput = String(body.scoreId ?? '').trim();
+  const scoreId = rawScoreInput ? parseScoreIdInput(rawScoreInput) : null;
+  if (rawScoreInput && !scoreId) {
+    res.status(400).json({ error: 'Некорректный scoreId.' });
+    return;
+  }
+
+  let md5 = typeof body.md5 === 'string' ? body.md5.trim().toLowerCase() : '';
+  let setId = typeof body.setId === 'number' || typeof body.setId === 'string' ? String(body.setId).trim() : '';
+  let beatmapId =
+    typeof body.beatmapId === 'number' || typeof body.beatmapId === 'string' ? String(body.beatmapId).trim() : '';
+
+  if (md5 && !/^[a-f0-9]{32}$/.test(md5)) {
+    res.status(400).json({ error: 'Некорректный md5.' });
+    return;
+  }
+  if (setId && !/^\d{1,12}$/.test(setId)) {
+    res.status(400).json({ error: 'Некорректный setId.' });
+    return;
+  }
+  if (beatmapId && !/^\d{1,12}$/.test(beatmapId)) {
+    res.status(400).json({ error: 'Некорректный beatmapId.' });
+    return;
+  }
+
+  let scoreMeta: ReturnType<typeof normalizeOsuDroidScore> = null;
+  let query = typeof body.query === 'string' ? body.query.trim().slice(0, 100) : '';
+  if (scoreId) {
+    try {
+      const r = await safeFetch(`https://new.osudroid.moe/api2/frontend/score/${scoreId}`, { timeoutMs: 8_000 });
+      if (r.ok) {
+        const raw = (await r.json()) as Record<string, unknown>;
+        scoreMeta = normalizeOsuDroidScore({ id: scoreId, ...raw });
+        if (scoreMeta?.hash && !md5) md5 = scoreMeta.hash;
+        if (scoreMeta?.beatmapId && !beatmapId) beatmapId = String(scoreMeta.beatmapId);
+        if (scoreMeta?.filename && !query) query = scoreMeta.filename.replace(/\[[^\]]+\]\s*$/, '').trim().slice(0, 100);
+      }
+    } catch {
+      // Score metadata lookup optional; replay stream still resolves by scoreId
+    }
+  }
+
+  const lookup =
+    md5 || beatmapId || setId || query
+      ? await lookupBeatmapInternal({ md5, beatmapId, setIdRaw: setId, query })
+      : { errors: [] };
+
+  const params = new URLSearchParams();
+  if (scoreId) params.set('scoreId', scoreId);
+  if (lookup.result?.beatmapset.id) params.set('setId', String(lookup.result.beatmapset.id));
+  else if (setId) params.set('setId', setId);
+  if (lookup.result?.beatmapId) params.set('beatmapId', String(lookup.result.beatmapId));
+  else if (beatmapId) params.set('beatmapId', beatmapId);
+
+  const rawMods = Array.isArray(body.mods) ? body.mods : [];
+  const mods = rawMods
+    .map((m) => String(m).trim().toUpperCase())
+    .filter((m) => VALID_MODS.has(m));
+  if (mods.length > 0) params.set('mods', mods.join(','));
+
+  if (body.includeIntro) params.set('intro', '1');
+  if (body.includeOutro) params.set('outro', '1');
+  if (body.showSliderEndCircles === false) params.set('noEndCircles', '1');
+  if (body.showComboNumbers === false) params.set('noNumbers', '1');
+  if (typeof body.playfieldSize === 'number' && Number.isFinite(body.playfieldSize)) {
+    const pf = Math.max(0.5, Math.min(1, body.playfieldSize));
+    params.set('playfieldSize', pf.toFixed(2));
+  }
+  const fps = body.exportFps === 30 || body.exportFps === 120 ? body.exportFps : 60;
+  params.set('fps', String(fps));
+  const resH = body.exportHeight === 720 || body.exportHeight === 1440 ? body.exportHeight : 1080;
+  params.set('res', String(resH));
+  if (body.exportFormat === 'webm' || body.exportFormat === 'mp4') {
+    params.set('format', body.exportFormat);
+  }
+  params.set('autorun', '1');
+  params.set('bot', '1');
+
+  const host = req.get('host');
+  const proto = req.protocol || 'http';
+  const renderPath = `/?${params.toString()}`;
+  const renderUrl = host ? `${proto}://${host}${renderPath}` : renderPath;
+
+  res.json({
+    ok: true,
+    scoreId,
+    score: scoreMeta,
+    beatmap: lookup.result
+      ? {
+          setId: lookup.result.beatmapset.id,
+          beatmapId: lookup.result.beatmapId,
+          title: lookup.result.beatmapset.title,
+          artist: lookup.result.beatmapset.artist,
+          creator: lookup.result.beatmapset.creator,
+          matchedBy: lookup.result.matchedBy,
+          downloadOszPath: `/api/maps/download/${lookup.result.beatmapset.id}`,
+        }
+      : null,
+    replayDownloadPath: scoreId ? `/api/replays/fetch?scoreId=${scoreId}` : null,
+    renderPath,
+    renderUrl,
   });
 });
 

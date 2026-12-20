@@ -75,14 +75,19 @@ export interface ComputedDifficulty {
   hitWindow300: number;
   hitWindow100: number;
   hitWindow50: number;
-  circleRadius: number; // osu! pixels
+  gameplayScale: number; // CircleSizeCalculator scale (multiplied by 64 for OBJECT_RADIUS)
+  circleRadius: number; // 64 * gameplayScale in osu!pixels
   speedMultiplier: number;
   stackOffset: number;
 }
 
+const DROID_STANDARD_CS_OFFSET = 6.855634;
+const BROKEN_GAMEFIELD_ROUNDING_ALLOWANCE = 1.00041;
+
 export function computeDifficulty(
   metadata: Pick<BeatmapMetadata, 'ar' | 'cs' | 'od' | 'hp'>,
   mods: ModKey[],
+  circleSizeMode: 'droid' | 'standard' = 'droid',
 ): ComputedDifficulty {
   let ar = metadata.ar;
   let cs = metadata.cs;
@@ -110,12 +115,22 @@ export function computeDifficulty(
   const speedMultiplier = hasDT ? 1.5 : hasHT ? 0.75 : 1.0;
 
   const preempt = difficultyRange(ar, 1800, 1200, 450);
-  const fadeIn = difficultyRange(ar, 1200, 800, 300);
+  // Exact osudroid/osu-droid HitObject.kt: timeFadeIn = 400 * min(1.0, timePreempt / 450)
+  const fadeIn = 400 * Math.min(1, preempt / 450);
   const hitWindow300 = 80 - 6 * od;
   const hitWindow100 = 140 - 8 * od;
   const hitWindow50 = 200 - 10 * od;
-  const circleRadius = 54.4 - 4.48 * cs;
-  const stackOffset = circleRadius * 0.1;
+
+  // Exact CircleSizeCalculator.kt
+  const effectiveCs = circleSizeMode === 'droid' ? cs - DROID_STANDARD_CS_OFFSET : cs;
+  const gameplayScale = Math.max(
+    1e-3,
+    ((1 - (0.7 * (effectiveCs - 5)) / 5) / 2) * BROKEN_GAMEFIELD_ROUNDING_ALLOWANCE,
+  );
+  // HitObject.OBJECT_RADIUS = 64f
+  const circleRadius = 64 * gameplayScale;
+  const stackOffsetMultiplier = circleSizeMode === 'droid' ? 4.0 : 6.4;
+  const stackOffset = gameplayScale * stackOffsetMultiplier;
 
   // Effective AR/OD display with speed multiplier
   const effPreempt = preempt / speedMultiplier;
@@ -134,6 +149,7 @@ export function computeDifficulty(
     hitWindow300,
     hitWindow100,
     hitWindow50,
+    gameplayScale,
     circleRadius,
     speedMultiplier,
     stackOffset,

@@ -190,19 +190,27 @@ export class AudioEngine {
     }
     this.stopSource();
 
-    this.anchorMapTimeMs = Math.max(0, fromMapTimeMs);
+    this.anchorMapTimeMs = Math.max(-15000, fromMapTimeMs);
     this.anchorCtxTime = ctx.currentTime;
     this.isPlaying = true;
     this.lastScheduledEventIdx = this.findFirstEventAfter(this.anchorMapTimeMs);
 
     if (this.musicBuffer) {
       const offsetSec = this.anchorMapTimeMs / 1000;
-      if (offsetSec < this.musicBuffer.duration) {
+      if (offsetSec < 0) {
         const src = ctx.createBufferSource();
         src.buffer = this.musicBuffer;
         src.playbackRate.value = this.playbackRate;
         src.connect(this.musicGain!);
-        src.start(ctx.currentTime, Math.max(0, offsetSec));
+        const delaySec = -offsetSec / this.playbackRate;
+        src.start(ctx.currentTime + delaySec, 0);
+        this.activeMusicSource = src;
+      } else if (offsetSec < this.musicBuffer.duration) {
+        const src = ctx.createBufferSource();
+        src.buffer = this.musicBuffer;
+        src.playbackRate.value = this.playbackRate;
+        src.connect(this.musicGain!);
+        src.start(ctx.currentTime, offsetSec);
         this.activeMusicSource = src;
       }
     }
@@ -217,7 +225,7 @@ export class AudioEngine {
   }
 
   public seek(mapTimeMs: number): void {
-    this.anchorMapTimeMs = Math.max(0, mapTimeMs);
+    this.anchorMapTimeMs = Math.max(-15000, mapTimeMs);
     this.lastScheduledEventIdx = this.findFirstEventAfter(this.anchorMapTimeMs);
     if (this.isPlaying) {
       this.play(this.anchorMapTimeMs);
@@ -378,11 +386,17 @@ export class AudioEngine {
     speedMultiplier: number,
     musicVol: number,
     hitsoundVol: number,
+    introMs = 0,
+    outroMs = 0,
   ): Promise<AudioBuffer> {
     const sampleRate = 48000;
     const safeSpeed = Number.isFinite(speedMultiplier) && speedMultiplier > 0.1 ? speedMultiplier : 1.0;
     const safeDurationMs = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 3000;
-    const outDurationSec = Math.max(0.5, safeDurationMs / 1000 / safeSpeed);
+    const safeIntroMs = Number.isFinite(introMs) && introMs > 0 ? introMs : 0;
+    const safeOutroMs = Number.isFinite(outroMs) && outroMs > 0 ? outroMs : 0;
+    const totalMs = safeIntroMs + safeDurationMs + safeOutroMs;
+    const outDurationSec = Math.max(0.5, totalMs / 1000 / safeSpeed);
+    const introSec = safeIntroMs / 1000 / safeSpeed;
     const frameCount = Math.ceil(outDurationSec * sampleRate);
     const offline = new OfflineAudioContext(2, frameCount, sampleRate);
 
@@ -394,7 +408,7 @@ export class AudioEngine {
       src.buffer = this.musicBuffer;
       src.playbackRate.value = safeSpeed;
       src.connect(mGain);
-      src.start(0);
+      src.start(introSec);
     }
 
     if (hitsoundVol > 0.005 && this.soundEvents.length > 0) {
@@ -402,7 +416,7 @@ export class AudioEngine {
       sGain.gain.value = Math.max(0, Math.min(1, hitsoundVol));
       sGain.connect(offline.destination);
       for (const ev of this.soundEvents) {
-        const when = ev.time / 1000 / safeSpeed;
+        const when = introSec + ev.time / 1000 / safeSpeed;
         if (when >= 0 && when < outDurationSec - 0.02) {
           this.scheduleSingleSound(offline, sGain, ev, when);
         }

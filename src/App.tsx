@@ -19,7 +19,7 @@ import {
   unpackOsz,
   type UnpackedOsz,
 } from './engine/osuParser';
-import { OsuReplayRenderer } from './engine/renderer';
+import { OsuReplayRenderer, getRenderTimeline } from './engine/renderer';
 import {
   extractReplayMapHints,
   parseOdrReplay,
@@ -35,7 +35,7 @@ import {
 } from './engine/skinManager';
 import { exportReplayVideo } from './engine/videoExporter';
 import { ActivityBar } from './components/ActivityBar';
-import { LeftPanel } from './components/LeftPanel';
+import { LeftPanel, type OsuDroidActivityItem } from './components/LeftPanel';
 import { TimelineBar, formatTimeMs } from './components/TimelineBar';
 import type {
   ActiveSidebarTab,
@@ -43,6 +43,9 @@ import type {
   BeatmapData,
   BeatmapDiffOption,
   MirrorBeatmapSet,
+  ModKey,
+  OsuDroidApiProfile,
+  OsuDroidApiScore,
   RenderJobState,
   RenderSettings,
   ReplayData,
@@ -50,12 +53,22 @@ import type {
   StoredSkinMeta,
 } from './types/osu';
 
+const VALID_MOD_SET = new Set<ModKey>(['AT', 'HD', 'HR', 'DT', 'NC', 'EZ', 'HT', 'FL', 'NF']);
+
 const STORAGE_SETTINGS_KEY = 'osudroid_studio_settings_v1';
 const STORAGE_SKIN_ID_KEY = 'osudroid_studio_skin_id_v1';
 const EMPTY_STRAIN_POINTS: number[] = new Array(100).fill(0.08);
 
 const DEFAULT_SETTINGS: RenderSettings = {
   backgroundDim: 0.72,
+  playfieldSize: 0.88,
+  playfieldVerticalPos: 0.5,
+  showPlayfieldBorder: true,
+  circleSizeMode: 'droid',
+  showSliderEndCircles: true,
+  showComboNumbers: true,
+  includeIntro: false,
+  includeOutro: false,
   cursorSize: 1.0,
   cursorTrailLength: 22,
   showHud: true,
@@ -143,7 +156,10 @@ export default function App() {
   const [beatmap, setBeatmap] = useState<BeatmapData | null>(null);
   const [unpackedOsz, setUnpackedOsz] = useState<UnpackedOsz | null>(null);
   const [availableDiffs, setAvailableDiffs] = useState<BeatmapDiffOption[]>([]);
+  const [activeSetId, setActiveSetId] = useState<number | null>(null);
+  const [activeBeatmapId, setActiveBeatmapId] = useState<number | null>(null);
   const [replay, setReplay] = useState<ReplayData | null>(null);
+  const [playerAvatarUrl, setPlayerAvatarUrl] = useState<string | undefined>(undefined);
 
   // Search & download state
   const [searchQuery, setSearchQuery] = useState('');
@@ -156,11 +172,19 @@ export default function App() {
   const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
   const [downloadLabel, setDownloadLabel] = useState('');
 
-  // Replay lookup state
+  // Replay lookup & osu!droid API v2 explorer state
   const [replayLookupInput, setReplayLookupInput] = useState('');
   const [isFetchingReplay, setIsFetchingReplay] = useState(false);
   const [isLookingUpMap, setIsLookingUpMap] = useState(false);
   const [replayError, setReplayError] = useState<string | null>(null);
+  const [apiMode, setApiMode] = useState<'search' | 'leaderboard' | 'activity'>('search');
+  const [apiQuery, setApiQuery] = useState('');
+  const [apiProfile, setApiProfile] = useState<OsuDroidApiProfile | null>(null);
+  const [apiScores, setApiScores] = useState<OsuDroidApiScore[]>([]);
+  const [apiActivity, setApiActivity] = useState<OsuDroidActivityItem[]>([]);
+  const [isLoadingApi, setIsLoadingApi] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [loadingScoreId, setLoadingScoreId] = useState<string | null>(null);
 
   // Skins state
   const [activeSkin, setActiveSkin] = useState<SkinAssets>(() => createProceduralSkin());
@@ -201,14 +225,17 @@ export default function App() {
   const settingsRef = useRef(settings);
   const beatmapRef = useRef(beatmap);
   const replayRef = useRef(replay);
+  const playerAvatarUrlRef = useRef(playerAvatarUrl);
   const activeSkinRef = useRef(activeSkin);
   const skinLoadPromiseRef = useRef<Promise<SkinAssets> | null>(null);
   const isPlayingRef = useRef(isPlaying);
   const currentTimeRef = useRef(currentTimeMs);
+  const botTriggeredDownloadUrlRef = useRef<string | null>(null);
 
   settingsRef.current = settings;
   beatmapRef.current = beatmap;
   replayRef.current = replay;
+  playerAvatarUrlRef.current = playerAvatarUrl;
   activeSkinRef.current = activeSkin;
   isPlayingRef.current = isPlaying;
   currentTimeRef.current = currentTimeMs;
@@ -451,7 +478,11 @@ export default function App() {
               : 1.0;
         audioRef.current?.setPlaybackRate(next.playbackRate * modSpeed);
       }
-      if (patch.mods !== undefined || patch.useReplay !== undefined) {
+      if (
+        patch.mods !== undefined ||
+        patch.useReplay !== undefined ||
+        patch.circleSizeMode !== undefined
+      ) {
         rendererRef.current?.recomputeModState(next);
       }
       return next;
@@ -462,8 +493,14 @@ export default function App() {
     if (audioRef.current) audioRef.current.pause();
     setIsPlaying(false);
     setBeatmap(map);
-    setCurrentTimeMs(0);
-    currentTimeRef.current = 0;
+    beatmapRef.current = map;
+    if (map.metadata.beatmapSetId) setActiveSetId(map.metadata.beatmapSetId);
+    if (map.metadata.beatmapId) setActiveBeatmapId(map.metadata.beatmapId);
+
+    const tl = getRenderTimeline(map, settingsRef.current);
+    const initialTime = -tl.introMs;
+    setCurrentTimeMs(initialTime);
+    currentTimeRef.current = initialTime;
 
     rendererRef.current?.setBeatmap(map, settingsRef.current);
     if (audioRef.current) {
@@ -483,7 +520,7 @@ export default function App() {
     }
 
     if (autoStart) {
-      audioRef.current?.play(0);
+      audioRef.current?.play(initialTime);
       setIsPlaying(true);
     }
   }, []);
@@ -576,6 +613,8 @@ export default function App() {
         }
 
         const built = buildBeatmapFromOsz(osz, targetDiff);
+        setActiveSetId(set.id);
+        setActiveBeatmapId(preferDiffId ?? set.beatmaps[0]?.id ?? null);
         await activateBeatmap(built, false);
         const suffix = matchedByLabel ? ` (${matchedByLabel})` : '';
         flashNotice(`Карта загружена${suffix}: ${built.metadata.title} [${built.metadata.version}]`);
@@ -734,69 +773,240 @@ export default function App() {
     flashNotice('Запущен демонстрационный паттерн');
   }, [activateBeatmap, flashNotice]);
 
-  const handleFetchReplayByInput = useCallback(async () => {
-    const trimmed = replayLookupInput.trim();
-    if (!trimmed) return;
-    replayAbortRef.current?.abort();
-    const controller = new AbortController();
-    replayAbortRef.current = controller;
+  const loadReplayByScoreInput = useCallback(
+    async (
+      scoreInput: string,
+      apiHint?: {
+        beatmapId?: number;
+        avatarUrl?: string;
+        hash?: string;
+        username?: string;
+        mods?: string;
+        score?: number;
+        combo?: number;
+        accuracy?: number;
+      },
+    ): Promise<boolean> => {
+      const trimmed = scoreInput.trim();
+      if (!trimmed) return false;
+      replayAbortRef.current?.abort();
+      const controller = new AbortController();
+      replayAbortRef.current = controller;
 
-    setIsFetchingReplay(true);
-    setReplayError(null);
-    try {
-      const res = await fetch(`/api/replays/fetch?input=${encodeURIComponent(trimmed)}`, {
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(err.error || 'Не удалось загрузить реплей.');
-      }
-      const metaRaw = res.headers.get('X-Score-Meta');
-      let extMeta:
-        | {
-            id?: string;
-            username?: string;
-            hash?: string;
-            beatmapId?: number;
-            score?: number;
-            combo?: number;
-            accuracy?: number;
-            mods?: string;
+      setIsFetchingReplay(true);
+      setReplayError(null);
+      try {
+        const res = await fetch(`/api/replays/fetch?input=${encodeURIComponent(trimmed)}`, {
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          const err = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(err.error || 'Не удалось загрузить реплей.');
+        }
+        const metaRaw = res.headers.get('X-Score-Meta');
+        let extMeta:
+          | {
+              id?: string;
+              uid?: number;
+              username?: string;
+              hash?: string;
+              beatmapId?: number;
+              score?: number;
+              combo?: number;
+              accuracy?: number;
+              mods?: string;
+            }
+          | undefined;
+        if (metaRaw) {
+          try {
+            extMeta = JSON.parse(atob(metaRaw)) as typeof extMeta;
+          } catch {
+            extMeta = undefined;
           }
-        | undefined;
-      if (metaRaw) {
-        try {
-          extMeta = JSON.parse(atob(metaRaw)) as typeof extMeta;
-        } catch {
-          extMeta = undefined;
+        }
+        const mergedMeta = {
+          id: extMeta?.id ?? trimmed,
+          username: extMeta?.username ?? apiHint?.username,
+          hash: extMeta?.hash ?? apiHint?.hash,
+          beatmapId: extMeta?.beatmapId ?? apiHint?.beatmapId,
+          score: extMeta?.score ?? apiHint?.score,
+          combo: extMeta?.combo ?? apiHint?.combo,
+          accuracy: extMeta?.accuracy ?? apiHint?.accuracy,
+          mods: extMeta?.mods ?? apiHint?.mods,
+        };
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        if (controller.signal.aborted) return false;
+        const parsed = parseOdrReplay(bytes, `Score #${mergedMeta.id}`, mergedMeta);
+        setReplay(parsed);
+        replayRef.current = parsed;
+
+        const avatar =
+          apiHint?.avatarUrl ??
+          (extMeta?.uid ? `/api/osudroid/avatar/${extMeta.uid}` : undefined);
+        setPlayerAvatarUrl(avatar);
+        playerAvatarUrlRef.current = avatar;
+        rendererRef.current?.setPlayerAvatarUrl(avatar);
+
+        const nextMods = parsed.mods.length > 0 ? parsed.mods : settingsRef.current.mods;
+        rendererRef.current?.setReplay(parsed, {
+          ...settingsRef.current,
+          useReplay: true,
+          mods: nextMods,
+        });
+        updateSettings({
+          useReplay: true,
+          ...(parsed.mods.length > 0 ? { mods: parsed.mods } : {}),
+        });
+        flashNotice(`Загружен реплей: ${parsed.playerName}`);
+        await autoFindMapForReplay(parsed, mergedMeta.beatmapId);
+        return true;
+      } catch (err) {
+        if (!isAbortError(err)) {
+          setReplayError(err instanceof Error ? err.message : 'Ошибка загрузки реплея.');
+        }
+        return false;
+      } finally {
+        if (replayAbortRef.current === controller) {
+          replayAbortRef.current = null;
+          setIsFetchingReplay(false);
         }
       }
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      if (controller.signal.aborted) return;
-      const parsed = parseOdrReplay(bytes, `Score #${extMeta?.id ?? trimmed}`, extMeta);
-      setReplay(parsed);
-      rendererRef.current?.setReplay(parsed, {
-        ...settingsRef.current,
-        useReplay: true,
-        mods: parsed.mods.length > 0 ? parsed.mods : settingsRef.current.mods,
-      });
-      updateSettings({
-        useReplay: true,
-        ...(parsed.mods.length > 0 ? { mods: parsed.mods } : {}),
-      });
-      flashNotice(`Загружен реплей: ${parsed.playerName}`);
-      await autoFindMapForReplay(parsed, extMeta?.beatmapId);
-    } catch (err) {
-      if (!isAbortError(err)) {
-        setReplayError(err instanceof Error ? err.message : 'Ошибка загрузки реплея.');
+    },
+    [updateSettings, autoFindMapForReplay, flashNotice],
+  );
+
+  const handleFetchReplayByInput = useCallback(async () => {
+    await loadReplayByScoreInput(replayLookupInput);
+  }, [replayLookupInput, loadReplayByScoreInput]);
+
+  const handleSearchApiPlayer = useCallback(
+    async (overrideUidOrName?: string) => {
+      const q = (overrideUidOrName ?? apiQuery).trim();
+      if (!q) return;
+      if (overrideUidOrName !== undefined) setApiQuery(q);
+      setIsLoadingApi(true);
+      setApiError(null);
+      try {
+        const isUid = /^\d{1,12}$/.test(q);
+        const paramKey = isUid ? 'uid' : 'username';
+        const qs = new URLSearchParams({ [paramKey]: q }).toString();
+
+        const [profRes, scoresRes] = await Promise.all([
+          fetch(`/api/osudroid/profile?${qs}`).catch(() => null),
+          fetch(`/api/osudroid/scores?${qs}&order=date`).catch(() => null),
+        ]);
+
+        let nextProfile: OsuDroidApiProfile | null = null;
+        if (profRes && profRes.ok) {
+          const pData = (await profRes.json()) as { profile?: OsuDroidApiProfile };
+          if (pData.profile) nextProfile = pData.profile;
+        }
+
+        const mergedMap = new Map<string, OsuDroidApiScore>();
+        if (scoresRes && scoresRes.ok) {
+          const sData = (await scoresRes.json()) as { scores?: OsuDroidApiScore[] };
+          for (const item of sData.scores ?? []) {
+            mergedMap.set(item.scoreId, item);
+          }
+        }
+        if (nextProfile) {
+          for (const item of nextProfile.topPlays) {
+            if (!mergedMap.has(item.scoreId)) mergedMap.set(item.scoreId, item);
+          }
+        }
+
+        if (mergedMap.size === 0 && !nextProfile) {
+          const errMsg =
+            (scoresRes && !scoresRes.ok
+              ? ((await scoresRes.json().catch(() => ({}))) as { error?: string }).error
+              : undefined) ||
+            (profRes && !profRes.ok
+              ? ((await profRes.json().catch(() => ({}))) as { error?: string }).error
+              : undefined) ||
+            'Игрок или скоры не найдены.';
+          throw new Error(errMsg);
+        }
+
+        setApiProfile(nextProfile);
+        setApiScores(Array.from(mergedMap.values()));
+      } catch (err) {
+        setApiError(err instanceof Error ? err.message : 'Ошибка osu!droid API v2.');
+      } finally {
+        setIsLoadingApi(false);
       }
-    } finally {
-      if (replayAbortRef.current === controller) {
-        replayAbortRef.current = null;
-        setIsFetchingReplay(false);
-      }
+    },
+    [apiQuery],
+  );
+
+  const handleLoadApiLeaderboard = useCallback(async () => {
+    const hash = beatmapRef.current?.metadata.md5?.trim().toLowerCase();
+    if (!hash || !/^[a-f0-9]{32}$/.test(hash)) {
+      setApiError('У текущей карты нет валидного MD5-хеша для таблицы лидеров.');
+      return;
     }
-  }, [replayLookupInput, updateSettings, autoFindMapForReplay, flashNotice]);
+    setIsLoadingApi(true);
+    setApiError(null);
+    try {
+      const res = await fetch(`/api/osudroid/leaderboard?hash=${encodeURIComponent(hash)}&type=score`);
+      const data = (await res.json()) as { scores?: OsuDroidApiScore[]; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Не удалось загрузить лидерборд.');
+      setApiScores(Array.isArray(data.scores) ? data.scores : []);
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Ошибка загрузки лидерборда.');
+    } finally {
+      setIsLoadingApi(false);
+    }
+  }, []);
+
+  const handleLoadApiActivity = useCallback(async () => {
+    setIsLoadingApi(true);
+    setApiError(null);
+    try {
+      const res = await fetch('/api/osudroid/activity');
+      const data = (await res.json()) as { items?: OsuDroidActivityItem[]; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Не удалось загрузить ленту активности.');
+      setApiActivity(Array.isArray(data.items) ? data.items : []);
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Ошибка загрузки активности.');
+    } finally {
+      setIsLoadingApi(false);
+    }
+  }, []);
+
+  const handleApiModeChange = useCallback(
+    (mode: 'search' | 'leaderboard' | 'activity') => {
+      setApiMode(mode);
+      setApiError(null);
+      if (mode === 'leaderboard' && beatmapRef.current) {
+        void handleLoadApiLeaderboard();
+      } else if (mode === 'activity' && apiActivity.length === 0) {
+        void handleLoadApiActivity();
+      }
+    },
+    [handleLoadApiLeaderboard, handleLoadApiActivity, apiActivity.length],
+  );
+
+  const handleSelectApiScore = useCallback(
+    async (sc: OsuDroidApiScore) => {
+      setLoadingScoreId(sc.scoreId);
+      setReplayLookupInput(sc.scoreId);
+      try {
+        await loadReplayByScoreInput(sc.scoreId, {
+          beatmapId: sc.beatmapId,
+          avatarUrl: sc.avatarUrl,
+          hash: sc.hash,
+          username: sc.username,
+          mods: sc.mods,
+          score: sc.score,
+          combo: sc.combo,
+          accuracy: sc.accuracy,
+        });
+      } finally {
+        setLoadingScoreId(null);
+      }
+    },
+    [loadReplayByScoreInput],
+  );
 
   const handleUploadReplayFile = useCallback(
     async (file: File) => {
@@ -805,6 +1015,10 @@ export default function App() {
         const bytes = new Uint8Array(await file.arrayBuffer());
         const parsed = parseReplayFile(bytes, file.name);
         setReplay(parsed);
+        replayRef.current = parsed;
+        setPlayerAvatarUrl(undefined);
+        playerAvatarUrlRef.current = undefined;
+        rendererRef.current?.setPlayerAvatarUrl(undefined);
         const nextMods = parsed.mods.length > 0 ? parsed.mods : settingsRef.current.mods;
         rendererRef.current?.setReplay(parsed, {
           ...settingsRef.current,
@@ -823,6 +1037,10 @@ export default function App() {
 
   const handleClearReplay = useCallback(() => {
     setReplay(null);
+    replayRef.current = null;
+    setPlayerAvatarUrl(undefined);
+    playerAvatarUrlRef.current = undefined;
+    rendererRef.current?.setPlayerAvatarUrl(undefined);
     rendererRef.current?.setReplay(null, settingsRef.current);
     updateSettings({ useReplay: false });
   }, [updateSettings]);
@@ -940,15 +1158,21 @@ export default function App() {
       currentTimeRef.current = pausedAt;
       setIsPlaying(false);
     } else {
+      const tl = getRenderTimeline(beatmapRef.current, settingsRef.current);
+      const minMs = -tl.introMs;
+      const maxMs = tl.mapDurationMs + tl.outroMs;
       let startAt = currentTimeRef.current;
-      if (startAt >= beatmapRef.current.metadata.duration - 100) startAt = 0;
+      if (startAt >= maxMs - 100 || startAt < minMs) startAt = minMs;
       audioRef.current.play(startAt);
       setIsPlaying(true);
     }
   }, []);
 
   const handleSeek = useCallback((timeMs: number) => {
-    const clamped = Math.max(0, Math.min(beatmapRef.current?.metadata.duration ?? 0, timeMs));
+    const tl = getRenderTimeline(beatmapRef.current, settingsRef.current);
+    const minMs = -tl.introMs;
+    const maxMs = tl.mapDurationMs + tl.outroMs;
+    const clamped = Math.max(minMs, Math.min(maxMs, timeMs));
     audioRef.current?.seek(clamped);
     rendererRef.current?.resetEphemeral();
     currentTimeRef.current = clamped;
@@ -956,9 +1180,11 @@ export default function App() {
   }, []);
 
   const handleRestart = useCallback(() => {
-    handleSeek(0);
+    const tl = getRenderTimeline(beatmapRef.current, settingsRef.current);
+    const startMs = -tl.introMs;
+    handleSeek(startMs);
     if (!isPlayingRef.current && beatmapRef.current && audioRef.current) {
-      audioRef.current.play(0);
+      audioRef.current.play(startMs);
       setIsPlaying(true);
     }
   }, [handleSeek]);
@@ -1002,6 +1228,7 @@ export default function App() {
         skin: activeSkinRef.current,
         settings: settingsRef.current,
         audioEngine: audio,
+        playerAvatarUrl: playerAvatarUrlRef.current,
         signal: controller.signal,
         onProgress: (state) => setRenderJob(state),
       });
@@ -1109,11 +1336,13 @@ export default function App() {
         let tMs = currentTimeRef.current;
 
         if (playing && audio && beatmapRef.current) {
+          const tl = getRenderTimeline(beatmapRef.current, settingsRef.current);
+          const endMs = tl.mapDurationMs + tl.outroMs;
           tMs = audio.getCurrentMapTimeMs();
           audio.tickHitsounds(tMs, 75);
-          if (tMs >= beatmapRef.current.metadata.duration) {
+          if (tMs >= endMs) {
             audio.pause();
-            tMs = beatmapRef.current.metadata.duration;
+            tMs = endMs;
             isPlayingRef.current = false;
             setIsPlaying(false);
             setCurrentTimeMs(tMs);
@@ -1340,7 +1569,151 @@ export default function App() {
     [updateSettings],
   );
 
-  const computedDiff = beatmap ? computeDifficulty(beatmap.metadata, settings.mods) : null;
+  // Bot URL query bootstrap (?scoreId=...&intro=1&outro=1&autorun=1&bot=1)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (!params.toString()) return;
+
+    const patch: Partial<RenderSettings> = {};
+    const modsParam = params.get('mods');
+    if (modsParam) {
+      patch.mods = modsParam
+        .split(',')
+        .map((m) => m.trim().toUpperCase() as ModKey)
+        .filter((m) => VALID_MOD_SET.has(m));
+    }
+    const introParam = params.get('intro');
+    if (introParam === '1' || introParam === 'true') patch.includeIntro = true;
+    else if (introParam === '0' || introParam === 'false') patch.includeIntro = false;
+
+    const outroParam = params.get('outro');
+    if (outroParam === '1' || outroParam === 'true') patch.includeOutro = true;
+    else if (outroParam === '0' || outroParam === 'false') patch.includeOutro = false;
+
+    if (params.get('noEndCircles') === '1') patch.showSliderEndCircles = false;
+    if (params.get('noNumbers') === '1') patch.showComboNumbers = false;
+
+    const pfSize = Number(params.get('playfieldSize'));
+    if (Number.isFinite(pfSize) && pfSize >= 0.5 && pfSize <= 1.0) {
+      patch.playfieldSize = pfSize;
+    }
+    const csMode = params.get('csMode');
+    if (csMode === 'droid' || csMode === 'standard') patch.circleSizeMode = csMode;
+
+    const fpsParam = Number(params.get('fps'));
+    if (fpsParam === 30 || fpsParam === 60 || fpsParam === 120) patch.exportFps = fpsParam;
+
+    const resParam = Number(params.get('res'));
+    if (resParam === 720 || resParam === 1080 || resParam === 1440) {
+      patch.exportHeight = resParam;
+      patch.exportWidth = Math.round((resParam * 16) / 9);
+    }
+    const fmt = params.get('format');
+    if (fmt === 'auto' || fmt === 'mp4' || fmt === 'webm') patch.exportFormat = fmt;
+
+    if (Object.keys(patch).length > 0) {
+      updateSettings(patch);
+    }
+
+    const scoreIdParam = params.get('scoreId');
+    const setIdParam = params.get('setId');
+    const beatmapIdParam = params.get('beatmapId');
+    const autorun = params.get('autorun') === '1' || params.get('autorun') === 'true';
+
+    let cancelled = false;
+    void (async () => {
+      if (scoreIdParam) {
+        setReplayLookupInput(scoreIdParam);
+        setActiveTab('replay');
+        await loadReplayByScoreInput(scoreIdParam, {
+          beatmapId: beatmapIdParam ? Number(beatmapIdParam) : undefined,
+        });
+      }
+      if (!cancelled && !beatmapRef.current && (setIdParam || beatmapIdParam)) {
+        const q = new URLSearchParams();
+        if (beatmapIdParam) q.set('beatmapId', beatmapIdParam);
+        if (setIdParam) q.set('setId', setIdParam);
+        const res = await fetch(`/api/maps/lookup?${q.toString()}`).catch(() => null);
+        if (res && res.ok) {
+          const data = (await res.json()) as { beatmapset?: MirrorBeatmapSet; beatmapId?: number };
+          if (data.beatmapset && !cancelled) {
+            await downloadBeatmapSet(data.beatmapset, data.beatmapId);
+          }
+        }
+      }
+      if (!cancelled && autorun && beatmapRef.current) {
+        void handleStartExport();
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Expose automation status bridge for Telegram / Discord Playwright bots
+  useEffect(() => {
+    const win = window as unknown as {
+      __OSUDROID_BOT__?: {
+        ready: boolean;
+        status: RenderJobState['status'];
+        progress: number;
+        filename?: string;
+        sizeBytes?: number;
+        error?: string;
+        blobUrl?: string;
+        getBase64: () => Promise<string | null>;
+      };
+    };
+    win.__OSUDROID_BOT__ = {
+      ready: renderJob.status === 'done',
+      status: renderJob.status,
+      progress: renderJob.progress,
+      filename: renderJob.outputFilename,
+      sizeBytes: renderJob.outputSizeBytes,
+      error: renderJob.error,
+      blobUrl: renderJob.outputUrl,
+      getBase64: async () => {
+        if (!renderJob.outputBlob) return null;
+        return await new Promise<string>((resolve, reject) => {
+          const fr = new FileReader();
+          fr.onload = () => {
+            const s = typeof fr.result === 'string' ? fr.result : '';
+            const idx = s.indexOf(',');
+            resolve(idx >= 0 ? s.slice(idx + 1) : s);
+          };
+          fr.onerror = () => reject(fr.error);
+          fr.readAsDataURL(renderJob.outputBlob!);
+        });
+      },
+    };
+
+    const params = new URLSearchParams(window.location.search);
+    const isBotAuto =
+      params.get('bot') === '1' ||
+      params.get('autorun') === '1' ||
+      params.get('autorun') === 'true';
+    if (
+      isBotAuto &&
+      renderJob.status === 'done' &&
+      renderJob.outputUrl &&
+      botTriggeredDownloadUrlRef.current !== renderJob.outputUrl
+    ) {
+      botTriggeredDownloadUrlRef.current = renderJob.outputUrl;
+      const a = document.createElement('a');
+      a.href = renderJob.outputUrl;
+      a.download = renderJob.outputFilename || 'osudroid-replay.mp4';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+  }, [renderJob]);
+
+  const computedDiff = beatmap
+    ? computeDifficulty(beatmap.metadata, settings.mods, settings.circleSizeMode)
+    : null;
+  const activeTimeline = getRenderTimeline(beatmap, settings);
   const isExportActive =
     renderJob.status === 'preparing' ||
     renderJob.status === 'rendering' ||
@@ -1437,6 +1810,8 @@ export default function App() {
             activeTab={activeTab}
             beatmap={beatmap}
             availableDiffs={availableDiffs}
+            activeSetId={activeSetId}
+            activeBeatmapId={activeBeatmapId}
             searchQuery={searchQuery}
             searchStatus={searchStatus}
             searchMirror={searchMirror}
@@ -1467,6 +1842,20 @@ export default function App() {
             onUploadReplayFile={onUploadReplayFileCb}
             onClearReplay={handleClearReplay}
             onFindMapForReplay={onFindMapForReplayCb}
+            apiMode={apiMode}
+            apiQuery={apiQuery}
+            apiProfile={apiProfile}
+            apiScores={apiScores}
+            apiActivity={apiActivity}
+            isLoadingApi={isLoadingApi}
+            apiError={apiError}
+            loadingScoreId={loadingScoreId}
+            onApiModeChange={handleApiModeChange}
+            onApiQueryChange={setApiQuery}
+            onSearchApiPlayer={(v) => void handleSearchApiPlayer(v)}
+            onLoadApiLeaderboard={() => void handleLoadApiLeaderboard()}
+            onLoadApiActivity={() => void handleLoadApiActivity()}
+            onSelectApiScore={(sc) => void handleSelectApiScore(sc)}
             activeSkin={activeSkin}
             storedSkins={storedSkins}
             isLoadingSkin={isLoadingSkin}
@@ -1653,6 +2042,8 @@ export default function App() {
           <TimelineBar
             currentTimeMs={currentTimeMs}
             durationMs={beatmap?.metadata.duration ?? 0}
+            minTimeMs={-activeTimeline.introMs}
+            maxTimeMs={activeTimeline.mapDurationMs + activeTimeline.outroMs}
             isPlaying={isPlaying}
             playbackRate={settings.playbackRate}
             musicVolume={settings.musicVolume}

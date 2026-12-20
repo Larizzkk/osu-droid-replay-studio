@@ -12,6 +12,12 @@ import {
   Sparkles,
   RefreshCw,
   X,
+  Bot,
+  Copy,
+  Trophy,
+  Activity,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import type {
   ActiveSidebarTab,
@@ -19,6 +25,8 @@ import type {
   BeatmapDiffOption,
   MirrorBeatmapSet,
   ModKey,
+  OsuDroidApiProfile,
+  OsuDroidApiScore,
   RenderJobState,
   RenderSettings,
   ReplayData,
@@ -27,11 +35,23 @@ import type {
 } from '../types/osu';
 import { formatTimeMs } from './TimelineBar';
 
+export interface OsuDroidActivityItem {
+  uid: number;
+  username: string;
+  filename: string;
+  mark: string;
+  mapRank: number;
+  beatmapId?: number;
+  avatarUrl: string;
+}
+
 interface LeftPanelProps {
   activeTab: ActiveSidebarTab;
   // Beatmap search & state
   beatmap: BeatmapData | null;
   availableDiffs: BeatmapDiffOption[];
+  activeSetId: number | null;
+  activeBeatmapId: number | null;
   searchQuery: string;
   searchStatus: string;
   searchMirror: string;
@@ -63,6 +83,21 @@ interface LeftPanelProps {
   onUploadReplayFile: (file: File) => void;
   onClearReplay: () => void;
   onFindMapForReplay: () => void;
+  // osu!droid API v2 replay picker
+  apiMode: 'search' | 'leaderboard' | 'activity';
+  apiQuery: string;
+  apiProfile: OsuDroidApiProfile | null;
+  apiScores: OsuDroidApiScore[];
+  apiActivity: OsuDroidActivityItem[];
+  isLoadingApi: boolean;
+  apiError: string | null;
+  loadingScoreId: string | null;
+  onApiModeChange: (mode: 'search' | 'leaderboard' | 'activity') => void;
+  onApiQueryChange: (val: string) => void;
+  onSearchApiPlayer: (overrideUidOrName?: string) => void;
+  onLoadApiLeaderboard: () => void;
+  onLoadApiActivity: () => void;
+  onSelectApiScore: (score: OsuDroidApiScore) => void;
   // Skins state
   activeSkin: SkinAssets;
   storedSkins: StoredSkinMeta[];
@@ -106,6 +141,16 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
   const replayInputRef = useRef<HTMLInputElement | null>(null);
   const skinInputRef = useRef<HTMLInputElement | null>(null);
   const [failedCovers, setFailedCovers] = useState<Set<number>>(new Set());
+  const [showBotPanel, setShowBotPanel] = useState(false);
+  const [botFramework, setBotFramework] = useState<'discord' | 'telegram'>('telegram');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const copyText = (key: string, text: string) => {
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
+    });
+  };
 
   const toggleMod = (mod: ModKey) => {
     const next = new Set(settings.mods);
@@ -582,8 +627,218 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   </div>
                 </div>
               ) : (
-                <div className="py-6 text-center text-xs text-[#7A6771] border border-dashed border-[#241B21] rounded-md">
+                <div className="py-5 text-center text-xs text-[#7A6771] border border-dashed border-[#241B21] rounded-md">
                   Реплей не загружен — активен Auto-бот.
+                </div>
+              )}
+            </div>
+
+            {/* osu!droid API v2 Replay Browser */}
+            <div className="pt-4 border-t border-[#241B21] space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#FAF4F7]">osu!droid API v2</span>
+                <div className="flex items-center gap-0.5 bg-[#000000] p-0.5 rounded-md border border-[#241B21]">
+                  {[
+                    { id: 'search' as const, label: 'Игрок' },
+                    { id: 'leaderboard' as const, label: 'Топ карты' },
+                    { id: 'activity' as const, label: 'Лента' },
+                  ].map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => props.onApiModeChange(item.id)}
+                      className={`px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                        props.apiMode === item.id
+                          ? 'bg-[#26161E] text-[#F4A9C4]'
+                          : 'text-[#7A6771] hover:text-[#FAF4F7]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {props.apiMode === 'search' && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    props.onSearchApiPlayer();
+                  }}
+                  className="flex gap-2"
+                >
+                  <input
+                    type="text"
+                    value={props.apiQuery}
+                    onChange={(e) => props.onApiQueryChange(e.target.value)}
+                    placeholder="Ник или UID игрока (напр. 55374)"
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs text-[#FAF4F7] placeholder:text-[#7A6771] focus:outline-none focus:border-[#F4A9C4]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={props.isLoadingApi}
+                    className="h-8 px-3 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-xs font-medium text-[#F4A9C4] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {props.isLoadingApi ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Найти'}
+                  </button>
+                </form>
+              )}
+
+              {props.apiMode === 'leaderboard' && (
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[#B6A3AD]">
+                  <span className="truncate">
+                    {props.beatmap
+                      ? `${props.beatmap.metadata.title} [${props.beatmap.metadata.version}]`
+                      : 'Открой карту для таблицы лидеров'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!props.beatmap || props.isLoadingApi}
+                    onClick={props.onLoadApiLeaderboard}
+                    className="h-7 px-2.5 flex items-center gap-1 rounded bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-[#F4A9C4] disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Trophy className="w-3 h-3" />
+                    <span>Обновить</span>
+                  </button>
+                </div>
+              )}
+
+              {props.apiMode === 'activity' && (
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[#B6A3AD]">
+                  <span>Последние скоры сервера</span>
+                  <button
+                    type="button"
+                    disabled={props.isLoadingApi}
+                    onClick={props.onLoadApiActivity}
+                    className="h-7 px-2.5 flex items-center gap-1 rounded bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-[#F4A9C4] disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Activity className="w-3 h-3" />
+                    <span>Обновить</span>
+                  </button>
+                </div>
+              )}
+
+              {props.apiError && (
+                <div className="flex items-start gap-2 p-2.5 rounded-md bg-[#2A1118] border border-[#F28B9E]/30 text-[11px] text-[#F9C7D1]">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#F28B9E]" />
+                  <span>{props.apiError}</span>
+                </div>
+              )}
+
+              {props.apiMode === 'search' && props.apiProfile && (
+                <div className="flex items-center gap-2.5 p-2.5 rounded-md bg-[#000000] border border-[#241B21]">
+                  <img
+                    src={props.apiProfile.avatarUrl}
+                    alt={props.apiProfile.username}
+                    referrerPolicy="no-referrer"
+                    className="w-9 h-9 rounded-md object-cover border border-[#362731] bg-[#120E12] shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#FAF4F7] truncate">
+                        {props.apiProfile.username}
+                      </span>
+                      <span className="text-[11px] font-mono tabular-nums text-[#F4A9C4] shrink-0">
+                        #{props.apiProfile.globalRank.toLocaleString('ru-RU')}
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-mono tabular-nums text-[#7A6771] mt-0.5">
+                      {Math.round(props.apiProfile.overallPp).toLocaleString('ru-RU')} pp ·{' '}
+                      {(props.apiProfile.overallAccuracy * 100).toFixed(2)}%
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {props.isLoadingApi && (
+                <div className="space-y-1.5">
+                  {[0, 1, 2].map((i) => (
+                    <div
+                      key={i}
+                      className="h-12 rounded-md bg-[#000000] border border-[#241B21] animate-pulse"
+                    />
+                  ))}
+                </div>
+              )}
+
+              {!props.isLoadingApi && props.apiMode !== 'activity' && props.apiScores.length > 0 && (
+                <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                  {props.apiScores.map((sc) => {
+                    const loadingThis = props.loadingScoreId === sc.scoreId;
+                    const grade = (sc.mark || 'B').toUpperCase();
+                    const gradeTone =
+                      grade === 'X' || grade === 'XH'
+                        ? 'text-[#FFE28A] border-[#FFE28A]/40'
+                        : grade === 'S' || grade === 'SH'
+                          ? 'text-[#F4A9C4] border-[#F4A9C4]/40'
+                          : grade === 'A'
+                            ? 'text-[#9EE2BD] border-[#9EE2BD]/35'
+                            : 'text-[#B6A3AD] border-[#362731]';
+                    return (
+                      <button
+                        key={sc.scoreId}
+                        type="button"
+                        disabled={Boolean(props.loadingScoreId)}
+                        onClick={() => props.onSelectApiScore(sc)}
+                        className="w-full text-left px-2.5 py-2 rounded-md bg-[#000000] hover:bg-[#140D12] border border-[#241B21] hover:border-[#F4A9C4]/50 transition-colors flex items-center gap-2.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <div
+                          className={`w-7 h-7 rounded-sm border bg-[#0A080A] flex items-center justify-center font-mono text-xs font-bold shrink-0 ${gradeTone}`}
+                        >
+                          {loadingThis ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F4A9C4]" /> : grade}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-medium text-[#FAF4F7] truncate">
+                              {props.apiMode === 'leaderboard' ? sc.username : sc.filename}
+                            </span>
+                            <span className="text-[11px] font-mono tabular-nums text-[#F4A9C4] shrink-0">
+                              {(sc.accuracy * 100).toFixed(2)}%
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#7A6771] mt-0.5">
+                            <span className="truncate">
+                              {sc.mods ? `+${sc.mods} · ` : ''}
+                              {sc.combo}x · {sc.score.toLocaleString('ru-RU')}
+                            </span>
+                            {sc.pp !== undefined && sc.pp > 0 && (
+                              <span className="text-[#B6A3AD] shrink-0">{Math.round(sc.pp)}pp</span>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {!props.isLoadingApi && props.apiMode === 'activity' && props.apiActivity.length > 0 && (
+                <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                  {props.apiActivity.map((item, idx) => (
+                    <button
+                      key={`${item.uid}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        props.onApiModeChange('search');
+                        props.onSearchApiPlayer(String(item.uid || item.username));
+                      }}
+                      className="w-full text-left px-2.5 py-2 rounded-md bg-[#000000] hover:bg-[#140D12] border border-[#241B21] hover:border-[#F4A9C4]/50 transition-colors flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <img
+                        src={item.avatarUrl}
+                        alt={item.username}
+                        referrerPolicy="no-referrer"
+                        className="w-7 h-7 rounded-sm object-cover border border-[#362731] shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-[#FAF4F7] truncate">{item.username}</span>
+                          <span className="text-[11px] font-mono text-[#F4A9C4] shrink-0">{item.mark}</span>
+                        </div>
+                        <div className="text-[11px] text-[#7A6771] truncate">{item.filename}</div>
+                      </div>
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
@@ -777,7 +1032,68 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
               </div>
             </div>
 
+            <div className="pt-4 border-t border-[#241B21] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[#B6A3AD]">Расчёт кругов (CS)</span>
+                <div className="flex items-center gap-0.5 bg-[#000000] p-0.5 rounded-md border border-[#241B21]">
+                  {[
+                    { id: 'droid' as const, label: 'osu!droid' },
+                    { id: 'standard' as const, label: 'osu!std' },
+                  ].map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={() => onUpdateSettings({ circleSizeMode: mode.id })}
+                      className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
+                        settings.circleSizeMode === mode.id
+                          ? 'bg-[#26161E] text-[#F4A9C4]'
+                          : 'text-[#7A6771] hover:text-[#FAF4F7]'
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
             <div className="pt-4 border-t border-[#241B21] space-y-4">
+              <label className="block space-y-1.5">
+                <div className="flex justify-between text-xs">
+                  <span className="text-[#B6A3AD]">Размер поля (Playfield)</span>
+                  <span className="font-mono tabular-nums text-[#F4A9C4]">
+                    {Math.round(settings.playfieldSize * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={1.0}
+                  step={0.01}
+                  value={settings.playfieldSize}
+                  onChange={(e) => onUpdateSettings({ playfieldSize: Number(e.target.value) })}
+                  className="w-full"
+                />
+              </label>
+
+              <label className="block space-y-1.5">
+                <div className="flex justify-between text-xs">
+                  <span className="text-[#B6A3AD]">Позиция поля по вертикали</span>
+                  <span className="font-mono tabular-nums text-[#F4A9C4]">
+                    {Math.round(settings.playfieldVerticalPos * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.0}
+                  max={1.0}
+                  step={0.02}
+                  value={settings.playfieldVerticalPos}
+                  onChange={(e) => onUpdateSettings({ playfieldVerticalPos: Number(e.target.value) })}
+                  className="w-full"
+                />
+              </label>
+
               <label className="block space-y-1.5">
                 <div className="flex justify-between text-xs">
                   <span className="text-[#B6A3AD]">Затемнение фона</span>
@@ -836,6 +1152,11 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
             <div className="pt-4 border-t border-[#241B21] space-y-2.5">
               <div className="text-xs font-medium text-[#B6A3AD]">Элементы GameScene</div>
               {[
+                { key: 'showPlayfieldBorder' as const, label: 'Границы и рамка поля 512×384' },
+                { key: 'showSliderEndCircles' as const, label: 'Концы слайдеров (Slider End Circle)' },
+                { key: 'showComboNumbers' as const, label: 'Номера на кругах (Combo Numbers)' },
+                { key: 'includeIntro' as const, label: 'Интро перед картой' },
+                { key: 'includeOutro' as const, label: 'Оутро с результатами' },
                 { key: 'showHud' as const, label: 'HUD (счёт, HP, ранг, комбо)' },
                 { key: 'showKeyOverlay' as const, label: 'Оверлей нажатий (K1 / K2)' },
                 { key: 'showHitErrorBar' as const, label: 'Линейка точности (UR)' },
@@ -959,17 +1280,39 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 />
               </label>
 
-              <label className="flex items-center justify-between gap-2 text-xs text-[#FAF4F7] cursor-pointer py-1">
-                <span>Включить музыку и хитсаунды</span>
-                <input
-                  type="checkbox"
-                  checked={settings.exportIncludeAudio}
-                  onChange={(e) =>
-                    onUpdateSettings({ exportIncludeAudio: e.target.checked })
-                  }
-                  className="w-4 h-4 accent-[#F4A9C4]"
-                />
-              </label>
+              <div className="space-y-1.5 pt-1">
+                <label className="flex items-center justify-between gap-2 text-xs text-[#FAF4F7] cursor-pointer py-1">
+                  <span>Интро с инфо о карте (2.8с)</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.includeIntro}
+                    onChange={(e) => onUpdateSettings({ includeIntro: e.target.checked })}
+                    className="w-4 h-4 accent-[#F4A9C4]"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-2 text-xs text-[#FAF4F7] cursor-pointer py-1">
+                  <span>Оутро с результатами (4.2с)</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.includeOutro}
+                    onChange={(e) => onUpdateSettings({ includeOutro: e.target.checked })}
+                    className="w-4 h-4 accent-[#F4A9C4]"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-2 text-xs text-[#FAF4F7] cursor-pointer py-1">
+                  <span>Включить музыку и хитсаунды</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.exportIncludeAudio}
+                    onChange={(e) =>
+                      onUpdateSettings({ exportIncludeAudio: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-[#F4A9C4]"
+                  />
+                </label>
+              </div>
             </div>
 
             <div className="pt-4 border-t border-[#241B21] space-y-3">
@@ -1068,6 +1411,144 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   </a>
                 </div>
               )}
+            </div>
+
+            {/* Telegram / Discord Bot Automation Panel */}
+            <div className="pt-4 border-t border-[#241B21]">
+              <button
+                type="button"
+                onClick={() => setShowBotPanel((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#000000] hover:bg-[#140D12] border border-[#241B21] text-xs font-medium text-[#FAF4F7] cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <Bot className="w-3.5 h-3.5 text-[#F4A9C4]" />
+                  <span>Telegram / Discord бот</span>
+                </span>
+                {showBotPanel ? (
+                  <ChevronUp className="w-3.5 h-3.5 text-[#7A6771]" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 text-[#7A6771]" />
+                )}
+              </button>
+
+              {showBotPanel && (() => {
+                const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+                const p = new URLSearchParams();
+                if (props.replay?.scoreId) p.set('scoreId', props.replay.scoreId);
+                if (props.activeSetId) p.set('setId', String(props.activeSetId));
+                if (props.activeBeatmapId) p.set('beatmapId', String(props.activeBeatmapId));
+                if (settings.mods.length > 0) p.set('mods', settings.mods.join(','));
+                if (settings.includeIntro) p.set('intro', '1');
+                if (settings.includeOutro) p.set('outro', '1');
+                if (!settings.showSliderEndCircles) p.set('noEndCircles', '1');
+                if (!settings.showComboNumbers) p.set('noNumbers', '1');
+                p.set('playfieldSize', settings.playfieldSize.toFixed(2));
+                p.set('fps', String(settings.exportFps));
+                p.set('res', String(settings.exportHeight));
+                p.set('autorun', '1');
+                p.set('bot', '1');
+                const botDeepLink = `${origin}/?${p.toString()}`;
+
+                const telegramSnippet = `import aiohttp
+from playwright.async_api import async_playwright
+
+async def render_osudroid(score_id: str, out_path: str):
+    async with aiohttp.ClientSession() as s:
+        async with s.post("${origin}/api/bot/prepare", json={
+            "scoreId": score_id,
+            "includeIntro": True,
+            "includeOutro": True,
+            "showSliderEndCircles": ${settings.showSliderEndCircles ? 'True' : 'False'},
+            "showComboNumbers": ${settings.showComboNumbers ? 'True' : 'False'},
+        }) as r:
+            prep = await r.json()
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        page = await browser.new_page(accept_downloads=True)
+        async with page.expect_download(timeout=180000) as dl:
+            await page.goto(prep["renderUrl"])
+        await (await dl.value).save_as(out_path)
+        await browser.close()`;
+
+                const discordSnippet = `import { chromium } from 'playwright';
+
+export async function renderScoreForDiscord(scoreId) {
+  const prep = await fetch('${origin}/api/bot/prepare', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      scoreId,
+      includeIntro: true,
+      includeOutro: true,
+      showSliderEndCircles: ${settings.showSliderEndCircles},
+      showComboNumbers: ${settings.showComboNumbers},
+    }),
+  }).then((r) => r.json());
+
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ acceptDownloads: true });
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 180_000 }),
+    page.goto(prep.renderUrl),
+  ]);
+  const path = await download.path();
+  await browser.close();
+  return path;
+}`;
+
+                return (
+                  <div className="mt-2 rounded-md bg-[#000000] border border-[#241B21] p-3 space-y-2.5 text-[11px]">
+                    <div className="text-[#B6A3AD] leading-relaxed">
+                      Отправь запрос на <span className="font-mono text-[#F4A9C4]">POST /api/bot/prepare</span> или открой ссылку авто-рендера в Playwright — видео скачается автоматически.
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => copyText('url', botDeepLink)}
+                      className="w-full h-8 px-2.5 flex items-center justify-between gap-2 rounded bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-[#FAF4F7] cursor-pointer"
+                    >
+                      <span className="font-mono truncate text-[#F4A9C4]">{botDeepLink}</span>
+                      <span className="shrink-0 flex items-center gap-1 text-[10px] text-[#B6A3AD]">
+                        <Copy className="w-3 h-3" />
+                        {copiedKey === 'url' ? 'Скопировано' : 'URL'}
+                      </span>
+                    </button>
+
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <div className="flex items-center gap-0.5 bg-[#0A080A] p-0.5 rounded border border-[#241B21]">
+                        {(['telegram', 'discord'] as const).map((fw) => (
+                          <button
+                            key={fw}
+                            type="button"
+                            onClick={() => setBotFramework(fw)}
+                            className={`px-2 py-0.5 rounded text-[10px] font-mono cursor-pointer ${
+                              botFramework === fw
+                                ? 'bg-[#26161E] text-[#F4A9C4]'
+                                : 'text-[#7A6771] hover:text-[#FAF4F7]'
+                            }`}
+                          >
+                            {fw === 'telegram' ? 'aiogram / py' : 'discord.js'}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyText('code', botFramework === 'telegram' ? telegramSnippet : discordSnippet)
+                        }
+                        className="px-2 py-0.5 flex items-center gap-1 rounded bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-[10px] text-[#FAF4F7] cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3 text-[#F4A9C4]" />
+                        <span>{copiedKey === 'code' ? 'Готово' : 'Копировать код'}</span>
+                      </button>
+                    </div>
+
+                    <pre className="p-2 rounded bg-[#070507] border border-[#241B21] font-mono text-[10px] text-[#B6A3AD] overflow-x-auto max-h-40 whitespace-pre">
+                      {botFramework === 'telegram' ? telegramSnippet : discordSnippet}
+                    </pre>
+                  </div>
+                );
+              })()}
             </div>
           </>
         )}

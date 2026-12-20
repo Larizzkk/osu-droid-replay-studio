@@ -12,6 +12,8 @@ import {
 interface TimelineBarProps {
   currentTimeMs: number;
   durationMs: number;
+  minTimeMs?: number;
+  maxTimeMs?: number;
   isPlaying: boolean;
   playbackRate: number;
   musicVolume: number;
@@ -36,6 +38,8 @@ export function formatTimeMs(ms: number): string {
 export const TimelineBar = memo(function TimelineBar({
   currentTimeMs,
   durationMs,
+  minTimeMs = 0,
+  maxTimeMs,
   isPlaying,
   playbackRate,
   musicVolume,
@@ -51,8 +55,11 @@ export const TimelineBar = memo(function TimelineBar({
 }: TimelineBarProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const strainCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const safeDuration = Math.max(1, durationMs);
-  const progress = Math.max(0, Math.min(1, currentTimeMs / safeDuration));
+  const effectiveMin = minTimeMs;
+  const effectiveMax = maxTimeMs ?? durationMs;
+  const totalSpanMs = Math.max(1, effectiveMax - effectiveMin);
+  const elapsedMs = Math.max(0, Math.min(totalSpanMs, currentTimeMs - effectiveMin));
+  const progress = elapsedMs / totalSpanMs;
 
   useEffect(() => {
     const canvas = strainCanvasRef.current;
@@ -83,7 +90,7 @@ export const TimelineBar = memo(function TimelineBar({
     if (!el || !hasBeatmap) return;
     const rect = el.getBoundingClientRect();
     const frac = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-    onSeek(frac * safeDuration);
+    onSeek(effectiveMin + frac * totalSpanMs);
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -109,8 +116,8 @@ export const TimelineBar = memo(function TimelineBar({
         role="slider"
         aria-label="Позиция воспроизведения"
         aria-valuemin={0}
-        aria-valuemax={Math.round(safeDuration / 1000)}
-        aria-valuenow={Math.round(currentTimeMs / 1000)}
+        aria-valuemax={Math.round(totalSpanMs / 1000)}
+        aria-valuenow={Math.round(elapsedMs / 1000)}
         tabIndex={0}
         className={`relative h-9 w-full rounded-md bg-[#000000] border border-[#241B21] overflow-hidden mb-3 ${
           hasBeatmap ? 'cursor-pointer' : 'opacity-45 cursor-default'
@@ -146,7 +153,7 @@ export const TimelineBar = memo(function TimelineBar({
           </button>
           <button
             type="button"
-            onClick={() => onSeek(Math.max(0, currentTimeMs - 5000))}
+            onClick={() => onSeek(Math.max(effectiveMin, currentTimeMs - 5000))}
             disabled={!hasBeatmap}
             aria-label="Назад 5 секунд"
             className="h-9 w-9 flex items-center justify-center rounded-md text-[#B6A3AD] hover:text-[#FAF4F7] hover:bg-[#171115] disabled:opacity-35 transition-colors cursor-pointer"
@@ -164,7 +171,7 @@ export const TimelineBar = memo(function TimelineBar({
           </button>
           <button
             type="button"
-            onClick={() => onSeek(Math.min(safeDuration, currentTimeMs + 5000))}
+            onClick={() => onSeek(Math.min(effectiveMax, currentTimeMs + 5000))}
             disabled={!hasBeatmap}
             aria-label="Вперед 5 секунд"
             className="h-9 w-9 flex items-center justify-center rounded-md text-[#B6A3AD] hover:text-[#FAF4F7] hover:bg-[#171115] disabled:opacity-35 transition-colors cursor-pointer"
@@ -173,9 +180,9 @@ export const TimelineBar = memo(function TimelineBar({
           </button>
 
           <div className="ml-2 font-mono text-xs tabular-nums text-[#FAF4F7] whitespace-nowrap">
-            <span>{formatTimeMs(currentTimeMs)}</span>
+            <span>{formatTimeMs(elapsedMs)}</span>
             <span className="text-[#7A6771] mx-1">/</span>
-            <span className="text-[#B6A3AD]">{formatTimeMs(safeDuration)}</span>
+            <span className="text-[#B6A3AD]">{formatTimeMs(totalSpanMs)}</span>
           </div>
         </div>
 

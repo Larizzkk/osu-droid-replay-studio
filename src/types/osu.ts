@@ -284,6 +284,14 @@ export interface StoredSkinMeta {
 
 export interface RenderSettings {
   backgroundDim: number; // 0..1
+  playfieldSize: number; // 0.50..1.00 (GameScene.java SmoothCamera zoom)
+  playfieldVerticalPos: number; // 0..1 (Config.playfieldVerticalPosition, 0.5 = center)
+  showPlayfieldBorder: boolean; // GameScene.java sceneBorder & 512x384 bounds
+  circleSizeMode: 'droid' | 'standard'; // osu!droid GameMode.Droid vs osu!standard
+  showSliderEndCircles: boolean; // toggle GameplaySlider tailCirclePiece
+  showComboNumbers: boolean; // toggle NumberedCirclePiece digits
+  includeIntro: boolean; // optional pre-gameplay beatmap card intro
+  includeOutro: boolean; // optional post-gameplay ranking screen outro
   cursorSize: number; // 0.5..2.0
   cursorTrailLength: number; // 0..40 points
   showHud: boolean;
@@ -307,6 +315,42 @@ export interface RenderSettings {
   exportAspect: '16:9' | '4:3' | '9:16';
   exportFormat: 'auto' | 'mp4' | 'webm';
   exportIncludeAudio: boolean;
+}
+
+export interface OsuDroidApiScore {
+  scoreId: string;
+  uid: number;
+  username: string;
+  filename: string;
+  hash: string;
+  beatmapId?: number;
+  score: number;
+  combo: number;
+  mark: string;
+  mods: string;
+  accuracy: number; // 0..1
+  pp?: number;
+  perfect?: number;
+  good?: number;
+  bad?: number;
+  miss?: number;
+  date?: string | number;
+  rank?: number;
+  avatarUrl: string;
+}
+
+export interface OsuDroidApiProfile {
+  uid: number;
+  username: string;
+  globalRank: number;
+  countryRank: number;
+  region: string;
+  overallScore: number;
+  overallPp: number;
+  overallAccuracy: number;
+  playcount: number;
+  avatarUrl: string;
+  topPlays: OsuDroidApiScore[];
 }
 
 export interface RenderJobState {

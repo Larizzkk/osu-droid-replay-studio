@@ -1,6 +1,6 @@
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { AudioEngine } from './audioEngine';
-import { OsuReplayRenderer } from './renderer';
+import { OsuReplayRenderer, getRenderTimeline } from './renderer';
 import type {
   BeatmapData,
   RenderJobState,
@@ -181,6 +181,7 @@ export interface ExportOptions {
   skin: SkinAssets;
   settings: RenderSettings;
   audioEngine: AudioEngine;
+  playerAvatarUrl?: string;
   signal: AbortSignal;
   onProgress: (state: RenderJobState) => void;
 }
@@ -190,7 +191,7 @@ export interface ExportOptions {
  * or WebM (MediaRecorder real-time fallback) video with mixed audio & hitsounds.
  */
 export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobState> {
-  const { map, replay, skin, settings, audioEngine, signal, onProgress } = opts;
+  const { map, replay, skin, settings, audioEngine, playerAvatarUrl, signal, onProgress } = opts;
   const { width, height } = getExportDimensions(settings);
   const fps = settings.exportFps;
   const bitrateBps = Math.max(2_000_000, Math.min(40_000_000, settings.exportBitrateMbps * 1_000_000));
@@ -201,8 +202,12 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
         ? 0.75
         : 1.0;
 
-  const durationMapMs = Math.max(3000, map.metadata.duration);
-  const outputDurationSec = durationMapMs / 1000 / speed;
+  const timeline = getRenderTimeline(map, settings);
+  const durationMapMs = timeline.mapDurationMs;
+  const introMs = timeline.introMs;
+  const outroMs = timeline.outroMs;
+  const totalRenderMs = Math.max(3000, timeline.totalMs);
+  const outputDurationSec = totalRenderMs / 1000 / speed;
   const totalFrames = Math.max(1, Math.ceil(outputDurationSec * fps));
   const baseName = sanitizeFilename(
     `${map.metadata.artist} - ${map.metadata.title} [${map.metadata.version}]${
@@ -254,6 +259,7 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
       skin,
       settings,
       audioEngine,
+      playerAvatarUrl,
       width,
       height,
       fps,
@@ -261,6 +267,9 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
       speed,
       totalFrames,
       durationMapMs,
+      introMs,
+      outroMs,
+      totalRenderMs,
       baseName,
       videoCodec: wcSupport.videoCodec,
       latencyMode: wcSupport.latencyMode,
@@ -279,6 +288,7 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
     skin,
     settings,
     audioEngine,
+    playerAvatarUrl,
     width,
     height,
     fps,
@@ -286,6 +296,9 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
     speed,
     totalFrames,
     durationMapMs,
+    introMs,
+    outroMs,
+    totalRenderMs,
     baseName,
     signal,
     startTs,
@@ -299,6 +312,7 @@ interface InternalExportArgs {
   skin: SkinAssets;
   settings: RenderSettings;
   audioEngine: AudioEngine;
+  playerAvatarUrl?: string;
   width: number;
   height: number;
   fps: number;
@@ -306,6 +320,9 @@ interface InternalExportArgs {
   speed: number;
   totalFrames: number;
   durationMapMs: number;
+  introMs: number;
+  outroMs: number;
+  totalRenderMs: number;
   baseName: string;
   signal: AbortSignal;
   startTs: number;
@@ -327,6 +344,7 @@ async function exportWithWebCodecsMp4(
     skin,
     settings,
     audioEngine,
+    playerAvatarUrl,
     width,
     height,
     fps,
@@ -334,6 +352,8 @@ async function exportWithWebCodecsMp4(
     speed,
     totalFrames,
     durationMapMs,
+    introMs,
+    outroMs,
     baseName,
     videoCodec,
     latencyMode,
@@ -362,6 +382,9 @@ async function exportWithWebCodecsMp4(
   const renderer = new OsuReplayRenderer(skin);
   renderer.setBeatmap(map, settings);
   renderer.setReplay(replay, settings);
+  if (playerAvatarUrl) {
+    renderer.setPlayerAvatarUrl(playerAvatarUrl);
+  }
 
   const muxerTarget = new ArrayBufferTarget();
   const muxer = new Muxer({
@@ -542,6 +565,8 @@ async function exportWithWebCodecsMp4(
         speed,
         settings.musicVolume,
         settings.hitsoundVolume,
+        introMs,
+        outroMs,
       );
 
       let lastAudioDtsUs = -1;
@@ -651,7 +676,7 @@ async function exportWithWebCodecsMp4(
       }
       if (encodeError) throw encodeError;
 
-      const mapTimeMs = (frameIdx / fps) * 1000 * speed;
+      const mapTimeMs = (frameIdx / fps) * 1000 * speed - introMs;
       renderer.renderFrame(ctx, width, height, mapTimeMs, settings);
 
       const timestampUs = Math.round((frameIdx / fps) * 1_000_000);
@@ -731,6 +756,7 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
     skin,
     settings,
     audioEngine,
+    playerAvatarUrl,
     width,
     height,
     fps,
@@ -738,6 +764,9 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
     speed,
     totalFrames,
     durationMapMs,
+    introMs,
+    outroMs,
+    totalRenderMs,
     baseName,
     signal,
     startTs,
@@ -756,6 +785,9 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
   const renderer = new OsuReplayRenderer(skin);
   renderer.setBeatmap(map, settings);
   renderer.setReplay(replay, settings);
+  if (playerAvatarUrl) {
+    renderer.setPlayerAvatarUrl(playerAvatarUrl);
+  }
 
   // Ensure AudioContext is awake before grabbing the MediaStream track (suspended context records silence!)
   if (settings.exportIncludeAudio) {
@@ -784,12 +816,13 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
     recorder.onstop = () => resolve();
   });
 
-  // Start audio playback synced with recording start
+  // Start audio playback synced with recording start (including optional intro lead-in)
   audioEngine.setVolumes(settings.musicVolume, settings.hitsoundVolume);
   audioEngine.setPlaybackRate(speed);
-  audioEngine.play(0);
+  audioEngine.play(-introMs);
   recorder.start(250);
 
+  const endMapMs = durationMapMs + outroMs;
   let rafId = 0;
   await new Promise<void>((resolve) => {
     const step = () => {
@@ -801,10 +834,10 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
       audioEngine.tickHitsounds(mapTimeMs, 80);
       renderer.renderFrame(ctx, width, height, mapTimeMs, settings);
 
-      const prog = Math.max(0, Math.min(1, mapTimeMs / durationMapMs));
+      const prog = Math.max(0, Math.min(1, (mapTimeMs + introMs) / Math.max(1, totalRenderMs)));
       const curFrame = Math.min(totalFrames, Math.floor(prog * totalFrames));
       const elapsedSec = (performance.now() - startTs) / 1000;
-      const etaSec = prog > 0.01 ? (elapsedSec / prog) * (1 - prog) : durationMapMs / 1000 / speed;
+      const etaSec = prog > 0.01 ? (elapsedSec / prog) * (1 - prog) : totalRenderMs / 1000 / speed;
 
       onProgress({
         status: 'rendering',
@@ -816,7 +849,7 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
         codecLabel,
       });
 
-      if (mapTimeMs >= durationMapMs) {
+      if (mapTimeMs >= endMapMs) {
         resolve();
         return;
       }
