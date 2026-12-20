@@ -1317,21 +1317,52 @@ export function shouldFlipReplayY(
   return shouldFlip;
 }
 
+export interface SampledReplayPointer {
+  id: number;
+  x: number;
+  y: number;
+  down: boolean;
+  /** Timestamp (ms) of the most recent ACTION_DOWN on this finger track */
+  lastDownTime: number;
+  /** Elapsed ms since ACTION_UP if recently lifted, else 0 */
+  releaseAgeMs: number;
+}
+
+export interface SampledTrailPoint {
+  x: number;
+  y: number;
+  time: number;
+}
+
+export interface SampledTrailStroke {
+  pointerId: number;
+  points: SampledTrailPoint[];
+}
+
+export interface ReplayDownEvent {
+  pointerId: number;
+  time: number;
+  x: number;
+  y: number;
+}
+
 /**
- * Samples all active multi-touch pointers with linear interpolation between
- * consecutive frames per pointer (matches osu!droid client smooth cursor playback 1:1).
+ * Samples all multi-touch cursor tracks matching GameScene.java + CursorEntity.java + CursorSprite.java:
+ * - Each finger (0..9) interpolates smoothly up to the next MOVE frame (`GameScene.java:1668`).
+ * - Tracks `lastDownTime` for the deterministic 0.25s + 0.25s `CursorSprite.handleClick()` 1.25x pulse.
+ * - Exposes `down` (`!latestEvent.isActionUp()`) cleanly; short taps that lift stay traceable for trails & ripples.
  */
 export function sampleReplayPointers(
   replay: ReplayData,
   timeMs: number,
   hardRock: boolean,
   map?: BeatmapData | null,
-): Array<{ id: number; x: number; y: number; down: boolean }> {
+): SampledReplayPointer[] {
   if (replay.frames.length === 0) return [];
 
   const flipY = shouldFlipReplayY(replay, hardRock, map);
   const tracks = getPointerTracks(replay);
-  const result: Array<{ id: number; x: number; y: number; down: boolean }> = [];
+  const result: SampledReplayPointer[] = [];
 
   for (let pid = 0; pid < tracks.length; pid++) {
     const list = tracks[pid];
@@ -1352,16 +1383,45 @@ export function sampleReplayPointers(
     if (idx < 0) continue;
 
     const prev = list[idx];
-    if (prev.type === 'up') continue;
+    // Find most recent ACTION_DOWN at or before idx (O(1)-typical backward scan)
+    let lastDownTime = -1e9;
+    for (let k = idx; k >= 0; k--) {
+      if (list[k].type === 'down') {
+        lastDownTime = list[k].time;
+        break;
+      }
+    }
+
+    if (prev.type === 'up') {
+      // CursorSprite.setShowing(false) hides on UP in GameScene.java:1715,
+      // EXCEPT if a sub-frame tap started and lifted within 24ms right before this sample,
+      // keep a brief release visibility window so 30/60fps renders never miss quick multitouch taps.
+      const releaseAgeMs = timeMs - prev.time;
+      const tapDuration = prev.time - lastDownTime;
+      if (!(tapDuration <= 32 && releaseAgeMs <= 24)) {
+        continue;
+      }
+      const rx = Number.isFinite(prev.x) ? prev.x : 256;
+      const ry = Number.isFinite(prev.y) ? prev.y : 192;
+      result.push({
+        id: pid,
+        x: rx,
+        y: flipY ? 384 - ry : ry,
+        down: false,
+        lastDownTime,
+        releaseAgeMs,
+      });
+      continue;
+    }
 
     let x = Number.isFinite(prev.x) ? prev.x : 256;
     let y = Number.isFinite(prev.y) ? prev.y : 192;
     const next = idx + 1 < list.length ? list[idx + 1] : null;
     if (
       next &&
-      next.type !== 'up' &&
+      next.type === 'move' &&
       next.time > prev.time &&
-      next.time - prev.time < 500 &&
+      next.time - prev.time < 2500 &&
       Number.isFinite(next.x) &&
       Number.isFinite(next.y)
     ) {
@@ -1375,10 +1435,189 @@ export function sampleReplayPointers(
       x,
       y: flipY ? 384 - y : y,
       down: true,
+      lastDownTime,
+      releaseAgeMs: 0,
     });
   }
 
   return result;
+}
+
+/**
+ * Deterministically samples CursorTrail strokes in [timeMs - trailLifetimeMs, timeMs] per finger track.
+ * Splits cleanly at every ACTION_DOWN / ACTION_UP boundary so separate taps never draw connecting lines
+ * across the playfield, and particles already spawned remain visible while fading out after UP
+ * (matching CursorTrail.java ExpireModifier + AlphaModifier 1:1 regardless of frame rate or seek!).
+ */
+export function sampleReplayTrailStrokes(
+  replay: ReplayData,
+  timeMs: number,
+  trailLifetimeMs: number,
+  hardRock: boolean,
+  map?: BeatmapData | null,
+): SampledTrailStroke[] {
+  if (replay.frames.length === 0 || trailLifetimeMs <= 0) return [];
+
+  const flipY = shouldFlipReplayY(replay, hardRock, map);
+  const tracks = getPointerTracks(replay);
+  const minTime = timeMs - trailLifetimeMs;
+  const strokes: SampledTrailStroke[] = [];
+
+  for (let pid = 0; pid < tracks.length; pid++) {
+    const list = tracks[pid];
+    if (!list || list.length === 0) continue;
+
+    // Binary search first frame >= minTime
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (list[mid].time < minTime) lo = mid + 1;
+      else hi = mid;
+    }
+
+    const startIdx = Math.max(0, lo - 1);
+    let currentPoints: SampledTrailPoint[] = [];
+
+    for (let i = startIdx; i < list.length; i++) {
+      const f = list[i];
+      if (f.time > timeMs) break;
+
+      const fx = Number.isFinite(f.x) ? f.x : 256;
+      const fyRaw = Number.isFinite(f.y) ? f.y : 192;
+      const fy = flipY ? 384 - fyRaw : fyRaw;
+
+      if (f.type === 'down') {
+        if (currentPoints.length > 0) {
+          strokes.push({ pointerId: pid, points: currentPoints });
+        }
+        currentPoints = [];
+        if (f.time >= minTime) {
+          currentPoints.push({ x: fx, y: fy, time: f.time });
+        }
+        continue;
+      }
+
+      if (f.type === 'up') {
+        if (f.time >= minTime) {
+          if (currentPoints.length === 0 && i > 0 && list[i - 1].type !== 'up') {
+            const prev = list[i - 1];
+            const px = Number.isFinite(prev.x) ? prev.x : 256;
+            const py = flipY ? 384 - (Number.isFinite(prev.y) ? prev.y : 192) : (Number.isFinite(prev.y) ? prev.y : 192);
+            currentPoints.push({ x: px, y: py, time: minTime });
+          }
+          if (currentPoints.length > 0) {
+            currentPoints.push({ x: fx, y: fy, time: f.time });
+          }
+        }
+        if (currentPoints.length > 0) {
+          strokes.push({ pointerId: pid, points: currentPoints });
+          currentPoints = [];
+        }
+        continue;
+      }
+
+      // MOVE frame
+      if (f.time < minTime) {
+        // Check if next point extends past minTime while staying pressed
+        const next = i + 1 < list.length ? list[i + 1] : null;
+        if (next && next.type === 'move' && next.time > f.time) {
+          const endT = Math.min(timeMs, next.time);
+          if (endT >= minTime) {
+            const tStart = Math.max(0, Math.min(1, (minTime - f.time) / (next.time - f.time)));
+            const nx = Number.isFinite(next.x) ? next.x : fx;
+            const ny = flipY ? 384 - (Number.isFinite(next.y) ? next.y : fyRaw) : (Number.isFinite(next.y) ? next.y : fyRaw);
+            currentPoints.push({
+              x: fx + (nx - fx) * tStart,
+              y: fy + (ny - fy) * tStart,
+              time: minTime,
+            });
+          }
+        } else if (next && next.type === 'up' && next.time >= minTime) {
+          currentPoints.push({ x: fx, y: fy, time: minTime });
+        }
+      } else {
+        if (currentPoints.length === 0 && i > 0 && list[i - 1].type !== 'up') {
+          const prev = list[i - 1];
+          const px = Number.isFinite(prev.x) ? prev.x : 256;
+          const py = flipY ? 384 - (Number.isFinite(prev.y) ? prev.y : 192) : (Number.isFinite(prev.y) ? prev.y : 192);
+          const span = Math.max(1, f.time - prev.time);
+          const tStart = Math.max(0, Math.min(1, (minTime - prev.time) / span));
+          currentPoints.push({
+            x: px + (fx - px) * tStart,
+            y: py + (fy - py) * tStart,
+            time: minTime,
+          });
+        }
+        currentPoints.push({ x: fx, y: fy, time: f.time });
+      }
+    }
+
+    // Extend currently active stroke right up to `timeMs`
+    const lastActiveIdx = list.findIndex((f) => f.time > timeMs);
+    const curIdx = lastActiveIdx === -1 ? list.length - 1 : lastActiveIdx - 1;
+    if (curIdx >= 0 && list[curIdx].type !== 'up') {
+      const cur = list[curIdx];
+      const cx0 = Number.isFinite(cur.x) ? cur.x : 256;
+      const cy0 = flipY ? 384 - (Number.isFinite(cur.y) ? cur.y : 192) : (Number.isFinite(cur.y) ? cur.y : 192);
+      const next = curIdx + 1 < list.length ? list[curIdx + 1] : null;
+      let ex = cx0;
+      let ey = cy0;
+      if (next && next.type === 'move' && next.time > cur.time && next.time - cur.time < 2500) {
+        const nx = Number.isFinite(next.x) ? next.x : cx0;
+        const ny = flipY ? 384 - (Number.isFinite(next.y) ? next.y : 192) : (Number.isFinite(next.y) ? next.y : 192);
+        const t = Math.max(0, Math.min(1, (timeMs - cur.time) / (next.time - cur.time)));
+        ex = cx0 + (nx - cx0) * t;
+        ey = cy0 + (ny - cy0) * t;
+      }
+      if (currentPoints.length === 0) {
+        currentPoints.push({ x: ex, y: ey, time: Math.max(minTime, cur.time) });
+      }
+      currentPoints.push({ x: ex, y: ey, time: timeMs });
+    }
+
+    if (currentPoints.length > 0) {
+      strokes.push({ pointerId: pid, points: currentPoints });
+    }
+  }
+
+  return strokes;
+}
+
+/**
+ * Returns all genuine ACTION_DOWN press events within [fromTimeMs, toTimeMs] plus cumulative
+ * per-track tap counts up to `toTimeMs` (used for touch ripples and K1/K2 tap counters).
+ */
+export function getReplayDownEventsInWindow(
+  replay: ReplayData,
+  fromTimeMs: number,
+  toTimeMs: number,
+  hardRock: boolean,
+  map?: BeatmapData | null,
+): { events: ReplayDownEvent[]; k1Count: number; k2Count: number } {
+  if (replay.frames.length === 0) return { events: [], k1Count: 0, k2Count: 0 };
+  const flipY = shouldFlipReplayY(replay, hardRock, map);
+  const events: ReplayDownEvent[] = [];
+  let k1Count = 0;
+  let k2Count = 0;
+
+  for (let i = 0; i < replay.frames.length; i++) {
+    const f = replay.frames[i];
+    if (f.time > toTimeMs) break;
+    if (f.type !== 'down') continue;
+    if (f.pointerId % 2 === 0) k1Count++;
+    else k2Count++;
+    if (f.time >= fromTimeMs && Number.isFinite(f.x) && Number.isFinite(f.y)) {
+      events.push({
+        pointerId: f.pointerId,
+        time: f.time,
+        x: f.x,
+        y: flipY ? 384 - f.y : f.y,
+      });
+    }
+  }
+
+  return { events, k1Count, k2Count };
 }
 
 /**

@@ -97,7 +97,19 @@ export const SKIN_IMAGE_KEYS = [
   'play-warningarrow',
   'play-skip',
   'play-unranked',
+  'section-pass',
+  'section-fail',
   'comboburst',
+  'comboburst-0',
+  'comboburst-1',
+  'comboburst-2',
+  'comboburst-3',
+  'comboburst-4',
+  'comboburst-5',
+  'comboburst-6',
+  'comboburst-7',
+  'comboburst-8',
+  'comboburst-9',
   'ranking-x-small',
   'ranking-xh-small',
   'ranking-s-small',
@@ -125,6 +137,12 @@ export const SKIN_IMAGE_KEYS = [
   'selection-mod-halftime',
   'selection-mod-flashlight',
   'selection-mod-nofail',
+  'selection-mod-autoplay',
+  'selection-mod-relax',
+  'selection-mod-scorev2',
+  'selection-mod-precise',
+  'selection-mod-speedup',
+  'selection-mod-perfect',
   'default-0',
   'default-1',
   'default-2',
@@ -350,6 +368,9 @@ export function parseSkinJson(text: string): SkinJsonConfig {
       if (typeof sliderSection.sliderBodyWidth === 'number' && Number.isFinite(sliderSection.sliderBodyWidth)) {
         cfg.sliderBodyWidth = Math.max(10, Math.min(120, sliderSection.sliderBodyWidth));
       }
+      if (typeof sliderSection.sliderBorderWidth === 'number' && Number.isFinite(sliderSection.sliderBorderWidth)) {
+        cfg.sliderBorderWidth = Math.max(0, Math.min(30, sliderSection.sliderBorderWidth));
+      }
       if (typeof sliderSection.sliderHintEnable === 'boolean') {
         cfg.sliderHintEnable = sliderSection.sliderHintEnable;
       }
@@ -365,6 +386,11 @@ export function parseSkinJson(text: string): SkinJsonConfig {
       ) {
         cfg.sliderHintShowMinLength = Math.max(0, sliderSection.sliderHintShowMinLength);
       }
+      const hintHex = normalizeHexColor(sliderSection.sliderHintColor);
+      if (hintHex) cfg.sliderHintColor = hintHex;
+      if (typeof sliderSection.sliderBallFlip === 'boolean') {
+        cfg.sliderBallFlip = sliderSection.sliderBallFlip;
+      }
       if (typeof sliderSection.sliderBallTint === 'boolean') {
         cfg.sliderBallTint = sliderSection.sliderBallTint;
       }
@@ -375,6 +401,7 @@ export function parseSkinJson(text: string): SkinJsonConfig {
     if (cursorSection && typeof cursorSection === 'object') {
       if (typeof cursorSection.rotateCursor === 'boolean') cfg.cursorRotate = cursorSection.rotateCursor;
       if (typeof cursorSection.cursorRotate === 'boolean') cfg.cursorRotate = cursorSection.cursorRotate;
+      if (typeof cursorSection.rotateCursorTrail === 'boolean') cfg.rotateCursorTrail = cursorSection.rotateCursorTrail;
       if (typeof cursorSection.cursorExpand === 'boolean') cfg.cursorExpand = cursorSection.cursorExpand;
       if (typeof cursorSection.cursorSize === 'number' && Number.isFinite(cursorSection.cursorSize)) {
         cfg.cursorSize = Math.max(0.4, Math.min(2.5, cursorSection.cursorSize));
@@ -402,6 +429,9 @@ export function parseSkinJson(text: string): SkinJsonConfig {
       if (typeof fontsSection.comboOverlap === 'number') {
         cfg.comboOverlap = fontsSection.comboOverlap;
       }
+      if (typeof fontsSection.comboTextScale === 'number' && Number.isFinite(fontsSection.comboTextScale)) {
+        cfg.comboTextScale = Math.max(0.3, Math.min(3, fontsSection.comboTextScale));
+      }
     }
 
     // Utils
@@ -412,6 +442,9 @@ export function parseSkinJson(text: string): SkinJsonConfig {
       }
       if (typeof utilsSection.disableKiai === 'boolean') {
         cfg.disableKiai = utilsSection.disableKiai;
+      }
+      if (typeof utilsSection.comboTextScale === 'number' && Number.isFinite(utilsSection.comboTextScale)) {
+        cfg.comboTextScale = Math.max(0.3, Math.min(3, utilsSection.comboTextScale));
       }
       if (typeof utilsSection.animationFramerate === 'number' && utilsSection.animationFramerate > 0) {
         cfg.animationFramerate = utilsSection.animationFramerate;
@@ -425,6 +458,25 @@ export function parseSkinJson(text: string): SkinJsonConfig {
       cfg.menuItemVersionsDefaultColor = normalizeHexColor(colorSection.MenuItemVersionsDefaultColor);
       cfg.menuItemSelectedTextColor = normalizeHexColor(colorSection.MenuItemSelectedTextColor);
       cfg.menuItemDefaultTextColor = normalizeHexColor(colorSection.MenuItemDefaultTextColor);
+    }
+
+    // HUD v2 (HUDSkinData.kt array)
+    if (Array.isArray(raw.HUD)) {
+      const hudItems: NonNullable<SkinJsonConfig['hudLayout']> = [];
+      for (const entry of raw.HUD) {
+        if (entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).type === 'string') {
+          const item = entry as Record<string, unknown>;
+          hudItems.push({
+            type: String(item.type),
+            x: typeof item.x === 'number' && Number.isFinite(item.x) ? item.x : 0,
+            y: typeof item.y === 'number' && Number.isFinite(item.y) ? item.y : 0,
+            anchor: typeof item.anchor === 'string' ? item.anchor : 'Center',
+            origin: typeof item.origin === 'string' ? item.origin : 'Center',
+            scale: typeof item.scale === 'number' && Number.isFinite(item.scale) ? item.scale : 1,
+          });
+        }
+      }
+      if (hudItems.length > 0) cfg.hudLayout = hudItems;
     }
 
     // Layout
@@ -759,6 +811,7 @@ async function decodeSkinFromFiles(
   };
 
   const images: Record<string, ImageBitmap | HTMLImageElement> = {};
+  const imageScales: Record<string, 1 | 2> = {};
   const sounds: Record<string, ArrayBuffer> = {};
 
   const entries = Object.entries(files);
@@ -794,6 +847,7 @@ async function decodeSkinFromFiles(
         targetKey.startsWith('default-') ||
         targetKey.startsWith('score-') ||
         targetKey.startsWith('combo-') ||
+        targetKey.startsWith('comboburst') ||
         targetKey.startsWith('hit300') ||
         targetKey.startsWith('hit100') ||
         targetKey.startsWith('hit50') ||
@@ -805,7 +859,10 @@ async function decodeSkinFromFiles(
       if (images[targetKey] && !is2x && !mappedDefault && !mappedScore && !mappedCombo) continue;
       const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
       const decoded = await decodeImage(bytes, mime);
-      if (decoded) images[targetKey] = decoded;
+      if (decoded) {
+        images[targetKey] = decoded;
+        imageScales[targetKey] = is2x ? 2 : 1;
+      }
     } else if (ext === '.wav' || ext === '.ogg' || ext === '.mp3') {
       if (!knownSoundSet.has(base)) continue;
       const copy = new Uint8Array(bytes.byteLength);
@@ -820,6 +877,7 @@ async function decodeSkinFromFiles(
     source: 'custom',
     config,
     images,
+    imageScales,
     sounds,
     loadedImageCount: Object.keys(images).length,
     loadedSoundCount: Object.keys(sounds).length,

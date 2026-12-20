@@ -206,6 +206,15 @@ export interface ReplayData {
   sourceLabel: string;
 }
 
+export interface HudElementLayoutConfig {
+  type: string;
+  x: number;
+  y: number;
+  anchor: string;
+  origin: string;
+  scale: number;
+}
+
 export interface SkinJsonConfig {
   name?: string;
   author?: string;
@@ -216,6 +225,7 @@ export interface SkinJsonConfig {
   // Slider (official osu!droid skin.json + skin.ini)
   sliderFollowComboColor?: boolean;
   sliderBorderColor?: string;
+  sliderBorderWidth?: number;
   sliderTrackOverride?: string;
   sliderBodyColor?: string;
   sliderBodyBaseAlpha?: number;
@@ -224,10 +234,13 @@ export interface SkinJsonConfig {
   sliderHintAlpha?: number;
   sliderHintWidth?: number;
   sliderHintShowMinLength?: number;
+  sliderHintColor?: string;
+  sliderBallFlip?: boolean;
   sliderBallTint?: boolean;
   // Cursor
   cursorSize?: number;
   cursorRotate?: boolean;
+  rotateCursorTrail?: boolean;
   cursorExpand?: boolean;
   cursorCentre?: boolean;
   // Fonts & prefixes
@@ -237,6 +250,7 @@ export interface SkinJsonConfig {
   scoreOverlap?: number;
   comboPrefix?: string;
   comboOverlap?: number;
+  comboTextScale?: number;
   animationFramerate?: number;
   // Utils
   limitComboTextLength?: boolean;
@@ -248,6 +262,7 @@ export interface SkinJsonConfig {
   menuItemDefaultTextColor?: string;
   // Layout metadata from skin.json
   layout?: Record<string, { w?: number; h?: number; x?: number; y?: number; scale?: number; scaleWhenHold?: boolean }>;
+  hudLayout?: HudElementLayoutConfig[];
   // Detected config files present in skin archive
   hasSkinIni?: boolean;
   hasSkinJson?: boolean;
@@ -259,6 +274,8 @@ export interface SkinAssets {
   source: 'osudroid' | 'custom' | 'procedural';
   config: SkinJsonConfig;
   images: Record<string, ImageBitmap | HTMLImageElement>;
+  /** 2 when sourced from an @2x asset so logical 720p dimensions stay 1:1 with osu!droid */
+  imageScales?: Record<string, 1 | 2>;
   sounds: Record<string, ArrayBuffer>;
   loadedImageCount: number;
   loadedSoundCount: number;
