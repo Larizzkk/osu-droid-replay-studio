@@ -1,4 +1,4 @@
-import { unzipSync, inflateSync } from 'fflate';
+import { safeUnzipSync, safeUnzlibOrInflate } from './zipUtils';
 import { getSliderBallPosition } from './curveMath';
 import type {
   BeatmapData,
@@ -722,7 +722,7 @@ function parseOsrModBitmask(mask: number): ModKey[] {
  */
 function extractOdrStreamBytes(bytes: Uint8Array): Uint8Array {
   if (bytes.length > 4 && bytes[0] === 0x50 && bytes[1] === 0x4b) {
-    const unzipped = unzipSync(bytes);
+    const unzipped = safeUnzipSync(bytes);
     const dataEntry =
       unzipped['data'] ?? Object.values(unzipped).find((arr) => arr.byteLength > 0);
     if (!dataEntry) throw new Error('В архиве .odr отсутствует файл data.');
@@ -733,7 +733,7 @@ function extractOdrStreamBytes(bytes: Uint8Array): Uint8Array {
     bytes[0] === 0x78 &&
     (bytes[1] === 0x9c || bytes[1] === 0x01 || bytes[1] === 0xda)
   ) {
-    return inflateSync(bytes);
+    return safeUnzlibOrInflate(bytes);
   }
   return bytes;
 }

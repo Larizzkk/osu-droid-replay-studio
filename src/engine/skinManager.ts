@@ -1,4 +1,4 @@
-import { unzipSync } from 'fflate';
+import { safeUnzipSync } from './zipUtils';
 import type { SkinAssets, SkinJsonConfig, StoredSkinMeta } from '../types/osu';
 
 const DB_NAME = 'osudroid_replay_studio_skins';
@@ -889,7 +889,7 @@ export async function importCustomSkinZip(
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<SkinAssets> {
   const raw = new Uint8Array(await file.arrayBuffer());
-  const files = unzipSync(raw);
+  const files = safeUnzipSync(raw);
   const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const cleanName = file.name.replace(/\.(osk|zip)$/i, '').slice(0, 64) || 'Custom Skin';
   const skin = await decodeSkinFromFiles(id, cleanName, files, onProgress);
@@ -906,7 +906,7 @@ export async function importCustomSkinZip(
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction([STORE_META, STORE_BLOBS], 'readwrite');
       tx.objectStore(STORE_META).put(meta);
-      tx.objectStore(STORE_BLOBS).put({ id, bytes: raw.buffer });
+      tx.objectStore(STORE_BLOBS).put({ id, bytes: raw.slice().buffer });
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -936,7 +936,7 @@ export async function loadStoredSkin(
       req.onerror = () => reject(req.error);
     });
     if (!meta || !record) return null;
-    const files = unzipSync(new Uint8Array(record.bytes));
+    const files = safeUnzipSync(new Uint8Array(record.bytes));
     return await decodeSkinFromFiles(id, meta.name, files, onProgress);
   } catch {
     return null;

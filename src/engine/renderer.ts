@@ -1109,7 +1109,7 @@ export class OsuReplayRenderer {
       const kiaiPhase = (timeMs % beatMs) / beatMs;
       const kiaiAlpha = Math.max(0, 1 - kiaiPhase * 1.8) * 0.055;
       if (kiaiAlpha > 0.004) {
-        ctx.fillStyle = `rgba(244, 169, 196, ${kiaiAlpha})`;
+        ctx.fillStyle = `rgba(255, 255, 255, ${(kiaiAlpha * 0.65).toFixed(4)})`;
         ctx.fillRect(0, 0, canvasW, canvasH);
       }
     }
@@ -1145,31 +1145,10 @@ export class OsuReplayRenderer {
     canvasH: number,
     backgroundDim: number,
   ): void {
-    // 1. Subtle 512x384 gameplay playfield zone & crisp frame inside RES_WIDTH x RES_HEIGHT
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
-    ctx.fillRect(this.pfX, this.pfY, this.pfW, this.pfH);
-
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    // 1. Subtle neutral 512x384 gameplay playfield frame inside RES_WIDTH x RES_HEIGHT
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
     ctx.lineWidth = Math.max(1, 1.4 * this.scale);
     ctx.strokeRect(this.pfX, this.pfY, this.pfW, this.pfH);
-
-    const tick = Math.max(10, 18 * this.scale);
-    ctx.strokeStyle = 'rgba(244, 169, 196, 0.55)';
-    ctx.lineWidth = Math.max(1.5, 2 * this.scale);
-    ctx.beginPath();
-    ctx.moveTo(this.pfX, this.pfY + tick);
-    ctx.lineTo(this.pfX, this.pfY);
-    ctx.lineTo(this.pfX + tick, this.pfY);
-    ctx.moveTo(this.pfX + this.pfW - tick, this.pfY);
-    ctx.lineTo(this.pfX + this.pfW, this.pfY);
-    ctx.lineTo(this.pfX + this.pfW, this.pfY + tick);
-    ctx.moveTo(this.pfX, this.pfY + this.pfH - tick);
-    ctx.lineTo(this.pfX, this.pfY + this.pfH);
-    ctx.lineTo(this.pfX + tick, this.pfY + this.pfH);
-    ctx.moveTo(this.pfX + this.pfW - tick, this.pfY + this.pfH);
-    ctx.lineTo(this.pfX + this.pfW, this.pfY + this.pfH);
-    ctx.lineTo(this.pfX + this.pfW, this.pfY + this.pfH - tick);
-    ctx.stroke();
 
     // 2. GameScene.java sceneBorder around zoomed camera viewport when playfieldSize < 1.0
     if (this.camZoom < 0.995) {

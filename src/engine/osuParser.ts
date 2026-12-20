@@ -1,5 +1,5 @@
 import SparkMD5 from 'spark-md5';
-import { unzipSync } from 'fflate';
+import { safeUnzipSync } from './zipUtils';
 import { buildSliderPath, sampleSliderPath } from './curveMath';
 import type {
   BeatmapData,
@@ -641,7 +641,7 @@ export interface UnpackedOsz {
 }
 
 export function unpackOsz(bytes: Uint8Array): UnpackedOsz {
-  const files = unzipSync(bytes);
+  const files = safeUnzipSync(bytes);
   const fileLookup = new Map<string, string>();
   const diffs: BeatmapDiffOption[] = [];
   const decoder = new TextDecoder('utf-8');

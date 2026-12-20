@@ -671,9 +671,33 @@ app.get('/api/maps/download/:setId', async (req, res) => {
         continue;
       }
       const buffer = await readBoundedBuffer(response, MAX_OSZ_BYTES);
-      // Basic ZIP signature check (PK\x03\x04)
+      // Validate ZIP local header AND End-Of-Central-Directory (PK\x05\x06) + Central Directory bounds
       if (buffer.byteLength < 100 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
-        errors.push(`${item.mirror}: invalid osz payload`);
+        errors.push(`${item.mirror}: invalid osz header`);
+        continue;
+      }
+      let hasValidZipStructure = false;
+      const minEocd = Math.max(0, buffer.byteLength - 65558);
+      for (let i = buffer.byteLength - 22; i >= minEocd; i--) {
+        if (buffer[i] === 0x50 && buffer[i + 1] === 0x4b && buffer[i + 2] === 0x05 && buffer[i + 3] === 0x06) {
+          const commentLen = buffer.readUInt16LE(i + 20);
+          const cdSize = buffer.readUInt32LE(i + 12);
+          const cdOffset = buffer.readUInt32LE(i + 16);
+          if (
+            i + 22 + commentLen <= buffer.byteLength &&
+            (cdOffset === 0xffffffff ||
+              (cdOffset + cdSize <= i &&
+                cdOffset + 4 <= buffer.byteLength &&
+                buffer[cdOffset] === 0x50 &&
+                buffer[cdOffset + 1] === 0x4b))
+          ) {
+            hasValidZipStructure = true;
+            break;
+          }
+        }
+      }
+      if (!hasValidZipStructure) {
+        errors.push(`${item.mirror}: truncated or invalid zip central directory`);
         continue;
       }
       res.setHeader('Content-Type', 'application/x-osu-beatmap-archive');
