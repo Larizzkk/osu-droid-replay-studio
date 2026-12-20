@@ -28,10 +28,19 @@ export function getExportDimensions(settings: RenderSettings): { width: number; 
   return { width: w - (w % 2), height: baseH - (baseH % 2) };
 }
 
-async function detectWebCodecsSupport(width: number, height: number, fps: number, bitrateBps: number, wantAudio: boolean): Promise<{
+async function detectWebCodecsSupport(
+  width: number,
+  height: number,
+  fps: number,
+  bitrateBps: number,
+  bitrateMode: 'variable' | 'constant',
+  wantAudio: boolean,
+  audioBitrateBps: number,
+): Promise<{
   videoSupported: boolean;
   videoCodec: string;
   latencyMode: LatencyMode | undefined;
+  bitrateMode: VideoEncoderBitrateMode | undefined;
   audioSupported: boolean;
   audioCodec: 'mp4a.40.2' | 'opus' | '';
   muxerAudioCodec: 'aac' | 'opus' | '';
@@ -41,52 +50,65 @@ async function detectWebCodecsSupport(width: number, height: number, fps: number
       videoSupported: false,
       videoCodec: '',
       latencyMode: undefined,
+      bitrateMode: undefined,
       audioSupported: false,
       audioCodec: '',
       muxerAudioCodec: '',
     };
   }
 
-  // Prefer Constrained Baseline / Baseline profiles (no B-frames) and levels supporting up to 1080p120 / 1440p60.
+  // Prefer High Profile (CABAC + 8x8 transform, much sharper at equal bitrate),
+  // then Main Profile, then Constrained Baseline; check Level 5.2 down to 3.1.
   const videoCandidates = [
+    'avc1.640034',
+    'avc1.640033',
+    'avc1.640032',
+    'avc1.64002a',
+    'avc1.640028',
+    'avc1.4d0034',
+    'avc1.4d0033',
+    'avc1.4d002a',
     'avc1.42e034',
     'avc1.42e033',
     'avc1.42e02a',
     'avc1.420033',
     'avc1.42002a',
     'avc1.42001f',
-    'avc1.4d0034',
-    'avc1.4d0033',
-    'avc1.4d002a',
-    'avc1.640034',
-    'avc1.640033',
-    'avc1.64002a',
-    'avc1.640028',
   ];
 
   let videoCodec = '';
   let latencyMode: LatencyMode | undefined;
+  let resolvedBitrateMode: VideoEncoderBitrateMode | undefined;
 
-  for (const mode of ['realtime', undefined] as const) {
-    for (const codec of videoCandidates) {
-      try {
-        const config: VideoEncoderConfig = {
-          codec,
-          width,
-          height,
-          bitrate: bitrateBps,
-          framerate: fps,
-          ...(mode ? { latencyMode: mode } : {}),
-        };
-        const check = await VideoEncoder.isConfigSupported(config);
-        if (check.supported) {
-          videoCodec = codec;
-          latencyMode = mode;
-          break;
+  // Prefer offline 'quality' mode (lookahead + RDO) over 'realtime' (which degrades quality).
+  const latencyOrder: Array<LatencyMode | undefined> = ['quality', undefined, 'realtime'];
+  const brModeOrder: Array<VideoEncoderBitrateMode | undefined> = [bitrateMode, undefined];
+
+  for (const mode of latencyOrder) {
+    for (const brMode of brModeOrder) {
+      for (const codec of videoCandidates) {
+        try {
+          const config: VideoEncoderConfig = {
+            codec,
+            width,
+            height,
+            bitrate: bitrateBps,
+            framerate: fps,
+            ...(brMode ? { bitrateMode: brMode } : {}),
+            ...(mode ? { latencyMode: mode } : {}),
+          };
+          const check = await VideoEncoder.isConfigSupported(config);
+          if (check.supported) {
+            videoCodec = codec;
+            latencyMode = mode;
+            resolvedBitrateMode = brMode;
+            break;
+          }
+        } catch {
+          continue;
         }
-      } catch {
-        continue;
       }
+      if (videoCodec) break;
     }
     if (videoCodec) break;
   }
@@ -96,8 +118,8 @@ async function detectWebCodecsSupport(width: number, height: number, fps: number
   let muxerAudioCodec: 'aac' | 'opus' | '' = '';
   if (wantAudio && typeof AudioEncoder !== 'undefined' && typeof AudioData !== 'undefined') {
     const audioCandidates: Array<{ webCodec: 'mp4a.40.2' | 'opus'; muxer: 'aac' | 'opus'; bitrate: number }> = [
-      { webCodec: 'mp4a.40.2', muxer: 'aac', bitrate: 192_000 },
-      { webCodec: 'opus', muxer: 'opus', bitrate: 160_000 },
+      { webCodec: 'mp4a.40.2', muxer: 'aac', bitrate: audioBitrateBps },
+      { webCodec: 'opus', muxer: 'opus', bitrate: Math.min(256_000, audioBitrateBps) },
     ];
     for (const cand of audioCandidates) {
       try {
@@ -122,6 +144,7 @@ async function detectWebCodecsSupport(width: number, height: number, fps: number
     videoSupported: Boolean(videoCodec),
     videoCodec,
     latencyMode,
+    bitrateMode: resolvedBitrateMode,
     audioSupported: Boolean(audioCodec),
     audioCodec,
     muxerAudioCodec,
@@ -155,9 +178,21 @@ async function waitForEncoderDrain(encoder: VideoEncoder | AudioEncoder, maxQueu
         finish();
       }
     };
-    const timer = setTimeout(finish, 200);
+    const timer = setTimeout(finish, 250);
     encoder.addEventListener('dequeue', onDequeue);
   });
+}
+
+function createImmediateYield(): () => Promise<void> {
+  if (typeof MessageChannel !== 'undefined') {
+    const ch = new MessageChannel();
+    return () =>
+      new Promise<void>((resolve) => {
+        ch.port1.onmessage = () => resolve();
+        ch.port2.postMessage(null);
+      });
+  }
+  return () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
 
 function chooseWebmMimeType(): string {
@@ -194,7 +229,9 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
   const { map, replay, skin, settings, audioEngine, playerAvatarUrl, signal, onProgress } = opts;
   const { width, height } = getExportDimensions(settings);
   const fps = settings.exportFps;
-  const bitrateBps = Math.max(2_000_000, Math.min(40_000_000, settings.exportBitrateMbps * 1_000_000));
+  const bitrateBps = Math.max(2_000_000, Math.min(60_000_000, settings.exportBitrateMbps * 1_000_000));
+  const bitrateMode: 'variable' | 'constant' = settings.exportBitrateMode ?? 'variable';
+  const audioBitrateBps = (settings.exportAudioBitrateKbps ?? 192) * 1000;
   const speed =
     settings.mods.includes('DT') || settings.mods.includes('NC')
       ? 1.5
@@ -234,11 +271,20 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
 
   const wcSupport =
     settings.exportFormat !== 'webm'
-      ? await detectWebCodecsSupport(width, height, fps, bitrateBps, settings.exportIncludeAudio)
+      ? await detectWebCodecsSupport(
+          width,
+          height,
+          fps,
+          bitrateBps,
+          bitrateMode,
+          settings.exportIncludeAudio,
+          audioBitrateBps,
+        )
       : {
           videoSupported: false,
           videoCodec: '',
           latencyMode: undefined,
+          bitrateMode: undefined,
           audioSupported: false,
           audioCodec: '' as const,
           muxerAudioCodec: '' as const,
@@ -280,9 +326,11 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
       baseName,
       videoCodec: wcSupport.videoCodec,
       latencyMode: wcSupport.latencyMode,
+      bitrateMode: wcSupport.bitrateMode,
       includeAudio: settings.exportIncludeAudio && wcSupport.audioSupported,
       audioCodec: wcSupport.audioCodec,
       muxerAudioCodec: wcSupport.muxerAudioCodec,
+      audioBitrateBps,
       signal,
       startTs,
       onProgress,
@@ -340,9 +388,11 @@ async function exportWithWebCodecsMp4(
   args: InternalExportArgs & {
     videoCodec: string;
     latencyMode: LatencyMode | undefined;
+    bitrateMode: VideoEncoderBitrateMode | undefined;
     includeAudio: boolean;
     audioCodec: 'mp4a.40.2' | 'opus' | '';
     muxerAudioCodec: 'aac' | 'opus' | '';
+    audioBitrateBps: number;
   },
 ): Promise<RenderJobState> {
   const {
@@ -364,9 +414,11 @@ async function exportWithWebCodecsMp4(
     baseName,
     videoCodec,
     latencyMode,
+    bitrateMode,
     includeAudio,
     audioCodec,
     muxerAudioCodec,
+    audioBitrateBps,
     signal,
     startTs,
     onProgress,
@@ -374,9 +426,14 @@ async function exportWithWebCodecsMp4(
 
   const hasValidAudio = includeAudio && Boolean(audioCodec) && Boolean(muxerAudioCodec);
   const audioLabel = muxerAudioCodec === 'opus' ? 'Opus' : 'AAC';
+  const profileLabel = videoCodec.startsWith('avc1.64')
+    ? 'High'
+    : videoCodec.startsWith('avc1.4d')
+      ? 'Main'
+      : 'H.264';
   const codecLabel = hasValidAudio
-    ? `MP4 (H.264 + ${audioLabel} · ${fps} FPS)`
-    : `MP4 (H.264 · без звука · ${fps} FPS)`;
+    ? `MP4 (${profileLabel} + ${audioLabel} · ${fps} FPS)`
+    : `MP4 (${profileLabel} · без звука · ${fps} FPS)`;
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -385,6 +442,8 @@ async function exportWithWebCodecsMp4(
   if (!ctx) {
     throw new Error('Не удалось создать контекст холста для экспорта.');
   }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   const renderer = new OsuReplayRenderer(skin);
   renderer.setBeatmap(map, settings);
@@ -548,6 +607,7 @@ async function exportWithWebCodecsMp4(
     height,
     bitrate: bitrateBps,
     framerate: fps,
+    ...(bitrateMode ? { bitrateMode } : {}),
     ...(latencyMode ? { latencyMode } : {}),
   };
   videoEncoder.configure(videoConfig);
@@ -615,13 +675,14 @@ async function exportWithWebCodecsMp4(
         codec: audioCodec,
         sampleRate: 48000,
         numberOfChannels: 2,
-        bitrate: muxerAudioCodec === 'opus' ? 160_000 : 192_000,
+        bitrate: muxerAudioCodec === 'opus' ? Math.min(256_000, audioBitrateBps) : audioBitrateBps,
       });
 
       const chunkSize = muxerAudioCodec === 'opus' ? 960 : 1024;
       const totalSamples = mixedBuffer.length;
       const left = mixedBuffer.getChannelData(0);
       const right = mixedBuffer.numberOfChannels > 1 ? mixedBuffer.getChannelData(1) : left;
+      const planarFull = new Float32Array(chunkSize * 2);
 
       for (let offset = 0; offset < totalSamples; offset += chunkSize) {
         if (signal.aborted) {
@@ -638,7 +699,7 @@ async function exportWithWebCodecsMp4(
         if (encodeError) throw encodeError;
 
         const frames = Math.min(chunkSize, totalSamples - offset);
-        const planar = new Float32Array(frames * 2);
+        const planar = frames === chunkSize ? planarFull : new Float32Array(frames * 2);
         planar.set(left.subarray(offset, offset + frames), 0);
         planar.set(right.subarray(offset, offset + frames), frames);
 
@@ -653,7 +714,7 @@ async function exportWithWebCodecsMp4(
         audioEncoder.encode(audioData);
         audioData.close();
 
-        if (audioEncoder.encodeQueueSize > 16) {
+        if (audioEncoder.encodeQueueSize > 24) {
           await waitForEncoderDrain(audioEncoder, 8);
         }
       }
@@ -667,8 +728,13 @@ async function exportWithWebCodecsMp4(
       }
     }
 
-    // Deterministic frame-by-frame offline render
-    const keyFrameInterval = fps * 2;
+    // Deterministic frame-by-frame offline render with time-budgeted MessageChannel yield
+    // (eliminates 4ms browser setTimeout clamping on Oracle Free Tier VMs).
+    const keyFrameInterval = fps * (settings.exportKeyframeIntervalSec ?? 2);
+    const frameDurRounded = Math.round(frameDurationUs);
+    const yieldToMain = createImmediateYield();
+    let lastUiReportTs = performance.now();
+
     for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
       if (signal.aborted) {
         return {
@@ -687,17 +753,18 @@ async function exportWithWebCodecsMp4(
       renderer.renderFrame(ctx, width, height, mapTimeMs, settings);
 
       const timestampUs = Math.round((frameIdx / fps) * 1_000_000);
-      const frame = new VideoFrame(canvas, { timestamp: timestampUs, duration: Math.round(frameDurationUs) });
+      const frame = new VideoFrame(canvas, { timestamp: timestampUs, duration: frameDurRounded });
       videoEncoder.encode(frame, { keyFrame: frameIdx % keyFrameInterval === 0 });
       frame.close();
 
-      if (videoEncoder.encodeQueueSize > 8) {
-        await waitForEncoderDrain(videoEncoder, 4);
+      if (videoEncoder.encodeQueueSize > 12) {
+        await waitForEncoderDrain(videoEncoder, 6);
       }
 
-      // Keep UI responsive
-      if (frameIdx % 4 === 0) {
-        const elapsedSec = (performance.now() - startTs) / 1000;
+      const now = performance.now();
+      if (now - lastUiReportTs >= 45 || frameIdx === totalFrames - 1) {
+        lastUiReportTs = now;
+        const elapsedSec = (now - startTs) / 1000;
         const fpsRate = (frameIdx + 1) / Math.max(0.05, elapsedSec);
         const etaSec = Math.max(0, (totalFrames - frameIdx - 1) / Math.max(1, fpsRate));
         onProgress({
@@ -709,7 +776,7 @@ async function exportWithWebCodecsMp4(
           etaSec,
           codecLabel,
         });
-        await new Promise((resolve) => setTimeout(resolve, 0));
+        await yieldToMain();
       }
     }
 
@@ -788,6 +855,8 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
   canvas.height = height;
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw new Error('Не удалось создать холст для записи.');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   const renderer = new OsuReplayRenderer(skin);
   renderer.setBeatmap(map, settings);
@@ -812,7 +881,7 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
   const recorder = new MediaRecorder(combinedStream, {
     mimeType,
     videoBitsPerSecond: bitrateBps,
-    audioBitsPerSecond: 160_000,
+    audioBitsPerSecond: (settings.exportAudioBitrateKbps ?? 192) * 1000,
   });
 
   recorder.ondataavailable = (ev) => {

@@ -327,8 +327,12 @@ export interface RenderSettings {
   // Export settings
   exportWidth: number;
   exportHeight: number;
-  exportFps: 30 | 60 | 120;
+  exportFps: 24 | 30 | 48 | 60 | 90 | 120 | 144 | 240;
   exportBitrateMbps: number;
+  exportBitrateMode?: 'variable' | 'constant';
+  exportQualityPreset?: 'compact' | 'balanced' | 'high' | 'ultra' | 'custom';
+  exportKeyframeIntervalSec?: 1 | 2 | 4;
+  exportAudioBitrateKbps?: 128 | 192 | 256 | 320;
   exportAspect: '16:9' | '4:3' | '9:16';
   exportFormat: 'auto' | 'mp4' | 'webm';
   exportIncludeAudio: boolean;

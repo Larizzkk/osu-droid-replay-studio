@@ -1190,6 +1190,84 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 Экспорт видео
               </h2>
 
+              <div className="space-y-1.5">
+                <span className="text-[11px] text-[#B6A3AD]">Пресет качества</span>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      {
+                        id: 'compact',
+                        label: 'Telegram',
+                        apply: {
+                          exportQualityPreset: 'compact' as const,
+                          exportHeight: 720,
+                          exportWidth: 1280,
+                          exportFps: 60 as const,
+                          exportBitrateMbps: 8,
+                          exportBitrateMode: 'variable' as const,
+                          exportAudioBitrateKbps: 128 as const,
+                        },
+                      },
+                      {
+                        id: 'balanced',
+                        label: 'Баланс',
+                        apply: {
+                          exportQualityPreset: 'balanced' as const,
+                          exportHeight: 1080,
+                          exportWidth: 1920,
+                          exportFps: 60 as const,
+                          exportBitrateMbps: 18,
+                          exportBitrateMode: 'variable' as const,
+                          exportAudioBitrateKbps: 192 as const,
+                        },
+                      },
+                      {
+                        id: 'high',
+                        label: 'Высокое',
+                        apply: {
+                          exportQualityPreset: 'high' as const,
+                          exportHeight: 1080,
+                          exportWidth: 1920,
+                          exportFps: 60 as const,
+                          exportBitrateMbps: 30,
+                          exportBitrateMode: 'variable' as const,
+                          exportAudioBitrateKbps: 256 as const,
+                        },
+                      },
+                      {
+                        id: 'ultra',
+                        label: 'Ультра',
+                        apply: {
+                          exportQualityPreset: 'ultra' as const,
+                          exportHeight: 1440,
+                          exportWidth: 2560,
+                          exportFps: 120 as const,
+                          exportBitrateMbps: 48,
+                          exportBitrateMode: 'variable' as const,
+                          exportAudioBitrateKbps: 320 as const,
+                        },
+                      },
+                    ] as const
+                  ).map((preset) => {
+                    const active = (settings.exportQualityPreset ?? 'balanced') === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => onUpdateSettings(preset.apply)}
+                        className={`h-8 px-1.5 rounded-md text-[11px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'bg-[#26161E] border-[#F4A9C4] text-[#F4A9C4]'
+                            : 'bg-[#000000] border-[#241B21] text-[#B6A3AD] hover:text-[#FAF4F7]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-2.5">
                 <label className="space-y-1">
                   <span className="text-[11px] text-[#B6A3AD]">Разрешение</span>
@@ -1200,13 +1278,16 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       onUpdateSettings({
                         exportHeight: h,
                         exportWidth: Math.round((h * 16) / 9),
+                        exportQualityPreset: 'custom',
                       });
                     }}
                     className="w-full h-9 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] focus:outline-none focus:border-[#F4A9C4]"
                   >
+                    <option value={480}>480p SD</option>
                     <option value={720}>720p HD</option>
                     <option value={1080}>1080p Full HD</option>
                     <option value={1440}>1440p QHD</option>
+                    <option value={2160}>2160p 4K UHD</option>
                   </select>
                 </label>
 
@@ -1215,13 +1296,21 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   <select
                     value={settings.exportFps}
                     onChange={(e) =>
-                      onUpdateSettings({ exportFps: Number(e.target.value) as 30 | 60 | 120 })
+                      onUpdateSettings({
+                        exportFps: Number(e.target.value) as RenderSettings['exportFps'],
+                        exportQualityPreset: 'custom',
+                      })
                     }
                     className="w-full h-9 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] focus:outline-none focus:border-[#F4A9C4]"
                   >
+                    <option value={24}>24 FPS</option>
                     <option value={30}>30 FPS</option>
+                    <option value={48}>48 FPS</option>
                     <option value={60}>60 FPS</option>
+                    <option value={90}>90 FPS</option>
                     <option value={120}>120 FPS</option>
+                    <option value={144}>144 FPS</option>
+                    <option value={240}>240 FPS</option>
                   </select>
                 </label>
 
@@ -1253,10 +1342,61 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     }
                     className="w-full h-9 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] focus:outline-none focus:border-[#F4A9C4]"
                   >
-                    <option value="auto">Авто (MP4/WebM)</option>
-                    <option value="mp4">MP4 (H.264)</option>
+                    <option value="auto">Авто (MP4 High)</option>
+                    <option value="mp4">MP4 (H.264 High)</option>
                     <option value="webm">WebM (VP9)</option>
                   </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[#B6A3AD]">Режим битрейта</span>
+                  <select
+                    value={settings.exportBitrateMode ?? 'variable'}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        exportBitrateMode: e.target.value as 'variable' | 'constant',
+                        exportQualityPreset: 'custom',
+                      })
+                    }
+                    className="w-full h-9 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] focus:outline-none focus:border-[#F4A9C4]"
+                  >
+                    <option value="variable">VBR (переменный)</option>
+                    <option value="constant">CBR (постоянный)</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[#B6A3AD]">Звук / Ключ-кадры</span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <select
+                      value={settings.exportAudioBitrateKbps ?? 192}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          exportAudioBitrateKbps: Number(e.target.value) as 128 | 192 | 256 | 320,
+                          exportQualityPreset: 'custom',
+                        })
+                      }
+                      className="w-full h-9 px-1.5 rounded-md bg-[#000000] border border-[#241B21] text-[11px] font-mono text-[#FAF4F7] focus:outline-none focus:border-[#F4A9C4]"
+                    >
+                      <option value={128}>128k</option>
+                      <option value={192}>192k</option>
+                      <option value={256}>256k</option>
+                      <option value={320}>320k</option>
+                    </select>
+                    <select
+                      value={settings.exportKeyframeIntervalSec ?? 2}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          exportKeyframeIntervalSec: Number(e.target.value) as 1 | 2 | 4,
+                        })
+                      }
+                      className="w-full h-9 px-1.5 rounded-md bg-[#000000] border border-[#241B21] text-[11px] font-mono text-[#FAF4F7] focus:outline-none focus:border-[#F4A9C4]"
+                    >
+                      <option value={1}>KF 1s</option>
+                      <option value={2}>KF 2s</option>
+                      <option value={4}>KF 4s</option>
+                    </select>
+                  </div>
                 </label>
               </div>
 
@@ -1269,15 +1409,47 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 </div>
                 <input
                   type="range"
-                  min={4}
-                  max={30}
+                  min={2}
+                  max={60}
                   step={2}
                   value={settings.exportBitrateMbps}
                   onChange={(e) =>
-                    onUpdateSettings({ exportBitrateMbps: Number(e.target.value) })
+                    onUpdateSettings({
+                      exportBitrateMbps: Number(e.target.value),
+                      exportQualityPreset: 'custom',
+                    })
                   }
                   className="w-full"
                 />
+                {props.beatmap && (() => {
+                  const speed =
+                    settings.mods.includes('DT') || settings.mods.includes('NC')
+                      ? 1.5
+                      : settings.mods.includes('HT')
+                        ? 0.75
+                        : 1.0;
+                  const totalSec =
+                    (props.beatmap.metadata.duration +
+                      (settings.includeIntro ? 2800 : 0) +
+                      (settings.includeOutro ? 4200 : 0)) /
+                    1000 /
+                    speed;
+                  const audioKbps = settings.exportIncludeAudio
+                    ? (settings.exportAudioBitrateKbps ?? 192)
+                    : 0;
+                  const estMb = Math.max(
+                    1,
+                    ((settings.exportBitrateMbps * 1000 + audioKbps) * totalSec) / 8192,
+                  );
+                  return (
+                    <div className="flex justify-between text-[11px] font-mono tabular-nums text-[#7A6771]">
+                      <span>Оценка размера</span>
+                      <span className={estMb > 49 ? 'text-[#F2D69B]' : 'text-[#B6A3AD]'}>
+                        ~{estMb.toFixed(1)} МБ
+                      </span>
+                    </div>
+                  );
+                })()}
               </label>
 
               <div className="space-y-1.5 pt-1">

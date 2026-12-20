@@ -138,6 +138,7 @@ export class OsuReplayRenderer {
   private lastSpriteRadius = 0;
 
   // Reusable scratch buffers to avoid per-frame GC allocations
+  private tintScratchCanvas: HTMLCanvasElement | null = null;
   private tmpImgs: Array<ImageBitmap | HTMLImageElement | undefined> = [];
   private tmpWidths: number[] = [];
   private tmpRecent: Array<{ time: number; offset: number; judgement: 300 | 100 | 50 | 0 }> = [];
@@ -488,6 +489,8 @@ export class OsuReplayRenderer {
     this.bgCache.height = h;
     const bctx = this.bgCache.getContext('2d', { alpha: false });
     if (bctx) {
+      bctx.imageSmoothingEnabled = true;
+      bctx.imageSmoothingQuality = 'high';
       bctx.fillStyle = '#000000';
       bctx.fillRect(0, 0, w, h);
 
@@ -554,6 +557,8 @@ export class OsuReplayRenderer {
     off.width = size;
     off.height = size;
     const octx = off.getContext('2d')!;
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = 'high';
 
     const baseImg =
       variant === 'sliderend'
@@ -569,16 +574,24 @@ export class OsuReplayRenderer {
           : this.skin.images['hitcircleoverlay'];
 
     if (baseImg) {
-      const tint = document.createElement('canvas');
+      if (!this.tintScratchCanvas) {
+        this.tintScratchCanvas = document.createElement('canvas');
+      }
+      const tint = this.tintScratchCanvas;
       tint.width = size;
       tint.height = size;
       const tctx = tint.getContext('2d')!;
+      tctx.imageSmoothingEnabled = true;
+      tctx.imageSmoothingQuality = 'high';
+      tctx.globalCompositeOperation = 'source-over';
+      tctx.clearRect(0, 0, size, size);
       tctx.drawImage(baseImg, half - drawR, half - drawR, drawR * 2, drawR * 2);
       tctx.globalCompositeOperation = 'multiply';
       tctx.fillStyle = color;
       tctx.fillRect(0, 0, size, size);
       tctx.globalCompositeOperation = 'destination-in';
       tctx.drawImage(baseImg, half - drawR, half - drawR, drawR * 2, drawR * 2);
+      tctx.globalCompositeOperation = 'source-over';
       octx.drawImage(tint, 0, 0);
 
       if (overlayImg) {
@@ -632,11 +645,13 @@ export class OsuReplayRenderer {
     const cached = this.approachSpriteCache.get(color);
     if (cached) return cached;
 
-    const size = Math.max(64, Math.min(256, Math.ceil(rPx * 3.4)));
+    const size = Math.max(64, Math.min(384, Math.ceil(rPx * 3.4)));
     const off = document.createElement('canvas');
     off.width = size;
     off.height = size;
     const octx = off.getContext('2d')!;
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = 'high';
     octx.drawImage(img, 0, 0, size, size);
     octx.globalCompositeOperation = 'source-in';
     octx.fillStyle = color;
@@ -655,11 +670,13 @@ export class OsuReplayRenderer {
     if (cached) return cached;
 
     const { w, h } = this.getImageLogicalSize('lighting', img);
-    const size = Math.max(64, Math.min(256, Math.round(Math.max(w, h))));
+    const size = Math.max(64, Math.min(384, Math.round(Math.max(w, h))));
     const off = document.createElement('canvas');
     off.width = size;
     off.height = size;
     const octx = off.getContext('2d')!;
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = 'high';
     octx.drawImage(img, 0, 0, size, size);
     octx.globalCompositeOperation = 'multiply';
     octx.fillStyle = color;
@@ -721,14 +738,16 @@ export class OsuReplayRenderer {
     const offsetY = minY - pad;
 
     const off = document.createElement('canvas');
-    // Cap offscreen texture size for marathon sliders to protect GPU memory
-    const downscale = Math.min(1, 1400 / Math.max(width, height));
+    // Cap offscreen texture size for marathon sliders while staying sharp at 1440p/4K
+    const downscale = Math.min(1, 1920 / Math.max(width, height));
     off.width = Math.max(8, Math.ceil(width * downscale));
     off.height = Math.max(8, Math.ceil(height * downscale));
     const octx = off.getContext('2d');
     if (!octx) return null;
 
     octx.save();
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = 'high';
     octx.scale(downscale, downscale);
     octx.lineCap = 'round';
     octx.lineJoin = 'round';
@@ -834,12 +853,24 @@ export class OsuReplayRenderer {
     const prevRenderTimeMs = this.lastRenderTimeMs;
     this.lastRenderTimeMs = timeMs;
 
-    // 1. Single-blit cached background + BreakAnimator dim fade (0.5s brighten on break, 0.5s restore)
-    const bgCanvas = this.ensureBackgroundCache(canvasW, canvasH, settings.backgroundDim);
-    ctx.drawImage(bgCanvas, 0, 0);
-
+    // 1. Fast background draw: skip full-canvas offscreen blit when backgroundDim >= 0.995
     const activeBreak = this.getActiveBreak(timeMs);
-    if (activeBreak && activeBreak.length > 1000 && this.bgImage && this.bgImage.naturalWidth > 0 && settings.backgroundDim > 0.05) {
+    const hasBreakBrighten = Boolean(
+      activeBreak &&
+        activeBreak.length > 1000 &&
+        this.bgImage &&
+        this.bgImage.naturalWidth > 0 &&
+        settings.backgroundDim > 0.05,
+    );
+    if (settings.backgroundDim >= 0.995 && !hasBreakBrighten) {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, canvasW, canvasH);
+    } else {
+      const bgCanvas = this.ensureBackgroundCache(canvasW, canvasH, settings.backgroundDim);
+      ctx.drawImage(bgCanvas, 0, 0);
+    }
+
+    if (hasBreakBrighten && activeBreak && this.bgImage) {
       const fadeIn = Math.min(1, (timeMs - activeBreak.start) / 500);
       const fadeOut = Math.min(1, (activeBreak.end - timeMs) / 500);
       const breakVis = Math.max(0, Math.min(fadeIn, fadeOut));
@@ -2441,6 +2472,9 @@ export class OsuReplayRenderer {
                 continue;
               }
               const a = pts[i - 1];
+              if (timeMs - a.time > trailDurationMs && timeMs - b.time > trailDurationMs) {
+                continue;
+              }
               const ax = this.osuToCanvasX(a.x);
               const ay = this.osuToCanvasY(a.y);
               const segLen = Math.hypot(bx - ax, by - ay);
@@ -3269,15 +3303,20 @@ export class OsuReplayRenderer {
     ctx.scale(scale, scale);
     ctx.translate(-w * 0.5, -(cardY + cardH * 0.5));
 
-    // Drop shadow behind card
-    ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
-    ctx.shadowBlur = 42;
-    ctx.shadowOffsetY = 16;
+    // Zero-blur layered drop shadow (avoids expensive CPU shadowBlur on Oracle Free Tier VMs)
+    const drawSoftShadow = (x: number, y: number, sw: number, sh: number, r: number, yOff: number) => {
+      for (let s = 3; s >= 1; s--) {
+        const padS = s * 6;
+        this.traceRoundedRect(ctx, x - padS, y - padS * 0.4 + yOff, sw + padS * 2, sh + padS * 1.4, r + padS * 0.5);
+        ctx.fillStyle = s === 3 ? 'rgba(0, 0, 0, 0.14)' : s === 2 ? 'rgba(0, 0, 0, 0.20)' : 'rgba(0, 0, 0, 0.28)';
+        ctx.fill();
+      }
+    };
+
+    drawSoftShadow(cardX, cardY, cardW, cardH, cardR, 12);
     this.traceRoundedRect(ctx, cardX, cardY, cardW, cardH, cardR);
     ctx.fillStyle = 'rgba(9, 7, 10, 0.90)';
     ctx.fill();
-    ctx.restore();
 
     // Clipped internal card layers (artwork wash + diagonal sheen + top accent line)
     ctx.save();
@@ -3344,15 +3383,11 @@ export class OsuReplayRenderer {
     const thumbX = cardX + pad;
     const thumbY = cardY + (cardH - thumbSize) * 0.5;
 
-    // Beatmap thumbnail (or stylized vinyl emblem fallback)
-    ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-    ctx.shadowBlur = 20;
-    ctx.shadowOffsetY = 8;
+    // Beatmap thumbnail (soft layered shadow, zero shadowBlur)
+    drawSoftShadow(thumbX, thumbY, thumbSize, thumbSize, thumbR, 6);
     this.traceRoundedRect(ctx, thumbX, thumbY, thumbSize, thumbSize, thumbR);
     ctx.fillStyle = '#120D12';
     ctx.fill();
-    ctx.restore();
 
     ctx.save();
     this.traceRoundedRect(ctx, thumbX, thumbY, thumbSize, thumbSize, thumbR);
@@ -3589,15 +3624,16 @@ export class OsuReplayRenderer {
     ctx.scale(cardScale, cardScale);
     ctx.translate(-w * 0.5, -(cardY + cardH * 0.5));
 
-    // Card shadow
-    ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
-    ctx.shadowBlur = 46;
-    ctx.shadowOffsetY = 18;
+    // Zero-blur layered card shadow (fast on software renderers)
+    for (let s = 3; s >= 1; s--) {
+      const padS = s * 6;
+      this.traceRoundedRect(ctx, cardX - padS, cardY - padS * 0.4 + 14, cardW + padS * 2, cardH + padS * 1.4, cardR + padS * 0.5);
+      ctx.fillStyle = s === 3 ? 'rgba(0, 0, 0, 0.14)' : s === 2 ? 'rgba(0, 0, 0, 0.22)' : 'rgba(0, 0, 0, 0.30)';
+      ctx.fill();
+    }
     this.traceRoundedRect(ctx, cardX, cardY, cardW, cardH, cardR);
     ctx.fillStyle = 'rgba(9, 7, 10, 0.93)';
     ctx.fill();
-    ctx.restore();
 
     // Clipped internal washes & radial rank ambient aura
     ctx.save();
@@ -3734,21 +3770,13 @@ export class OsuReplayRenderer {
       const { w: gw, h: gh } = this.getImageLogicalSize(gKey, gradeImg);
       const drawH = Math.min(cardH * 0.44, 196) * popScale;
       const drawW = drawH * (gw / Math.max(1, gh));
-      ctx.save();
-      ctx.shadowColor = hexToRgba(gradeGlowColor, 0.38);
-      ctx.shadowBlur = 24;
       ctx.drawImage(gradeImg, gradeCenterX - drawW * 0.5, gradeCenterY - drawH * 0.5, drawW, drawH);
-      ctx.restore();
     } else {
-      ctx.save();
-      ctx.shadowColor = hexToRgba(gradeGlowColor, 0.45);
-      ctx.shadowBlur = 28;
       ctx.fillStyle = gradeGlowColor;
       ctx.font = `800 ${Math.round(cardH * 0.34 * popScale)}px "Exo 2", "Onest", sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(gradeLetter, gradeCenterX, gradeCenterY);
-      ctx.restore();
     }
 
     // Left column: Score, Primary Telemetry, Hit Distribution Bar & Counts

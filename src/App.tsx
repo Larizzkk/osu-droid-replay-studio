@@ -87,7 +87,11 @@ const DEFAULT_SETTINGS: RenderSettings = {
   exportWidth: 1920,
   exportHeight: 1080,
   exportFps: 60,
-  exportBitrateMbps: 14,
+  exportBitrateMbps: 18,
+  exportBitrateMode: 'variable',
+  exportQualityPreset: 'balanced',
+  exportKeyframeIntervalSec: 2,
+  exportAudioBitrateKbps: 192,
   exportAspect: '16:9',
   exportFormat: 'auto',
   exportIncludeAudio: true,
@@ -1601,12 +1605,52 @@ export default function App() {
     if (csMode === 'droid' || csMode === 'standard') patch.circleSizeMode = csMode;
 
     const fpsParam = Number(params.get('fps'));
-    if (fpsParam === 30 || fpsParam === 60 || fpsParam === 120) patch.exportFps = fpsParam;
+    if (
+      fpsParam === 24 ||
+      fpsParam === 30 ||
+      fpsParam === 48 ||
+      fpsParam === 60 ||
+      fpsParam === 90 ||
+      fpsParam === 120 ||
+      fpsParam === 144 ||
+      fpsParam === 240
+    ) {
+      patch.exportFps = fpsParam;
+    }
 
     const resParam = Number(params.get('res'));
-    if (resParam === 720 || resParam === 1080 || resParam === 1440) {
+    if (
+      resParam === 480 ||
+      resParam === 720 ||
+      resParam === 1080 ||
+      resParam === 1440 ||
+      resParam === 2160
+    ) {
       patch.exportHeight = resParam;
       patch.exportWidth = Math.round((resParam * 16) / 9);
+    }
+
+    const bitrateParam = Number(params.get('bitrate'));
+    if (Number.isFinite(bitrateParam) && bitrateParam >= 2 && bitrateParam <= 60) {
+      patch.exportBitrateMbps = Math.round(bitrateParam);
+      patch.exportQualityPreset = 'custom';
+    }
+    const brModeParam = params.get('bitrateMode');
+    if (brModeParam === 'variable' || brModeParam === 'constant') {
+      patch.exportBitrateMode = brModeParam;
+    }
+    const keyIntParam = Number(params.get('keyint'));
+    if (keyIntParam === 1 || keyIntParam === 2 || keyIntParam === 4) {
+      patch.exportKeyframeIntervalSec = keyIntParam;
+    }
+    const audioBrParam = Number(params.get('audioBitrate'));
+    if (
+      audioBrParam === 128 ||
+      audioBrParam === 192 ||
+      audioBrParam === 256 ||
+      audioBrParam === 320
+    ) {
+      patch.exportAudioBitrateKbps = audioBrParam;
     }
     const fmt = params.get('format');
     if (fmt === 'auto' || fmt === 'mp4' || fmt === 'webm') patch.exportFormat = fmt;

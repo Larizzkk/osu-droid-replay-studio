@@ -1251,10 +1251,30 @@ app.post('/api/bot/prepare', async (req, res) => {
     const pf = Math.max(0.5, Math.min(1, body.playfieldSize));
     params.set('playfieldSize', pf.toFixed(2));
   }
-  const fps = body.exportFps === 30 || body.exportFps === 120 ? body.exportFps : 60;
+  const allowedFps = new Set([24, 30, 48, 60, 90, 120, 144, 240]);
+  const fps = typeof body.exportFps === 'number' && allowedFps.has(body.exportFps) ? body.exportFps : 60;
   params.set('fps', String(fps));
-  const resH = body.exportHeight === 720 || body.exportHeight === 1440 ? body.exportHeight : 1080;
+  const allowedRes = new Set([480, 720, 1080, 1440, 2160]);
+  const resH = typeof body.exportHeight === 'number' && allowedRes.has(body.exportHeight) ? body.exportHeight : 1080;
   params.set('res', String(resH));
+  if (typeof body.exportBitrateMbps === 'number' && Number.isFinite(body.exportBitrateMbps)) {
+    const mbps = Math.max(2, Math.min(60, Math.round(body.exportBitrateMbps)));
+    params.set('bitrate', String(mbps));
+  }
+  if (body.exportBitrateMode === 'variable' || body.exportBitrateMode === 'constant') {
+    params.set('bitrateMode', body.exportBitrateMode);
+  }
+  if (body.exportKeyframeIntervalSec === 1 || body.exportKeyframeIntervalSec === 2 || body.exportKeyframeIntervalSec === 4) {
+    params.set('keyint', String(body.exportKeyframeIntervalSec));
+  }
+  if (
+    body.exportAudioBitrateKbps === 128 ||
+    body.exportAudioBitrateKbps === 192 ||
+    body.exportAudioBitrateKbps === 256 ||
+    body.exportAudioBitrateKbps === 320
+  ) {
+    params.set('audioBitrate', String(body.exportAudioBitrateKbps));
+  }
   if (body.exportFormat === 'webm' || body.exportFormat === 'mp4') {
     params.set('format', body.exportFormat);
   }
