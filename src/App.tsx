@@ -1652,6 +1652,19 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Redraw preview canvas as soon as web fonts (Exo 2 / Onest / JetBrains Mono) finish loading
+  useEffect(() => {
+    const fonts = document.fonts;
+    if (!fonts?.ready) return;
+    let active = true;
+    void fonts.ready.then(() => {
+      if (active) dirtyRef.current = true;
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Expose automation status bridge for Telegram / Discord Playwright bots
   useEffect(() => {
     const win = window as unknown as {
@@ -1734,7 +1747,7 @@ export default function App() {
     >
       {/* Clean 3-zone AMOLED Top Bar */}
       <header className="h-12 shrink-0 px-5 flex items-center justify-between gap-8 border-b border-[#241B21] bg-[#000000]">
-        <div className="font-[Plus_Jakarta_Sans] text-sm font-semibold tracking-tight text-[#FAF4F7] whitespace-nowrap shrink-0">
+        <div className="font-display text-sm font-semibold tracking-tight text-[#FAF4F7] whitespace-nowrap shrink-0">
           osu!droid Studio
         </div>
 
@@ -1997,7 +2010,7 @@ export default function App() {
             {!beatmap && (
               <div className="absolute inset-0 flex items-center justify-center p-6 pointer-events-none">
                 <div className="pointer-events-auto text-center space-y-4">
-                  <div className="font-[Plus_Jakarta_Sans] text-lg font-medium text-[#FAF4F7] tracking-tight">
+                  <div className="font-display text-lg font-medium text-[#FAF4F7] tracking-tight">
                     Перетащи <span className="font-mono text-[#F4A9C4]">.osz</span>,{' '}
                     <span className="font-mono text-[#F4A9C4]">.odr</span> или{' '}
                     <span className="font-mono text-[#F4A9C4]">.osk</span>

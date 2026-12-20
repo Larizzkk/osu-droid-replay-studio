@@ -2,8 +2,8 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  --font-sans: "Manrope", system-ui, -apple-system, sans-serif;
+  --font-display: "Exo 2", "Onest", system-ui, -apple-system, sans-serif;
+  --font-sans: "Onest", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
   /* AMOLED Black + Soft Light Pink Palette */
@@ -30,8 +30,18 @@
     height: 100%;
     background-color: #000000;
     color: #FAF4F7;
-    font-family: "Manrope", system-ui, -apple-system, sans-serif;
+    font-family: "Onest", system-ui, -apple-system, sans-serif;
+    text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
+  }
+
+  .font-display {
+    font-family: "Exo 2", "Onest", system-ui, -apple-system, sans-serif;
+    letter-spacing: -0.015em;
+  }
+
+  .font-mono {
+    font-variant-numeric: tabular-nums;
   }
 
   * {

@@ -192,7 +192,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
         {activeTab === 'maps' && (
           <>
             <div className="space-y-3">
-              <h2 className="font-[Plus_Jakarta_Sans] text-sm font-semibold text-[#FAF4F7]">
+              <h2 className="font-display text-sm font-semibold text-[#FAF4F7]">
                 Карты
               </h2>
 
@@ -446,7 +446,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
         {activeTab === 'replay' && (
           <>
             <div className="space-y-3">
-              <h2 className="font-[Plus_Jakarta_Sans] text-sm font-semibold text-[#FAF4F7]">
+              <h2 className="font-display text-sm font-semibold text-[#FAF4F7]">
                 Реплей
               </h2>
 
@@ -849,7 +849,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
         {activeTab === 'skins' && (
           <>
             <div className="space-y-3">
-              <h2 className="font-[Plus_Jakarta_Sans] text-sm font-semibold text-[#FAF4F7]">
+              <h2 className="font-display text-sm font-semibold text-[#FAF4F7]">
                 Скины
               </h2>
 
@@ -1008,7 +1008,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
         {activeTab === 'settings' && (
           <>
             <div className="space-y-3">
-              <h2 className="font-[Plus_Jakarta_Sans] text-sm font-semibold text-[#FAF4F7]">
+              <h2 className="font-display text-sm font-semibold text-[#FAF4F7]">
                 Настройки и моды
               </h2>
               <div className="grid grid-cols-4 gap-1.5">
@@ -1186,7 +1186,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
         {activeTab === 'export' && (
           <>
             <div className="space-y-3">
-              <h2 className="font-[Plus_Jakarta_Sans] text-sm font-semibold text-[#FAF4F7]">
+              <h2 className="font-display text-sm font-semibold text-[#FAF4F7]">
                 Экспорт видео
               </h2>
 

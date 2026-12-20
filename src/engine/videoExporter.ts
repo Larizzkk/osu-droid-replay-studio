@@ -222,8 +222,15 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
     totalFrames,
     elapsedSec: 0,
     etaSec: outputDurationSec,
-    codecLabel: 'Определение кодека…',
+    codecLabel: 'Подготовка шрифтов и кодека…',
   });
+
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await Promise.race([
+      document.fonts.ready.catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+    ]);
+  }
 
   const wcSupport =
     settings.exportFormat !== 'webm'

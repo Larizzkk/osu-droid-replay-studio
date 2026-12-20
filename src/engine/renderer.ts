@@ -1559,7 +1559,7 @@ export class OsuReplayRenderer {
       }
     } else {
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = `700 ${Math.max(11, Math.round(rPx * (len > 1 ? 0.68 : 0.82)))}px "Plus Jakarta Sans", sans-serif`;
+      ctx.font = `700 ${Math.max(11, Math.round(rPx * (len > 1 ? 0.68 : 0.82)))}px "Exo 2", "Onest", sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(numStr, cx, cy + rPx * 0.04);
@@ -3160,7 +3160,7 @@ export class OsuReplayRenderer {
       const cycle = 40_000;
       const fontSize = Math.max(11, Math.round(20 * hudScale));
       ctx.save();
-      ctx.font = `600 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+      ctx.font = `600 ${fontSize}px "Onest", "Exo 2", sans-serif`;
       const tw = ctx.measureText(marqueeText).width;
       const mp = ((state.time % cycle) + cycle) % cycle / cycle;
       const marqueeX = w - mp * (w + tw);
@@ -3173,6 +3173,63 @@ export class OsuReplayRenderer {
     }
   }
 
+  private traceRoundedRect(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number,
+  ): void {
+    const rad = Math.max(0, Math.min(r, w * 0.5, h * 0.5));
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') {
+      ctx.roundRect(x, y, w, h, rad);
+    } else {
+      ctx.moveTo(x + rad, y);
+      ctx.lineTo(x + w - rad, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+      ctx.lineTo(x + w, y + h - rad);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+      ctx.lineTo(x + rad, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+      ctx.lineTo(x, y + rad);
+      ctx.quadraticCurveTo(x, y, x + rad, y);
+      ctx.closePath();
+    }
+  }
+
+  private drawTruncatedText(
+    ctx: CanvasRenderingContext2D,
+    text: string,
+    x: number,
+    y: number,
+    maxW: number,
+  ): void {
+    if (maxW <= 8) return;
+    if (ctx.measureText(text).width <= maxW) {
+      ctx.fillText(text, x, y);
+      return;
+    }
+    const ellipsis = '…';
+    const ellipsisW = ctx.measureText(ellipsis).width;
+    let lo = 0;
+    let hi = text.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (ctx.measureText(text.slice(0, mid)).width + ellipsisW <= maxW) lo = mid;
+      else hi = mid - 1;
+    }
+    ctx.fillText(text.slice(0, Math.max(1, lo)) + ellipsis, x, y);
+  }
+
+  private formatMmSs(ms: number): string {
+    const sec = Math.max(0, Math.round(ms / 1000));
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
+  }
+
   private renderIntroScene(
     ctx: CanvasRenderingContext2D,
     w: number,
@@ -3182,119 +3239,275 @@ export class OsuReplayRenderer {
     useRealReplay: boolean,
   ): void {
     if (!this.map || !this.diff) return;
-    const fadeIn = Math.min(1, prog / 0.16);
+    const easeOut = (t: number) => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
+    const fadeIn = easeOut(prog / 0.18);
     const fadeOut = prog > 0.84 ? Math.max(0, (1 - prog) / 0.16) : 1;
     const alpha = Math.min(fadeIn, fadeOut);
-    const slideY = (1 - Math.min(1, prog / 0.22)) * 18;
+    const enterT = easeOut(prog / 0.26);
+    const scale = 0.965 + 0.035 * enterT;
+    const slideY = (1 - enterT) * 16;
 
     ctx.save();
     ctx.globalAlpha = alpha;
 
-    const cardW = Math.min(w * 0.82, 740);
-    const cardH = Math.min(h * 0.62, 340);
+    // Subtle atmospheric radial spotlight
+    const bgGlow = ctx.createRadialGradient(w * 0.5, h * 0.5, 0, w * 0.5, h * 0.5, Math.max(w, h) * 0.65);
+    bgGlow.addColorStop(0, 'rgba(244, 169, 196, 0.11)');
+    bgGlow.addColorStop(0.5, 'rgba(0, 0, 0, 0.45)');
+    bgGlow.addColorStop(1, 'rgba(0, 0, 0, 0.82)');
+    ctx.fillStyle = bgGlow;
+    ctx.fillRect(0, 0, w, h);
+
+    const cardW = Math.min(w * 0.84, 820);
+    const cardH = Math.min(h * 0.64, 372);
+    const cardR = Math.max(12, Math.round(cardH * 0.05));
     const cardX = (w - cardW) * 0.5;
     const cardY = (h - cardH) * 0.5 + slideY;
 
-    ctx.fillStyle = 'rgba(8, 6, 8, 0.92)';
-    ctx.fillRect(cardX, cardY, cardW, cardH);
-    ctx.strokeStyle = 'rgba(244, 169, 196, 0.35)';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(cardX, cardY, cardW, cardH);
+    ctx.save();
+    ctx.translate(w * 0.5, cardY + cardH * 0.5);
+    ctx.scale(scale, scale);
+    ctx.translate(-w * 0.5, -(cardY + cardH * 0.5));
 
-    ctx.fillStyle = '#F4A9C4';
-    ctx.fillRect(cardX, cardY, cardW, 3);
+    // Drop shadow behind card
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+    ctx.shadowBlur = 42;
+    ctx.shadowOffsetY = 16;
+    this.traceRoundedRect(ctx, cardX, cardY, cardW, cardH, cardR);
+    ctx.fillStyle = 'rgba(9, 7, 10, 0.90)';
+    ctx.fill();
+    ctx.restore();
 
-    const pad = Math.round(cardW * 0.055);
-    let textX = cardX + pad;
+    // Clipped internal card layers (artwork wash + diagonal sheen + top accent line)
+    ctx.save();
+    this.traceRoundedRect(ctx, cardX, cardY, cardW, cardH, cardR);
+    ctx.clip();
 
-    const thumbSize = Math.min(cardH - pad * 2, Math.round(cardW * 0.3));
     if (this.bgImage && this.bgImage.naturalWidth > 0) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(cardX + pad, cardY + pad, thumbSize, thumbSize);
-      ctx.clip();
       const iw = this.bgImage.naturalWidth;
       const ih = this.bgImage.naturalHeight;
-      const ratio = Math.max(thumbSize / iw, thumbSize / ih);
+      const ratio = Math.max(cardW / iw, cardH / ih) * 1.05;
       const dw = iw * ratio;
       const dh = ih * ratio;
-      ctx.drawImage(
-        this.bgImage,
-        cardX + pad + (thumbSize - dw) * 0.5,
-        cardY + pad + (thumbSize - dh) * 0.5,
-        dw,
-        dh,
-      );
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.16;
+      ctx.drawImage(this.bgImage, cardX + (cardW - dw) * 0.5, cardY + (cardH - dh) * 0.5, dw, dh);
       ctx.restore();
-      ctx.strokeStyle = 'rgba(255,255,255,0.14)';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(cardX + pad, cardY + pad, thumbSize, thumbSize);
-      textX = cardX + pad + thumbSize + Math.round(pad * 0.8);
+
+      const mask = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + cardH);
+      mask.addColorStop(0, 'rgba(9, 7, 10, 0.76)');
+      mask.addColorStop(0.55, 'rgba(9, 7, 10, 0.88)');
+      mask.addColorStop(1, 'rgba(6, 5, 8, 0.96)');
+      ctx.fillStyle = mask;
+      ctx.fillRect(cardX, cardY, cardW, cardH);
     }
 
+    // Diagonal light sweep across card
+    const sweepPos = -0.35 + prog * 1.7;
+    const sweepGrad = ctx.createLinearGradient(
+      cardX + cardW * (sweepPos - 0.18),
+      cardY,
+      cardX + cardW * (sweepPos + 0.18),
+      cardY + cardH,
+    );
+    sweepGrad.addColorStop(0, 'rgba(244, 169, 196, 0)');
+    sweepGrad.addColorStop(0.5, 'rgba(244, 169, 196, 0.065)');
+    sweepGrad.addColorStop(1, 'rgba(244, 169, 196, 0)');
+    ctx.fillStyle = sweepGrad;
+    ctx.fillRect(cardX, cardY, cardW, cardH);
+
+    // Animated pink top progress bar
+    const barGrad = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY);
+    barGrad.addColorStop(0, '#F4A9C4');
+    barGrad.addColorStop(0.6, '#F9C1D5');
+    barGrad.addColorStop(1, 'rgba(244, 169, 196, 0.4)');
+    ctx.fillStyle = 'rgba(244, 169, 196, 0.12)';
+    ctx.fillRect(cardX, cardY, cardW, 3);
+    ctx.fillStyle = barGrad;
+    ctx.fillRect(cardX, cardY, cardW * Math.min(1, prog / 0.88), 3);
+    ctx.restore();
+
+    // Gradient hairline border
+    const borderGrad = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + cardH);
+    borderGrad.addColorStop(0, 'rgba(244, 169, 196, 0.52)');
+    borderGrad.addColorStop(0.5, 'rgba(244, 169, 196, 0.18)');
+    borderGrad.addColorStop(1, 'rgba(255, 255, 255, 0.10)');
+    this.traceRoundedRect(ctx, cardX, cardY, cardW, cardH, cardR);
+    ctx.strokeStyle = borderGrad;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    const pad = Math.round(cardW * 0.048);
+    const thumbSize = Math.min(cardH - pad * 2, Math.round(cardW * 0.31));
+    const thumbR = Math.max(8, Math.round(thumbSize * 0.065));
+    const thumbX = cardX + pad;
+    const thumbY = cardY + (cardH - thumbSize) * 0.5;
+
+    // Beatmap thumbnail (or stylized vinyl emblem fallback)
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = 20;
+    ctx.shadowOffsetY = 8;
+    this.traceRoundedRect(ctx, thumbX, thumbY, thumbSize, thumbSize, thumbR);
+    ctx.fillStyle = '#120D12';
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    this.traceRoundedRect(ctx, thumbX, thumbY, thumbSize, thumbSize, thumbR);
+    ctx.clip();
+    if (this.bgImage && this.bgImage.naturalWidth > 0) {
+      const iw = this.bgImage.naturalWidth;
+      const ih = this.bgImage.naturalHeight;
+      const kenBurns = 1.07 - 0.07 * Math.min(1, prog / 0.85);
+      const ratio = Math.max(thumbSize / iw, thumbSize / ih) * kenBurns;
+      const dw = iw * ratio;
+      const dh = ih * ratio;
+      ctx.drawImage(this.bgImage, thumbX + (thumbSize - dw) * 0.5, thumbY + (thumbSize - dh) * 0.5, dw, dh);
+    } else {
+      const cx = thumbX + thumbSize * 0.5;
+      const cy = thumbY + thumbSize * 0.5;
+      const discGrad = ctx.createRadialGradient(cx, cy, thumbSize * 0.06, cx, cy, thumbSize * 0.45);
+      discGrad.addColorStop(0, 'rgba(244, 169, 196, 0.25)');
+      discGrad.addColorStop(1, 'rgba(20, 14, 18, 0.95)');
+      ctx.fillStyle = discGrad;
+      ctx.fillRect(thumbX, thumbY, thumbSize, thumbSize);
+      ctx.strokeStyle = 'rgba(244, 169, 196, 0.35)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, thumbSize * 0.28, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, thumbSize * 0.11, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    this.traceRoundedRect(ctx, thumbX, thumbY, thumbSize, thumbSize, thumbR);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const textX = thumbX + thumbSize + Math.round(pad * 0.78);
     const availW = cardX + cardW - pad - textX;
-    const titlePx = Math.max(18, Math.round(cardH * 0.088));
-    const subPx = Math.max(13, Math.round(cardH * 0.054));
-    const monoPx = Math.max(11, Math.round(cardH * 0.044));
+    const kickerPx = Math.max(11, Math.round(cardH * 0.038));
+    const titlePx = Math.max(19, Math.round(cardH * 0.082));
+    const subPx = Math.max(12, Math.round(cardH * 0.046));
+    const statLblPx = Math.max(9, Math.round(cardH * 0.029));
+    const statValPx = Math.max(12, Math.round(cardH * 0.046));
+
+    const tArtist = easeOut((prog - 0.03) / 0.22);
+    const tTitle = easeOut((prog - 0.06) / 0.24);
+    const tStats = easeOut((prog - 0.10) / 0.24);
+    const tFoot = easeOut((prog - 0.14) / 0.24);
 
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
+
+    // Artist kicker
+    ctx.save();
+    ctx.globalAlpha = alpha * tArtist;
+    const artistY = cardY + pad + (1 - tArtist) * 8;
     ctx.fillStyle = '#F4A9C4';
-    ctx.font = `600 ${monoPx}px "JetBrains Mono", monospace`;
-    ctx.fillText(this.map.metadata.artist.toUpperCase(), textX, cardY + pad, availW);
+    ctx.font = `700 ${kickerPx}px "Exo 2", "Onest", sans-serif`;
+    this.drawTruncatedText(ctx, this.map.metadata.artist.toUpperCase(), textX, artistY, availW);
+    ctx.restore();
 
+    // Title
+    ctx.save();
+    ctx.globalAlpha = alpha * tTitle;
+    const titleY = cardY + pad + kickerPx + 7 + (1 - tTitle) * 10;
     ctx.fillStyle = '#FAF4F7';
-    ctx.font = `700 ${titlePx}px "Plus Jakarta Sans", sans-serif`;
-    ctx.fillText(this.map.metadata.title, textX, cardY + pad + monoPx + 8, availW);
+    ctx.font = `800 ${titlePx}px "Exo 2", "Onest", sans-serif`;
+    this.drawTruncatedText(ctx, this.map.metadata.title, textX, titleY, availW);
 
-    ctx.fillStyle = '#B6A3AD';
-    ctx.font = `500 ${subPx}px "Plus Jakarta Sans", sans-serif`;
-    ctx.fillText(
-      `[${this.map.metadata.version}] · Mapped by ${this.map.metadata.creator}`,
+    // Difficulty & Mapper
+    ctx.fillStyle = '#C9B7C1';
+    ctx.font = `500 ${subPx}px "Onest", "Exo 2", sans-serif`;
+    this.drawTruncatedText(
+      ctx,
+      `[${this.map.metadata.version}]  ·  Mapped by ${this.map.metadata.creator}`,
       textX,
-      cardY + pad + monoPx + titlePx + 18,
+      titleY + titlePx + 7,
       availW,
     );
+    ctx.restore();
 
-    const statsY = cardY + pad + monoPx + titlePx + subPx + 36;
-    ctx.fillStyle = '#FAF4F7';
-    ctx.font = `600 ${monoPx}px "JetBrains Mono", monospace`;
+    // Telemetry strip (AR / CS / OD / HP / BPM / LENGTH)
+    ctx.save();
+    ctx.globalAlpha = alpha * tStats;
+    const statsY = cardY + pad + kickerPx + titlePx + subPx + 34 + (1 - tStats) * 8;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.fillRect(textX, statsY - 12, availW, 1);
+
     const bpm = Math.round(this.map.metadata.bpmMain * this.diff.speedMultiplier);
-    ctx.fillText(
-      `AR ${this.diff.ar.toFixed(1)}   CS ${this.diff.cs.toFixed(1)}   OD ${this.diff.od.toFixed(1)}   HP ${this.diff.hp.toFixed(1)}   ${bpm} BPM`,
-      textX,
-      statsY,
-      availW,
-    );
+    const statItems = [
+      { l: 'AR', v: this.diff.ar.toFixed(1), accent: false },
+      { l: 'CS', v: this.diff.cs.toFixed(1), accent: false },
+      { l: 'OD', v: this.diff.od.toFixed(1), accent: false },
+      { l: 'HP', v: this.diff.hp.toFixed(1), accent: false },
+      { l: 'BPM', v: String(bpm), accent: true },
+      { l: 'LEN', v: this.formatMmSs(this.map.metadata.duration / this.diff.speedMultiplier), accent: false },
+    ];
+    const colStep = availW / statItems.length;
+    for (let i = 0; i < statItems.length; i++) {
+      const sx = textX + i * colStep;
+      const item = statItems[i];
+      ctx.fillStyle = '#86737D';
+      ctx.font = `600 ${statLblPx}px "JetBrains Mono", monospace`;
+      ctx.fillText(item.l, sx, statsY);
+      ctx.fillStyle = item.accent ? '#F4A9C4' : '#FAF4F7';
+      ctx.font = `700 ${statValPx}px "JetBrains Mono", monospace`;
+      ctx.fillText(item.v, sx, statsY + statLblPx + 4);
+    }
+    ctx.restore();
 
-    const footerY = cardY + cardH - pad - Math.max(36, Math.round(cardH * 0.14));
-    ctx.fillStyle = 'rgba(255,255,255,0.08)';
-    ctx.fillRect(textX, footerY - 12, availW, 1);
+    // Player & Mods footer
+    ctx.save();
+    ctx.globalAlpha = alpha * tFoot;
+    const avatarSz = Math.max(32, Math.round(cardH * 0.125));
+    const footerY = cardY + cardH - pad - avatarSz + (1 - tFoot) * 8;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.fillRect(textX, footerY - 13, availW, 1);
 
     let playerTextX = textX;
-    const avatarSz = Math.max(28, Math.round(cardH * 0.12));
     if (this.playerAvatarImg && this.playerAvatarImg.naturalWidth > 0) {
+      ctx.save();
+      this.traceRoundedRect(ctx, textX, footerY, avatarSz, avatarSz, avatarSz * 0.24);
+      ctx.clip();
       ctx.drawImage(this.playerAvatarImg, textX, footerY, avatarSz, avatarSz);
-      ctx.strokeStyle = 'rgba(244,169,196,0.5)';
-      ctx.strokeRect(textX, footerY, avatarSz, avatarSz);
-      playerTextX += avatarSz + 10;
+      ctx.restore();
+      this.traceRoundedRect(ctx, textX, footerY, avatarSz, avatarSz, avatarSz * 0.24);
+      ctx.strokeStyle = 'rgba(244, 169, 196, 0.55)';
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+      playerTextX += avatarSz + 12;
     }
 
     const playerLabel = useRealReplay && this.replay ? this.replay.playerName : 'Autoplay';
-    ctx.fillStyle = '#FAF4F7';
-    ctx.font = `600 ${subPx}px "Plus Jakarta Sans", sans-serif`;
-    ctx.fillText(playerLabel, playerTextX, footerY + 2, availW);
+    ctx.fillStyle = '#86737D';
+    ctx.font = `600 ${statLblPx}px "JetBrains Mono", monospace`;
+    ctx.fillText('PLAYED BY', playerTextX, footerY + 1);
 
-    ctx.fillStyle = '#7A6771';
-    ctx.font = `500 ${monoPx}px "JetBrains Mono", monospace`;
     const modsText = settings.mods.length > 0 ? `+${settings.mods.join('')}` : 'NoMod';
-    ctx.fillText(
-      `${modsText} · ${settings.circleSizeMode === 'droid' ? 'osu!droid CS' : 'osu!std CS'}`,
-      playerTextX,
-      footerY + subPx + 6,
-      availW,
-    );
+    const csModeLabel = settings.circleSizeMode === 'droid' ? 'osu!droid CS' : 'osu!std CS';
 
+    ctx.font = `600 ${statLblPx + 1}px "JetBrains Mono", monospace`;
+    const metaRight = `${modsText} · ${csModeLabel}`;
+    const metaRightW = ctx.measureText(metaRight).width;
+
+    ctx.fillStyle = '#FAF4F7';
+    ctx.font = `700 ${subPx + 2}px "Exo 2", "Onest", sans-serif`;
+    this.drawTruncatedText(ctx, playerLabel, playerTextX, footerY + statLblPx + 4, Math.max(60, cardX + cardW - pad - playerTextX - metaRightW - 14));
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = settings.mods.length > 0 ? '#F4A9C4' : '#B6A3AD';
+    ctx.font = `600 ${statLblPx + 1}px "JetBrains Mono", monospace`;
+    ctx.fillText(metaRight, cardX + cardW - pad, footerY + avatarSz * 0.5 - statLblPx * 0.5);
+    ctx.restore();
+
+    ctx.restore();
     ctx.restore();
   }
 
@@ -3308,25 +3521,22 @@ export class OsuReplayRenderer {
     useRealReplay: boolean,
   ): void {
     if (!this.map) return;
-    const fadeIn = Math.min(1, prog / 0.14);
+    const easeOut = (t: number) => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
+    const fadeIn = easeOut(prog / 0.14);
     const fadeOut = prog > 0.9 ? Math.max(0, (1 - prog) / 0.1) : 1;
     const alpha = Math.min(fadeIn, fadeOut);
+    const enterT = easeOut(prog / 0.22);
+    const cardScale = 0.965 + 0.035 * enterT;
+    const slideY = (1 - enterT) * 14;
 
     const rStats = useRealReplay && this.replay ? this.replay.stats : null;
+    const hasReplayHits = Boolean(rStats && (rStats.count300 + rStats.count100 + rStats.count50 + rStats.countMiss) > 0);
     const finalScore = rStats && rStats.score > 0 ? rStats.score : state.score;
     const finalCombo = rStats && rStats.maxCombo > 0 ? rStats.maxCombo : state.maxCombo;
-    const finalC300 = rStats && (rStats.count300 + rStats.count100 + rStats.count50 + rStats.countMiss) > 0
-      ? rStats.count300
-      : state.count300;
-    const finalC100 = rStats && (rStats.count300 + rStats.count100 + rStats.count50 + rStats.countMiss) > 0
-      ? rStats.count100
-      : state.count100;
-    const finalC50 = rStats && (rStats.count300 + rStats.count100 + rStats.count50 + rStats.countMiss) > 0
-      ? rStats.count50
-      : state.count50;
-    const finalMiss = rStats && (rStats.count300 + rStats.count100 + rStats.count50 + rStats.countMiss) > 0
-      ? rStats.countMiss
-      : state.countMiss;
+    const finalC300 = hasReplayHits && rStats ? rStats.count300 : state.count300;
+    const finalC100 = hasReplayHits && rStats ? rStats.count100 : state.count100;
+    const finalC50 = hasReplayHits && rStats ? rStats.count50 : state.count50;
+    const finalMiss = hasReplayHits && rStats ? rStats.countMiss : state.countMiss;
     const finalAcc = rStats ? rStats.accuracy : state.accuracy;
     const finalUr = rStats?.unstableRate ?? 0;
 
@@ -3341,114 +3551,277 @@ export class OsuReplayRenderer {
       countMiss: finalMiss,
     };
 
+    const smallGrade = this.computeGradeKey(outroState, settings.mods);
+    const fullGradeKey = smallGrade.replace('-small', '');
+    const gradeLetter = fullGradeKey.replace('ranking-', '').toUpperCase();
+    const gradeGlowColor =
+      gradeLetter.startsWith('X') || gradeLetter.startsWith('S')
+        ? '#F4A9C4'
+        : gradeLetter === 'A'
+          ? '#9EE2BD'
+          : gradeLetter === 'B'
+            ? '#8FD3E8'
+            : '#F2D69B';
+
+    // Animated telemetry count-up during initial 38% of outro
+    const countT = easeOut(prog / 0.36);
+    const dispScore = Math.round(finalScore * countT);
+    const dispAcc = finalAcc * countT;
+    const dispCombo = Math.round(finalCombo * countT);
+    const disp300 = Math.round(finalC300 * countT);
+    const disp100 = Math.round(finalC100 * countT);
+    const disp50 = Math.round(finalC50 * countT);
+    const dispMiss = Math.round(finalMiss * countT);
+
     ctx.save();
     ctx.globalAlpha = alpha;
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.62)';
     ctx.fillRect(0, 0, w, h);
 
-    const cardW = Math.min(w * 0.86, 820);
-    const cardH = Math.min(h * 0.72, 430);
+    const cardW = Math.min(w * 0.88, 860);
+    const cardH = Math.min(h * 0.74, 448);
+    const cardR = Math.max(14, Math.round(cardH * 0.045));
     const cardX = (w - cardW) * 0.5;
-    const cardY = (h - cardH) * 0.5;
+    const cardY = (h - cardH) * 0.5 + slideY;
 
-    ctx.fillStyle = 'rgba(10, 8, 10, 0.94)';
+    ctx.save();
+    ctx.translate(w * 0.5, cardY + cardH * 0.5);
+    ctx.scale(cardScale, cardScale);
+    ctx.translate(-w * 0.5, -(cardY + cardH * 0.5));
+
+    // Card shadow
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
+    ctx.shadowBlur = 46;
+    ctx.shadowOffsetY = 18;
+    this.traceRoundedRect(ctx, cardX, cardY, cardW, cardH, cardR);
+    ctx.fillStyle = 'rgba(9, 7, 10, 0.93)';
+    ctx.fill();
+    ctx.restore();
+
+    // Clipped internal washes & radial rank ambient aura
+    ctx.save();
+    this.traceRoundedRect(ctx, cardX, cardY, cardW, cardH, cardR);
+    ctx.clip();
+
+    if (this.bgImage && this.bgImage.naturalWidth > 0) {
+      const iw = this.bgImage.naturalWidth;
+      const ih = this.bgImage.naturalHeight;
+      const ratio = Math.max(cardW / iw, cardH / ih);
+      const dw = iw * ratio;
+      const dh = ih * ratio;
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.14;
+      ctx.drawImage(this.bgImage, cardX + (cardW - dw) * 0.5, cardY + (cardH - dh) * 0.5, dw, dh);
+      ctx.restore();
+      const mask = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + cardH);
+      mask.addColorStop(0, 'rgba(9, 7, 10, 0.94)');
+      mask.addColorStop(1, 'rgba(7, 5, 8, 0.86)');
+      ctx.fillStyle = mask;
+      ctx.fillRect(cardX, cardY, cardW, cardH);
+    }
+
+    const gradeAreaW = cardW * 0.34;
+    const gradeCenterX = cardX + cardW - Math.round(cardW * 0.045) - gradeAreaW * 0.5;
+    const gradeCenterY = cardY + cardH * 0.56;
+    const aura = ctx.createRadialGradient(
+      gradeCenterX,
+      gradeCenterY,
+      0,
+      gradeCenterX,
+      gradeCenterY,
+      gradeAreaW * 0.85,
+    );
+    aura.addColorStop(0, hexToRgba(gradeGlowColor, 0.22));
+    aura.addColorStop(0.55, hexToRgba(gradeGlowColor, 0.05));
+    aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = aura;
     ctx.fillRect(cardX, cardY, cardW, cardH);
-    ctx.strokeStyle = 'rgba(244, 169, 196, 0.36)';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(cardX, cardY, cardW, cardH);
-    ctx.fillStyle = '#F4A9C4';
+
+    // Top accent rule
+    ctx.fillStyle = gradeGlowColor;
     ctx.fillRect(cardX, cardY, cardW, 3);
+    ctx.restore();
+
+    // Gradient hairline border
+    const borderGrad = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + cardH);
+    borderGrad.addColorStop(0, hexToRgba(gradeGlowColor, 0.45));
+    borderGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.12)');
+    borderGrad.addColorStop(1, hexToRgba(gradeGlowColor, 0.25));
+    this.traceRoundedRect(ctx, cardX, cardY, cardW, cardH, cardR);
+    ctx.strokeStyle = borderGrad;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
 
     const pad = Math.round(cardW * 0.045);
-    const headerPx = Math.max(15, Math.round(cardH * 0.062));
-    const subPx = Math.max(11, Math.round(cardH * 0.04));
+    const headerPx = Math.max(15, Math.round(cardH * 0.056));
+    const subPx = Math.max(11, Math.round(cardH * 0.036));
+    const miniThumb = Math.round(headerPx + subPx + 10);
 
+    let headX = cardX + pad;
+    if (this.bgImage && this.bgImage.naturalWidth > 0) {
+      ctx.save();
+      this.traceRoundedRect(ctx, headX, cardY + pad, miniThumb, miniThumb, 8);
+      ctx.clip();
+      const iw = this.bgImage.naturalWidth;
+      const ih = this.bgImage.naturalHeight;
+      const ratio = Math.max(miniThumb / iw, miniThumb / ih);
+      const dw = iw * ratio;
+      const dh = ih * ratio;
+      ctx.drawImage(this.bgImage, headX + (miniThumb - dw) * 0.5, cardY + pad + (miniThumb - dh) * 0.5, dw, dh);
+      ctx.restore();
+      this.traceRoundedRect(ctx, headX, cardY + pad, miniThumb, miniThumb, 8);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      headX += miniThumb + 14;
+    }
+
+    const headAvailW = cardX + cardW - pad - headX;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     ctx.fillStyle = '#FAF4F7';
-    ctx.font = `700 ${headerPx}px "Plus Jakarta Sans", sans-serif`;
-    ctx.fillText(
-      `${this.map.metadata.artist} — ${this.map.metadata.title} [${this.map.metadata.version}]`,
-      cardX + pad,
+    ctx.font = `800 ${headerPx}px "Exo 2", "Onest", sans-serif`;
+    this.drawTruncatedText(
+      ctx,
+      `${this.map.metadata.artist} — ${this.map.metadata.title}`,
+      headX,
       cardY + pad,
-      cardW - pad * 2,
+      headAvailW,
     );
 
     const playerName = useRealReplay && this.replay ? this.replay.playerName : 'Autoplay';
+    const modsText = settings.mods.length ? ` · +${settings.mods.join('')}` : '';
+    const fcTag = finalMiss === 0 ? ' · FULL COMBO' : '';
     ctx.fillStyle = '#B6A3AD';
-    ctx.font = `500 ${subPx}px "JetBrains Mono", monospace`;
-    ctx.fillText(
-      `Played by ${playerName}${settings.mods.length ? ` · +${settings.mods.join('')}` : ''}`,
-      cardX + pad,
-      cardY + pad + headerPx + 6,
-      cardW - pad * 2,
+    ctx.font = `500 ${subPx}px "Onest", "Exo 2", sans-serif`;
+    this.drawTruncatedText(
+      ctx,
+      `[${this.map.metadata.version}]  ·  Played by ${playerName}${modsText}${fcTag}`,
+      headX,
+      cardY + pad + headerPx + 5,
+      headAvailW,
     );
 
-    const smallGrade = this.computeGradeKey(outroState, settings.mods);
-    const fullGradeKey = smallGrade.replace('-small', '');
+    const dividerY = cardY + pad + miniThumb + 16;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.fillRect(cardX + pad, dividerY, cardW - pad * 2, 1);
+
+    // Right column: Rank grade showcase with subtle concentric ring & elastic settle
     const gradeImg = this.skin.images[fullGradeKey] ?? this.skin.images[smallGrade];
-    const gradeAreaW = cardW * 0.34;
-    const gradeCenterX = cardX + cardW - pad - gradeAreaW * 0.5;
-    const gradeCenterY = cardY + cardH * 0.54;
-    const popScale = prog < 0.25 ? 1.35 - 0.35 * (prog / 0.25) : 1;
+    const ringRadius = Math.min(cardH * 0.25, gradeAreaW * 0.42);
+    const ringExpand = easeOut(prog / 0.35);
+    ctx.save();
+    ctx.strokeStyle = hexToRgba(gradeGlowColor, 0.22 * ringExpand);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(gradeCenterX, gradeCenterY, ringRadius * (0.85 + 0.15 * ringExpand), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = hexToRgba(gradeGlowColor, 0.1);
+    ctx.beginPath();
+    ctx.arc(gradeCenterX, gradeCenterY, ringRadius * 1.18 * (0.9 + 0.1 * ringExpand), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    const stampT = Math.min(1, prog / 0.28);
+    const popScale =
+      stampT < 0.72
+        ? 1.42 - 0.46 * easeOut(stampT / 0.72)
+        : 0.96 + 0.04 * easeOut((stampT - 0.72) / 0.28);
 
     if (gradeImg) {
       const gKey = this.skin.images[fullGradeKey] ? fullGradeKey : smallGrade;
       const { w: gw, h: gh } = this.getImageLogicalSize(gKey, gradeImg);
-      const drawH = Math.min(cardH * 0.46, 200) * popScale;
+      const drawH = Math.min(cardH * 0.44, 196) * popScale;
       const drawW = drawH * (gw / Math.max(1, gh));
+      ctx.save();
+      ctx.shadowColor = hexToRgba(gradeGlowColor, 0.38);
+      ctx.shadowBlur = 24;
       ctx.drawImage(gradeImg, gradeCenterX - drawW * 0.5, gradeCenterY - drawH * 0.5, drawW, drawH);
+      ctx.restore();
     } else {
-      const letter = fullGradeKey.replace('ranking-', '').toUpperCase();
-      ctx.fillStyle = letter.startsWith('X') || letter.startsWith('S') ? '#F4A9C4' : '#FAF4F7';
-      ctx.font = `700 ${Math.round(cardH * 0.34 * popScale)}px "Plus Jakarta Sans", sans-serif`;
+      ctx.save();
+      ctx.shadowColor = hexToRgba(gradeGlowColor, 0.45);
+      ctx.shadowBlur = 28;
+      ctx.fillStyle = gradeGlowColor;
+      ctx.font = `800 ${Math.round(cardH * 0.34 * popScale)}px "Exo 2", "Onest", sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(letter, gradeCenterX, gradeCenterY);
+      ctx.fillText(gradeLetter, gradeCenterX, gradeCenterY);
+      ctx.restore();
     }
 
+    // Left column: Score, Primary Telemetry, Hit Distribution Bar & Counts
     const leftX = cardX + pad;
-    const scoreY = cardY + pad + headerPx + subPx + 24;
-    const scoreH = Math.round(cardH * 0.12);
-    const scoreStr = String(finalScore).padStart(8, '0');
+    const leftW = cardW - pad * 2 - gradeAreaW - 18;
+    const scoreY = dividerY + 20;
+    const scoreH = Math.round(cardH * 0.115);
+    const scoreStr = String(dispScore).padStart(8, '0');
     const scoreRes = this.drawScoreSpriteText(ctx, scoreStr, leftX, scoreY, scoreH, 'left', 'score', true);
     if (!scoreRes.drawn) {
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.fillStyle = '#FFFFFF';
-      ctx.font = `700 ${Math.round(cardH * 0.115)}px "JetBrains Mono", monospace`;
+      ctx.fillStyle = '#FAF4F7';
+      ctx.font = `700 ${Math.round(cardH * 0.11)}px "JetBrains Mono", monospace`;
       ctx.fillText(scoreStr, leftX, scoreY);
     }
 
-    const rowY = scoreY + scoreH + 18;
-    const valPx = Math.max(14, Math.round(cardH * 0.068));
-    const lblPx = Math.max(10, Math.round(cardH * 0.036));
+    const rowY = scoreY + scoreH + 20;
+    const valPx = Math.max(14, Math.round(cardH * 0.064));
+    const lblPx = Math.max(10, Math.round(cardH * 0.031));
     const cols = [
-      { label: 'ACCURACY', value: `${(finalAcc * 100).toFixed(2)}%`, color: '#F4A9C4' },
-      { label: 'MAX COMBO', value: `${finalCombo}x`, color: '#FAF4F7' },
-      ...(finalUr > 0 ? [{ label: 'UR', value: finalUr.toFixed(1), color: '#8FD3E8' }] : []),
+      { label: 'ACCURACY', value: `${(dispAcc * 100).toFixed(2)}%`, color: '#F4A9C4' },
+      { label: 'MAX COMBO', value: `${dispCombo}x`, color: '#FAF4F7' },
+      ...(finalUr > 0 ? [{ label: 'UNSTABLE RATE', value: (finalUr * countT).toFixed(1), color: '#8FD3E8' }] : []),
     ];
+    const colGap = Math.round(leftW / Math.max(3, cols.length));
     cols.forEach((c, idx) => {
-      const cx = leftX + idx * Math.round(cardW * 0.19);
+      const cx = leftX + idx * colGap;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.fillStyle = '#7A6771';
+      ctx.fillStyle = '#86737D';
       ctx.font = `600 ${lblPx}px "JetBrains Mono", monospace`;
       ctx.fillText(c.label, cx, rowY);
       ctx.fillStyle = c.color;
       ctx.font = `700 ${valPx}px "JetBrains Mono", monospace`;
-      ctx.fillText(c.value, cx, rowY + lblPx + 4);
+      ctx.fillText(c.value, cx, rowY + lblPx + 5);
     });
 
-    const hitsY = rowY + lblPx + valPx + 24;
-    const hits = [
-      { label: '300', value: finalC300, color: '#8FD3E8' },
-      { label: '100', value: finalC100, color: '#9EE2BD' },
-      { label: '50', value: finalC50, color: '#F2D69B' },
-      { label: 'MISS', value: finalMiss, color: '#F28B9E' },
+    // Hit distribution bar
+    const barY = rowY + lblPx + valPx + 22;
+    const barH = 4;
+    const totalHits = Math.max(1, finalC300 + finalC100 + finalC50 + finalMiss);
+    const barSegments = [
+      { count: finalC300, color: '#8FD3E8' },
+      { count: finalC100, color: '#9EE2BD' },
+      { count: finalC50, color: '#F2D69B' },
+      { count: finalMiss, color: '#F28B9E' },
     ];
+    ctx.save();
+    this.traceRoundedRect(ctx, leftX, barY, leftW, barH, 2);
+    ctx.clip();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.fillRect(leftX, barY, leftW, barH);
+    let segX = leftX;
+    for (const seg of barSegments) {
+      if (seg.count <= 0) continue;
+      const segW = leftW * (seg.count / totalHits) * countT;
+      ctx.fillStyle = seg.color;
+      ctx.fillRect(segX, barY, segW, barH);
+      segX += segW;
+    }
+    ctx.restore();
+
+    const hitsY = barY + barH + 16;
+    const hits = [
+      { label: '300', value: disp300, color: '#8FD3E8' },
+      { label: '100', value: disp100, color: '#9EE2BD' },
+      { label: '50', value: disp50, color: '#F2D69B' },
+      { label: 'MISS', value: dispMiss, color: '#F28B9E' },
+    ];
+    const hitStep = Math.round(leftW / 4);
     hits.forEach((item, idx) => {
-      const hx = leftX + idx * Math.round(cardW * 0.145);
+      const hx = leftX + idx * hitStep;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
       ctx.fillStyle = item.color;
@@ -3459,6 +3832,7 @@ export class OsuReplayRenderer {
       ctx.fillText(String(item.value), hx, hitsY + lblPx + 4);
     });
 
+    ctx.restore();
     ctx.restore();
   }
 
