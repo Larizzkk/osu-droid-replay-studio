@@ -708,19 +708,57 @@ function buildStrainGraph(hitObjects: HitObject[], duration: number): number[] {
   return out;
 }
 
-export function parseOsuBeatmap(rawText: string): BeatmapData {
-  const normalized = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+function parseMetadataFromOsuFilename(filename?: string): {
+  artist?: string;
+  title?: string;
+  creator?: string;
+  version?: string;
+} {
+  if (!filename) return {};
+  const base = filename.replace(/\\/g, '/').split('/').pop()?.replace(/\.osu$/i, '').trim() ?? '';
+  if (!base) return {};
+  let rest = base;
+  let version: string | undefined;
+  let creator: string | undefined;
+  const vm = rest.match(/\[([^\]]+)\]\s*$/);
+  if (vm) {
+    version = vm[1].trim();
+    rest = rest.slice(0, vm.index).trim();
+  }
+  const cm = rest.match(/\(([^()]+)\)\s*$/);
+  if (cm) {
+    creator = cm[1].trim();
+    rest = rest.slice(0, cm.index).trim();
+  }
+  const sep = rest.indexOf(' - ');
+  if (sep > 0) {
+    return {
+      artist: rest.slice(0, sep).trim() || undefined,
+      title: rest.slice(sep + 3).trim() || undefined,
+      creator: creator || undefined,
+      version: version || undefined,
+    };
+  }
+  return {
+    title: rest || undefined,
+    creator: creator || undefined,
+    version: version || undefined,
+  };
+}
+
+export function parseOsuBeatmap(rawText: string, fallbackFilename?: string): BeatmapData {
   const md5 = SparkMD5.hash(rawText);
+  const normalized = rawText.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const lines = normalized.split('\n');
 
   let section = '';
   const metadata: BeatmapMetadata = {
-    title: 'Unknown Title',
+    title: '',
     titleUnicode: '',
-    artist: 'Unknown Artist',
+    artist: '',
     artistUnicode: '',
-    creator: 'Unknown',
-    version: 'Normal',
+    creator: '',
+    version: '',
     source: '',
     beatmapId: 0,
     beatmapSetId: 0,
@@ -769,18 +807,26 @@ export function parseOsuBeatmap(rawText: string): BeatmapData {
         case 'AudioFilename':
           metadata.audioFilename = value;
           break;
-        case 'AudioLeadIn':
-          metadata.audioLeadIn = Number(value) || 0;
+        case 'AudioLeadIn': {
+          const n = Number(value);
+          metadata.audioLeadIn = Number.isFinite(n) && n >= 0 ? n : 0;
           break;
-        case 'PreviewTime':
-          metadata.previewTime = Number(value) || -1;
+        }
+        case 'PreviewTime': {
+          const n = Number(value);
+          metadata.previewTime = Number.isFinite(n) ? n : -1;
           break;
-        case 'StackLeniency':
-          metadata.stackLeniency = Number(value) || 0.7;
+        }
+        case 'StackLeniency': {
+          const n = Number(value);
+          metadata.stackLeniency = Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0.7;
           break;
-        case 'Mode':
-          metadata.mode = Number(value) || 0;
+        }
+        case 'Mode': {
+          const n = Number(value);
+          metadata.mode = Number.isFinite(n) ? Math.max(0, Math.min(3, Math.trunc(n))) : 0;
           break;
+        }
         case 'Title':
           metadata.title = value;
           break;
@@ -802,32 +848,52 @@ export function parseOsuBeatmap(rawText: string): BeatmapData {
         case 'Source':
           metadata.source = value;
           break;
-        case 'BeatmapID':
-          metadata.beatmapId = Number(value) || 0;
+        case 'BeatmapID': {
+          const n = Number(value);
+          metadata.beatmapId = Number.isFinite(n) && n >= 0 ? Math.trunc(n) : 0;
           break;
-        case 'BeatmapSetID':
-          metadata.beatmapSetId = Number(value) || 0;
+        }
+        case 'BeatmapSetID': {
+          const n = Number(value);
+          metadata.beatmapSetId = Number.isFinite(n) && n >= 0 ? Math.trunc(n) : 0;
           break;
-        case 'HPDrainRate':
-          metadata.hp = Number(value);
+        }
+        case 'HPDrainRate': {
+          const n = Number(value);
+          if (Number.isFinite(n)) metadata.hp = Math.max(0, Math.min(15, n));
           break;
-        case 'CircleSize':
-          metadata.cs = Number(value);
+        }
+        case 'CircleSize': {
+          const n = Number(value);
+          if (Number.isFinite(n)) metadata.cs = Math.max(0, Math.min(15, n));
           break;
-        case 'OverallDifficulty':
-          metadata.od = Number(value);
-          if (!arSpecified) metadata.ar = metadata.od;
+        }
+        case 'OverallDifficulty': {
+          const n = Number(value);
+          if (Number.isFinite(n)) {
+            metadata.od = Math.max(0, Math.min(15, n));
+            if (!arSpecified) metadata.ar = metadata.od;
+          }
           break;
-        case 'ApproachRate':
-          metadata.ar = Number(value);
-          arSpecified = true;
+        }
+        case 'ApproachRate': {
+          const n = Number(value);
+          if (Number.isFinite(n)) {
+            metadata.ar = Math.max(0, Math.min(15, n));
+            arSpecified = true;
+          }
           break;
-        case 'SliderMultiplier':
-          metadata.sliderMultiplier = Math.max(0.1, Number(value) || 1.4);
+        }
+        case 'SliderMultiplier': {
+          const n = Number(value);
+          metadata.sliderMultiplier = Number.isFinite(n) && n > 0 ? Math.max(0.1, Math.min(10, n)) : 1.4;
           break;
-        case 'SliderTickRate':
-          metadata.sliderTickRate = Math.max(0.5, Number(value) || 1);
+        }
+        case 'SliderTickRate': {
+          const n = Number(value);
+          metadata.sliderTickRate = Number.isFinite(n) && n > 0 ? Math.max(0.5, Math.min(8, n)) : 1;
           break;
+        }
       }
     } else if (section === 'Events') {
       const parts = line.split(',');
@@ -1086,6 +1152,13 @@ export function parseOsuBeatmap(rawText: string): BeatmapData {
   const lastObj = hitObjects[hitObjects.length - 1];
   metadata.duration = lastObj ? Math.max(5000, lastObj.endTime + 2500) : 10_000;
 
+  // Resolve missing metadata cleanly from Unicode fields or .osu filename (never emit "Unknown")
+  const fnMeta = parseMetadataFromOsuFilename(fallbackFilename);
+  metadata.title = metadata.title || metadata.titleUnicode || fnMeta.title || 'Без названия';
+  metadata.artist = metadata.artist || metadata.artistUnicode || fnMeta.artist || 'Неизвестный автор';
+  metadata.creator = metadata.creator || fnMeta.creator || '—';
+  metadata.version = metadata.version || fnMeta.version || 'Normal';
+
   // Apply base stacking (recomputed when mods change)
   const baseDiff = computeDifficulty(metadata, []);
   applyStackOffsets(hitObjects, metadata.stackLeniency, baseDiff.preempt, baseDiff.stackOffset);
@@ -1118,7 +1191,7 @@ export function unpackOsz(bytes: Uint8Array): UnpackedOsz {
     fileLookup.set(norm, key);
     if (norm.endsWith('.osu')) {
       const rawText = decoder.decode(files[key]);
-      const parsed = parseOsuBeatmap(rawText);
+      const parsed = parseOsuBeatmap(rawText, key);
       diffs.push({
         name: key,
         rawText,
@@ -1159,7 +1232,7 @@ export function findFileInOsz(osz: UnpackedOsz, filename: string): Uint8Array | 
 }
 
 export function buildBeatmapFromOsz(osz: UnpackedOsz, diff: BeatmapDiffOption): BeatmapData {
-  const map = parseOsuBeatmap(diff.rawText);
+  const map = parseOsuBeatmap(diff.rawText, diff.name);
 
   if (map.metadata.audioFilename) {
     const audioBytes = findFileInOsz(osz, map.metadata.audioFilename);

@@ -55,19 +55,54 @@ function assertAllowedUrl(rawUrl: string): URL {
   return parsed;
 }
 
+function isPrivateOrBlockedHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (h === '::1' || h === '0.0.0.0' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd')) {
+    return true;
+  }
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+  }
+  return false;
+}
+
 async function safeFetch(url: string, options?: { timeoutMs?: number; headers?: Record<string, string> }) {
-  const parsed = assertAllowedUrl(url);
+  let current = assertAllowedUrl(url);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), options?.timeoutMs ?? REQUEST_TIMEOUT_MS);
   try {
-    return await fetch(parsed.toString(), {
-      signal: controller.signal,
-      redirect: 'follow',
-      headers: {
-        'User-Agent': 'osu-droid-replay-studio/1.0',
-        ...(options?.headers ?? {}),
-      },
-    });
+    for (let hop = 0; hop <= 4; hop++) {
+      const res = await fetch(current.toString(), {
+        signal: controller.signal,
+        redirect: 'manual',
+        headers: {
+          'User-Agent': 'osu-droid-replay-studio/1.0',
+          ...(options?.headers ?? {}),
+        },
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc) return res;
+        const nextUrl = new URL(loc, current);
+        if (nextUrl.protocol !== 'https:' && nextUrl.protocol !== 'http:') {
+          throw new Error('Blocked redirect protocol');
+        }
+        if (isPrivateOrBlockedHost(nextUrl.hostname)) {
+          throw new Error(`Blocked private redirect host: ${nextUrl.hostname}`);
+        }
+        current = nextUrl;
+        continue;
+      }
+      return res;
+    }
+    throw new Error('Too many redirects');
   } finally {
     clearTimeout(timeout);
   }
@@ -133,37 +168,69 @@ interface NormalizedBeatmapSet {
   beatmaps: NormalizedBeatmapDiff[];
 }
 
+function pickCleanStr(...values: unknown[]): string {
+  for (const v of values) {
+    if (typeof v !== 'string') continue;
+    const s = v.trim();
+    if (!s) continue;
+    const lower = s.toLowerCase();
+    if (
+      lower === 'null' ||
+      lower === 'undefined' ||
+      lower === '[object object]' ||
+      lower === 'unknown' ||
+      lower === 'unknown title' ||
+      lower === 'unknown artist' ||
+      lower === 'unknown mapper' ||
+      lower === 'unknown beatmap'
+    ) {
+      continue;
+    }
+    return s;
+  }
+  return '';
+}
+
+function finiteNum(val: unknown, fallback = 0): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 function normalizeMirrorSet(raw: Record<string, unknown>, mirrorName: string): NormalizedBeatmapSet | null {
-  const id = Number(raw.id ?? raw.SetID ?? raw.beatmapset_id ?? 0);
+  const id = Math.trunc(finiteNum(raw.id ?? raw.SetID ?? raw.beatmapset_id ?? raw.sid, 0));
   if (!Number.isInteger(id) || id <= 0) return null;
 
   const rawMaps = Array.isArray(raw.beatmaps)
     ? raw.beatmaps
     : Array.isArray(raw.ChildrenBeatmaps)
       ? raw.ChildrenBeatmaps
-      : [];
+      : Array.isArray(raw.bid_data)
+        ? raw.bid_data
+        : [];
 
   const beatmaps: NormalizedBeatmapDiff[] = rawMaps
-    .map((m: Record<string, unknown>) => ({
-      id: Number(m.id ?? m.BeatmapID ?? 0),
-      version: String(m.version ?? m.DiffName ?? 'Normal'),
-      difficultyRating: Number(m.difficulty_rating ?? m.DifficultyRating ?? 0),
-      ar: Number(m.ar ?? m.AR ?? 0),
-      cs: Number(m.cs ?? m.CS ?? 0),
-      od: Number(m.accuracy ?? m.od ?? m.OD ?? 0),
-      hp: Number(m.drain ?? m.hp ?? m.HP ?? 0),
-      bpm: Number(m.bpm ?? raw.bpm ?? 0),
-      totalLength: Number(m.total_length ?? m.TotalLength ?? 0),
-      mode: Number(m.mode_int ?? m.Mode ?? 0),
-      checksum: typeof m.checksum === 'string' ? m.checksum : typeof m.FileMD5 === 'string' ? m.FileMD5 : undefined,
+    .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+    .map((m) => ({
+      id: Math.trunc(finiteNum(m.id ?? m.BeatmapID ?? m.bid, 0)),
+      version: pickCleanStr(m.version, m.DiffName) || 'Normal',
+      difficultyRating: finiteNum(m.difficulty_rating ?? m.DifficultyRating ?? m.star, 0),
+      ar: finiteNum(m.ar ?? m.AR, 0),
+      cs: finiteNum(m.cs ?? m.CS, 0),
+      od: finiteNum(m.accuracy ?? m.od ?? m.OD, 0),
+      hp: finiteNum(m.drain ?? m.hp ?? m.HP, 0),
+      bpm: finiteNum(m.bpm ?? raw.bpm, 0),
+      totalLength: finiteNum(m.total_length ?? m.TotalLength ?? m.length, 0),
+      mode: Math.trunc(finiteNum(m.mode_int ?? m.Mode ?? m.mode, 0)),
+      checksum: pickCleanStr(m.checksum, m.FileMD5, m.md5).toLowerCase() || undefined,
     }))
     .filter((m) => m.id > 0 && m.mode === 0)
     .sort((a, b) => a.difficultyRating - b.difficultyRating);
 
-  const rawStatus = raw.status ?? raw.RankedStatus ?? 'unknown';
-  let status = 'unknown';
-  if (typeof rawStatus === 'string') {
-    status = rawStatus.toLowerCase();
+  const rawStatus = raw.status ?? raw.RankedStatus ?? raw.approved;
+  let status = 'pending';
+  if (typeof rawStatus === 'string' && rawStatus.trim()) {
+    const low = rawStatus.trim().toLowerCase();
+    status = low === 'unknown' ? 'pending' : low;
   } else if (typeof rawStatus === 'number') {
     const map: Record<number, string> = {
       [-2]: 'graveyard',
@@ -174,16 +241,17 @@ function normalizeMirrorSet(raw: Record<string, unknown>, mirrorName: string): N
       [3]: 'qualified',
       [4]: 'loved',
     };
-    status = map[rawStatus] ?? 'unknown';
+    status = map[rawStatus] ?? 'pending';
   }
 
+  const userObj = raw.user && typeof raw.user === 'object' ? (raw.user as Record<string, unknown>) : undefined;
   return {
     id,
-    title: String(raw.title ?? raw.Title ?? 'Unknown Title'),
-    artist: String(raw.artist ?? raw.Artist ?? 'Unknown Artist'),
-    creator: String(raw.creator ?? raw.Creator ?? 'Unknown Mapper'),
+    title: pickCleanStr(raw.title, raw.Title, raw.title_unicode, raw.name) || `Карта #${id}`,
+    artist: pickCleanStr(raw.artist, raw.Artist, raw.artist_unicode) || '—',
+    creator: pickCleanStr(raw.creator, raw.Creator, raw.creator_name, raw.author, userObj?.username) || '—',
     status,
-    bpm: Number(raw.bpm ?? beatmaps[0]?.bpm ?? 0),
+    bpm: finiteNum(raw.bpm ?? beatmaps[0]?.bpm, 0),
     source: mirrorName,
     coverUrl: `/api/maps/cover/${id}`,
     beatmaps,
@@ -399,24 +467,32 @@ function scoreSetCandidate(
   return score;
 }
 
-async function fetchFullSet(setId: number, preferMirror: 'osudirect' | 'catboy'): Promise<NormalizedBeatmapSet | null> {
-  const urls =
-    preferMirror === 'catboy'
-      ? [
-          { mirror: 'catboy', url: `https://catboy.best/api/v2/s/${setId}` },
-          { mirror: 'osudirect', url: `https://osu.direct/api/v2/s/${setId}` },
-        ]
-      : [
-          { mirror: 'osudirect', url: `https://osu.direct/api/v2/s/${setId}` },
-          { mirror: 'catboy', url: `https://catboy.best/api/v2/s/${setId}` },
-        ];
-  for (const u of urls) {
+async function fetchFullSet(setId: number, preferMirror: 'osudirect' | 'catboy' | 'nerinyan'): Promise<NormalizedBeatmapSet | null> {
+  const candidates: Array<{ mirror: string; url: string }> = [
+    { mirror: 'osudirect', url: `https://osu.direct/api/v2/s/${setId}` },
+    { mirror: 'catboy', url: `https://catboy.best/api/v2/s/${setId}` },
+    { mirror: 'nerinyan', url: `https://api.nerinyan.moe/search?m=0&ps=1&q=${setId}` },
+  ];
+  candidates.sort((a, b) => (a.mirror === preferMirror ? -1 : b.mirror === preferMirror ? 1 : 0));
+
+  for (const u of candidates) {
     try {
       const r = await safeFetch(u.url, { timeoutMs: 8_000 });
       if (!r.ok) continue;
-      const json = (await r.json()) as Record<string, unknown>;
-      const normalized = normalizeMirrorSet(json, u.mirror);
-      if (normalized) return normalized;
+      const json = (await r.json()) as unknown;
+      if (Array.isArray(json)) {
+        for (const item of json) {
+          if (item && typeof item === 'object') {
+            const normalized = normalizeMirrorSet(item as Record<string, unknown>, u.mirror);
+            if (normalized && normalized.id === setId) return normalized;
+          }
+        }
+        continue;
+      }
+      if (json && typeof json === 'object') {
+        const normalized = normalizeMirrorSet(json as Record<string, unknown>, u.mirror);
+        if (normalized) return normalized;
+      }
     } catch {
       continue;
     }
@@ -456,14 +532,14 @@ async function lookupBeatmapInternal(params: {
           errors.push(`${c.mirror} md5: HTTP ${response.status}`);
           continue;
         }
-        const obj = (await response.json()) as Record<string, unknown>;
-        const setId = Number(
-          obj.beatmapset_id ??
-            obj.ParentSetID ??
-            (obj.beatmapset as Record<string, unknown> | undefined)?.id ??
-            0,
-        );
-        const foundDiffId = Number(obj.id ?? obj.BeatmapID ?? 0);
+        const rawObj = (await response.json()) as Record<string, unknown>;
+        const obj =
+          rawObj && typeof rawObj.data === 'object' && rawObj.data && !Array.isArray(rawObj.data)
+            ? (rawObj.data as Record<string, unknown>)
+            : rawObj;
+        const setObj = obj.beatmapset && typeof obj.beatmapset === 'object' ? (obj.beatmapset as Record<string, unknown>) : undefined;
+        const setId = Math.trunc(finiteNum(obj.beatmapset_id ?? obj.ParentSetID ?? setObj?.id, 0));
+        const foundDiffId = Math.trunc(finiteNum(obj.id ?? obj.BeatmapID, 0));
         if (setId > 0) {
           const fullSet = await fetchFullSet(setId, c.mirror);
           return {
@@ -471,14 +547,30 @@ async function lookupBeatmapInternal(params: {
             result: {
               beatmapset: fullSet ?? {
                 id: setId,
-                title: String((obj.beatmapset as Record<string, unknown> | undefined)?.title ?? 'Beatmap'),
-                artist: String((obj.beatmapset as Record<string, unknown> | undefined)?.artist ?? ''),
-                creator: String((obj.beatmapset as Record<string, unknown> | undefined)?.creator ?? ''),
-                status: 'unknown',
-                bpm: Number(obj.bpm ?? 0),
+                title: pickCleanStr(setObj?.title, obj.title) || `Карта #${setId}`,
+                artist: pickCleanStr(setObj?.artist, obj.artist) || '—',
+                creator: pickCleanStr(setObj?.creator, obj.creator) || '—',
+                status: pickCleanStr(setObj?.status, obj.status) || 'pending',
+                bpm: finiteNum(obj.bpm ?? setObj?.bpm, 0),
                 source: c.mirror,
                 coverUrl: `/api/maps/cover/${setId}`,
-                beatmaps: [],
+                beatmaps: foundDiffId > 0
+                  ? [
+                      {
+                        id: foundDiffId,
+                        version: pickCleanStr(obj.version, obj.DiffName) || 'Normal',
+                        difficultyRating: finiteNum(obj.difficulty_rating ?? obj.DifficultyRating, 0),
+                        ar: finiteNum(obj.ar ?? obj.AR, 0),
+                        cs: finiteNum(obj.cs ?? obj.CS, 0),
+                        od: finiteNum(obj.accuracy ?? obj.od ?? obj.OD, 0),
+                        hp: finiteNum(obj.drain ?? obj.hp ?? obj.HP, 0),
+                        bpm: finiteNum(obj.bpm, 0),
+                        totalLength: finiteNum(obj.total_length ?? obj.TotalLength, 0),
+                        mode: Math.trunc(finiteNum(obj.mode_int ?? obj.Mode, 0)),
+                        checksum: md5,
+                      },
+                    ]
+                  : [],
               },
               beatmapId: foundDiffId || undefined,
               matchedBy: 'md5',
@@ -506,22 +598,29 @@ async function lookupBeatmapInternal(params: {
           continue;
         }
         const obj = (await response.json()) as Record<string, unknown>;
-        const setId = Number(
-          obj.beatmapset_id ?? (obj.beatmapset as Record<string, unknown> | undefined)?.id ?? 0,
-        );
+        const setObj = obj.beatmapset && typeof obj.beatmapset === 'object' ? (obj.beatmapset as Record<string, unknown>) : undefined;
+        const setId = Math.trunc(finiteNum(obj.beatmapset_id ?? setObj?.id, 0));
         if (setId > 0) {
           const fullSet = await fetchFullSet(setId, c.mirror);
-          if (fullSet) {
-            return {
-              errors,
-              result: {
-                beatmapset: fullSet,
-                beatmapId: Number(beatmapId),
-                matchedBy: 'beatmapId',
+          return {
+            errors,
+            result: {
+              beatmapset: fullSet ?? {
+                id: setId,
+                title: pickCleanStr(setObj?.title, obj.title) || `Карта #${setId}`,
+                artist: pickCleanStr(setObj?.artist, obj.artist) || '—',
+                creator: pickCleanStr(setObj?.creator, obj.creator) || '—',
+                status: pickCleanStr(setObj?.status, obj.status) || 'pending',
+                bpm: finiteNum(obj.bpm ?? setObj?.bpm, 0),
                 source: c.mirror,
+                coverUrl: `/api/maps/cover/${setId}`,
+                beatmaps: [],
               },
-            };
-          }
+              beatmapId: Number(beatmapId),
+              matchedBy: 'beatmapId',
+              source: c.mirror,
+            },
+          };
         }
       } catch (err) {
         errors.push(`${c.mirror} b: ${err instanceof Error ? err.message : 'failed'}`);
@@ -537,8 +636,10 @@ async function lookupBeatmapInternal(params: {
       if (fullSet) {
         const score = query ? scoreSetCandidate(fullSet, query, version, creator, md5) : 50;
         if (!query || score >= 25) {
+          const normVer = version.toLowerCase().replace(/[^a-z0-9а-яё]+/gi, '');
           const matchedDiff = version
-            ? fullSet.beatmaps.find((b) => b.version.toLowerCase() === version.toLowerCase())
+            ? fullSet.beatmaps.find((b) => b.version.toLowerCase() === version.toLowerCase()) ??
+              (normVer ? fullSet.beatmaps.find((b) => b.version.toLowerCase().replace(/[^a-z0-9а-яё]+/gi, '') === normVer) : undefined)
             : undefined;
           return {
             errors,
@@ -554,48 +655,75 @@ async function lookupBeatmapInternal(params: {
     }
   }
 
-  // 4. Smart text-search fallback
+  // 4. Smart multi-query text-search fallback across osudirect, catboy, and nerinyan
   if (query) {
-    const searchCandidates: Array<{ mirror: string; url: string }> = [
-      {
-        mirror: 'osudirect',
-        url: `https://osu.direct/api/v2/search?mode=0&amount=12&q=${encodeURIComponent(query)}`,
-      },
-      {
-        mirror: 'catboy',
-        url: `https://catboy.best/api/v2/search?mode=0&limit=12&query=${encodeURIComponent(query)}`,
-      },
-    ];
-    let bestSet: NormalizedBeatmapSet | null = null;
-    let bestScore = -1;
-    for (const c of searchCandidates) {
-      try {
-        const response = await safeFetch(c.url, { timeoutMs: 10_000 });
-        if (!response.ok) {
-          errors.push(`${c.mirror} search: HTTP ${response.status}`);
-          continue;
-        }
-        const payload = (await response.json()) as unknown;
-        const list = Array.isArray(payload) ? payload : [];
-        for (const raw of list) {
-          if (!raw || typeof raw !== 'object') continue;
-          const set = normalizeMirrorSet(raw as Record<string, unknown>, c.mirror);
-          if (!set) continue;
-          const s = scoreSetCandidate(set, query, version, creator, md5);
-          if (s > bestScore) {
-            bestScore = s;
-            bestSet = set;
-          }
-        }
-        if (bestSet && bestScore >= 55) break;
-      } catch (err) {
-        errors.push(`${c.mirror} search: ${err instanceof Error ? err.message : 'failed'}`);
+    const normalizedQ = query.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+    const queryVariants: string[] = [normalizedQ];
+    const dashIdx = normalizedQ.indexOf(' - ');
+    if (dashIdx > 0) {
+      const titleOnly = normalizedQ.slice(dashIdx + 3).replace(/\([^)]*\)/g, '').trim();
+      if (titleOnly.length >= 2 && titleOnly.toLowerCase() !== normalizedQ.toLowerCase()) {
+        queryVariants.push(titleOnly);
       }
     }
+
+    let bestSet: NormalizedBeatmapSet | null = null;
+    let bestScore = -1;
+
+    for (const qTry of queryVariants) {
+      const searchCandidates: Array<{ mirror: string; url: string }> = [
+        {
+          mirror: 'osudirect',
+          url: `https://osu.direct/api/v2/search?mode=0&amount=12&q=${encodeURIComponent(qTry)}`,
+        },
+        {
+          mirror: 'catboy',
+          url: `https://catboy.best/api/v2/search?mode=0&limit=12&query=${encodeURIComponent(qTry)}`,
+        },
+        {
+          mirror: 'nerinyan',
+          url: `https://api.nerinyan.moe/search?m=0&ps=12&q=${encodeURIComponent(qTry)}`,
+        },
+      ];
+      for (const c of searchCandidates) {
+        try {
+          const response = await safeFetch(c.url, { timeoutMs: 10_000 });
+          if (!response.ok) {
+            errors.push(`${c.mirror} search: HTTP ${response.status}`);
+            continue;
+          }
+          const payload = (await response.json()) as unknown;
+          const list = Array.isArray(payload)
+            ? payload
+            : payload && typeof payload === 'object' && Array.isArray((payload as Record<string, unknown>).beatmapsets)
+              ? ((payload as Record<string, unknown>).beatmapsets as unknown[])
+              : payload && typeof payload === 'object' && Array.isArray((payload as Record<string, unknown>).data)
+                ? ((payload as Record<string, unknown>).data as unknown[])
+                : [];
+          for (const raw of list) {
+            if (!raw || typeof raw !== 'object') continue;
+            const set = normalizeMirrorSet(raw as Record<string, unknown>, c.mirror);
+            if (!set) continue;
+            const s = scoreSetCandidate(set, normalizedQ, version, creator, md5);
+            if (s > bestScore) {
+              bestScore = s;
+              bestSet = set;
+            }
+          }
+          if (bestSet && bestScore >= 55) break;
+        } catch (err) {
+          errors.push(`${c.mirror} search: ${err instanceof Error ? err.message : 'failed'}`);
+        }
+      }
+      if (bestSet && bestScore >= 55) break;
+    }
+
     if (bestSet && bestScore >= 30) {
+      const normVer = version.toLowerCase().replace(/[^a-z0-9а-яё]+/gi, '');
       const matchedDiff: NormalizedBeatmapDiff | undefined =
         (md5 ? bestSet.beatmaps.find((b) => b.checksum?.toLowerCase() === md5) : undefined) ??
         (version ? bestSet.beatmaps.find((b) => b.version.toLowerCase() === version.toLowerCase()) : undefined) ??
+        (normVer ? bestSet.beatmaps.find((b) => b.version.toLowerCase().replace(/[^a-z0-9а-яё]+/gi, '') === normVer) : undefined) ??
         (version ? bestSet.beatmaps.find((b) => b.version.toLowerCase().includes(version.toLowerCase())) : undefined);
       return {
         errors,
@@ -899,25 +1027,37 @@ function normalizeOsuDroidScore(raw: Record<string, unknown>): {
   const urlBidMatch = beatmapUrl.match(/\/b\/(\d+)/);
   const beatmapId = Number(raw.beatmapId ?? raw.beatmap_id ?? urlBidMatch?.[1] ?? 0) || undefined;
 
+  const safeOptNum = (v: unknown): number | undefined => {
+    if (v === undefined || v === null || v === '') return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const artistTitle = [pickCleanStr(raw.artist, raw.Artist), pickCleanStr(raw.title, raw.Title)].filter(Boolean).join(' - ');
+  const resolvedFilename =
+    pickCleanStr(raw.filename, raw.Filename, raw.beatmapName, raw.beatmap, raw.mapName) ||
+    artistTitle ||
+    (beatmapId ? `Beatmap #${beatmapId}` : 'Без названия');
+  const rawHash = pickCleanStr(raw.hash, raw.MapHash, raw.md5, raw.beatmapHash).toLowerCase();
+
   return {
     scoreId,
     uid,
-    username: String(raw.username ?? raw.Username ?? 'Player'),
-    filename: String(raw.filename ?? raw.Filename ?? 'Unknown Beatmap'),
-    hash: String(raw.hash ?? raw.MapHash ?? '').toLowerCase(),
+    username: pickCleanStr(raw.username, raw.Username, raw.player) || 'Player',
+    filename: resolvedFilename,
+    hash: /^[a-f0-9]{32}$/.test(rawHash) ? rawHash : '',
     beatmapId,
-    score: Number(raw.score ?? raw.MapScore ?? raw.MapTotalScore ?? 0) || 0,
-    combo: Number(raw.combo ?? raw.MapCombo ?? 0) || 0,
-    mark: String(raw.mark ?? raw.MapRank ?? 'C'),
+    score: Math.max(0, finiteNum(raw.score ?? raw.MapScore ?? raw.MapTotalScore, 0)),
+    combo: Math.max(0, Math.round(finiteNum(raw.combo ?? raw.MapCombo, 0))),
+    mark: pickCleanStr(raw.mark, raw.MapRank) || 'C',
     mods: formatApiMods(raw.mods ?? raw.Mods),
     accuracy,
-    pp: raw.pp !== undefined || raw.MapPP !== undefined ? Number(raw.pp ?? raw.MapPP) : undefined,
-    perfect: raw.perfect !== undefined || raw.MapPerfect !== undefined ? Number(raw.perfect ?? raw.MapPerfect) : undefined,
-    good: raw.good !== undefined || raw.MapGood !== undefined ? Number(raw.good ?? raw.MapGood) : undefined,
-    bad: raw.bad !== undefined || raw.MapBad !== undefined ? Number(raw.bad ?? raw.MapBad) : undefined,
-    miss: raw.miss !== undefined || raw.MapMiss !== undefined ? Number(raw.miss ?? raw.MapMiss) : undefined,
+    pp: safeOptNum(raw.pp ?? raw.MapPP),
+    perfect: safeOptNum(raw.perfect ?? raw.MapPerfect),
+    good: safeOptNum(raw.good ?? raw.MapGood),
+    bad: safeOptNum(raw.bad ?? raw.MapBad),
+    miss: safeOptNum(raw.miss ?? raw.MapMiss),
     date: (raw.date ?? raw.PlayedDate) as string | number | undefined,
-    rank: raw.Rank !== undefined ? Number(raw.Rank) : undefined,
+    rank: safeOptNum(raw.Rank ?? raw.rank),
     avatarUrl: uid > 0 ? `/api/osudroid/avatar/${uid}` : '/api/osudroid/avatar/0',
   };
 }
@@ -1382,23 +1522,30 @@ function detectAndValidateBotFile(
   const ext = path.extname(filename).toLowerCase();
   const isZip = buf.byteLength >= 4 && buf[0] === 0x50 && buf[1] === 0x4b;
   const isEdr = buf.byteLength >= 3 && buf[0] === 0x45 && buf[1] === 0x44 && buf[2] === 0x52;
+  const isJavaStream =
+    buf.byteLength >= 4 && buf[0] === 0xac && buf[1] === 0xed && buf[2] === 0x00 && buf[3] === 0x05;
+  const isGzip = buf.byteLength >= 4 && buf[0] === 0x1f && buf[1] === 0x8b;
+  const isZlib =
+    buf.byteLength >= 4 &&
+    buf[0] === 0x78 &&
+    (buf[1] === 0x01 || buf[1] === 0x5e || buf[1] === 0x9c || buf[1] === 0xda);
 
   let kind: BotFileKind | null = null;
-  if (ext === '.odr' || ext === '.osr' || requestedKind === 'replay') kind = 'replay';
+  if (ext === '.odr' || ext === '.edr' || ext === '.osr' || requestedKind === 'replay') kind = 'replay';
   else if (ext === '.osz' || ext === '.osu' || requestedKind === 'map') kind = 'map';
   else if (ext === '.osk' || requestedKind === 'skin') kind = 'skin';
   else if (ext === '.zip') kind = requestedKind === 'skin' ? 'skin' : 'map';
 
   if (!kind) {
-    return { ok: false, error: 'Поддерживаются только файлы .odr, .osr, .osz, .osu, .osk и .zip.' };
+    return { ok: false, error: 'Поддерживаются только файлы .odr, .edr, .osr, .osz, .osu, .osk и .zip.' };
   }
 
   if (kind === 'replay') {
     if (buf.byteLength < 12 || buf.byteLength > MAX_REPLAY_BYTES) {
       return { ok: false, error: 'Некорректный размер файла реплея (до 12 МБ).' };
     }
-    if (ext === '.odr' && !isZip && !isEdr) {
-      return { ok: false, error: 'Файл .odr не имеет корректного заголовка ZIP/EDR.' };
+    if ((ext === '.odr' || ext === '.edr') && !isZip && !isEdr && !isJavaStream && !isGzip && !isZlib) {
+      return { ok: false, error: 'Файл .odr/.edr не имеет корректного заголовка ZIP/EDR/Java/zlib/gzip.' };
     }
     if (ext === '.osr' && buf[0] > 3) {
       return { ok: false, error: 'Некорректный заголовок .osr реплея.' };

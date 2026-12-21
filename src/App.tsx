@@ -1392,7 +1392,7 @@ export default function App() {
         const lower = f.name.toLowerCase();
         if (lower.endsWith('.osz') || lower.endsWith('.osu')) {
           await handleUploadBeatmapFile(f);
-        } else if (lower.endsWith('.odr') || lower.endsWith('.osr')) {
+        } else if (lower.endsWith('.odr') || lower.endsWith('.edr') || lower.endsWith('.osr')) {
           await handleUploadReplayFile(f);
         } else if (lower.endsWith('.osk') || lower.endsWith('.zip')) {
           await handleUploadSkinZip(f);
@@ -2722,7 +2722,7 @@ export default function App() {
                 <div className="pointer-events-auto text-center space-y-4">
                   <div className="font-display text-lg font-medium text-[#FAF4F7] tracking-tight">
                     Перетащи <span className="font-mono text-[#F4A9C4]">.osz</span>,{' '}
-                    <span className="font-mono text-[#F4A9C4]">.odr</span> или{' '}
+                    <span className="font-mono text-[#F4A9C4]">.odr / .edr</span> или{' '}
                     <span className="font-mono text-[#F4A9C4]">.osk</span>
                   </div>
                   <div className="flex items-center justify-center gap-2">
@@ -2756,7 +2756,7 @@ export default function App() {
               <div className="absolute inset-0 bg-[#000000]/85 border-2 border-dashed border-[#F4A9C4] flex flex-col items-center justify-center gap-2 z-20 pointer-events-none">
                 <Upload className="w-8 h-8 text-[#F4A9C4]" />
                 <div className="text-sm font-medium text-[#FAF4F7]">
-                  Отпусти .osz, .osu, .odr, .osr или .osk скин
+                  Отпусти .osz, .osu, .odr, .edr, .osr или .osk скин
                 </div>
               </div>
             )}

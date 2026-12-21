@@ -608,7 +608,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
               <input
                 ref={replayInputRef}
                 type="file"
-                accept=".odr,.osr"
+                accept=".odr,.edr,.osr"
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
@@ -622,7 +622,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 className="w-full h-9 px-3 flex items-center justify-center gap-2 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-xs font-medium text-[#FAF4F7] transition-colors cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5 text-[#F4A9C4]" />
-                <span>Открыть .odr / .osr файл</span>
+                <span>Открыть .odr / .edr / .osr файл</span>
               </button>
 
               {props.replayError && (
@@ -2859,7 +2859,7 @@ GET  ${origin}/api/bot/capabilities
 # 2. Единый поиск карты, игрока и лидерборда (scoreId / player / md5 / beatmapId / q)
 GET  ${origin}/api/bot/resolve?player=Alekei&scoreId=123456
 
-# 3. Загрузка .odr / .osr / .osz / .osu / .osk (raw binary + X-Filename или JSON base64)
+# 3. Загрузка .odr / .edr / .osr / .osz / .osu / .osk (raw binary + X-Filename или JSON base64)
 POST ${origin}/api/bot/upload
      Headers: X-Filename: replay.odr  (или Authorization: Bearer $BOT_API_TOKEN)
      -> { "token": "uuid", "kind": "replay|map|skin" }
@@ -2885,7 +2885,7 @@ DELETE ${origin}/api/bot/job/:jobId        # очистка памяти пос�
                 return (
                   <div className="mt-2 rounded-md bg-[#000000] border border-[#241B21] p-3 space-y-2.5 text-[11px]">
                     <div className="text-[#B6A3AD] leading-relaxed">
-                      Боты могут загружать <span className="font-mono text-[#F4A9C4]">.odr/.osr/.osz/.osk</span> через{' '}
+                      Боты могут загружать <span className="font-mono text-[#F4A9C4]">.odr/.edr/.osr/.osz/.osk</span> через{' '}
                       <span className="font-mono text-[#F4A9C4]">/api/bot/upload</span>, искать карты/лидерборды через{' '}
                       <span className="font-mono text-[#F4A9C4]">/api/bot/resolve</span>, отслеживать прогресс и забирать MP4 по API.
                     </div>

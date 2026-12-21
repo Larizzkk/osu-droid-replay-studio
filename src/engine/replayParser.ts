@@ -162,8 +162,12 @@ class JavaObjectInputStream {
   }
 
   private readRawUtf64(): string {
-    const len = Number(this.readRawI64());
-    if (len < 0 || this.pos + len > this.bytes.byteLength) {
+    const rawLen = this.readRawI64();
+    if (rawLen < 0n || rawLen > 16_777_216n) {
+      throw new Error(`Invalid long string length ${rawLen.toString()}`);
+    }
+    const len = Number(rawLen);
+    if (this.pos + len > this.bytes.byteLength) {
       throw new Error(`Invalid long string length ${len}`);
     }
     const s = decodeModifiedUtf8(this.bytes.subarray(this.pos, this.pos + len));
@@ -375,6 +379,9 @@ class JavaObjectInputStream {
     };
     this.addHandle(desc);
     const ifCount = this.readRawI32();
+    if (ifCount < 0 || ifCount > 1024) {
+      throw new Error(`Invalid proxy interface count ${ifCount}`);
+    }
     for (let i = 0; i < ifCount; i++) this.readRawUtf16();
     this.skipClassAnnotation();
     desc.superClass = this.readClassDescOrRef();
@@ -394,6 +401,9 @@ class JavaObjectInputStream {
     this.addHandle(desc);
     desc.flags = this.readRawU8();
     const fieldCount = this.readRawU16();
+    if (fieldCount > 1024) {
+      throw new Error(`Invalid class field count ${fieldCount}`);
+    }
     for (let i = 0; i < fieldCount; i++) {
       const typeCode = String.fromCharCode(this.readRawU8());
       const fieldName = this.readRawUtf16();
@@ -410,7 +420,7 @@ class JavaObjectInputStream {
   }
 
   private skipClassAnnotation(): void {
-    while (true) {
+    for (let ops = 0; ops < 4096; ops++) {
       const tc = this.peekRawU8();
       if (tc === -1) return;
       if (tc === TC_ENDBLOCKDATA) {
@@ -419,10 +429,11 @@ class JavaObjectInputStream {
       }
       this.readObject();
     }
+    throw new Error('Java class annotation exceeded safety limit');
   }
 
   private skipObjectAnnotation(): void {
-    while (true) {
+    for (let ops = 0; ops < 8192; ops++) {
       const tc = this.peekRawU8();
       if (tc === -1) return;
       if (tc === TC_ENDBLOCKDATA) {
@@ -439,12 +450,14 @@ class JavaObjectInputStream {
       if (tc === TC_BLOCKDATALONG) {
         this.pos++;
         const len = this.readRawI32();
+        if (len < 0) throw new Error(`Negative block data length ${len}`);
         this.ensureRaw(len);
         this.pos += len;
         continue;
       }
       this.readObject();
     }
+    throw new Error('Java object annotation exceeded safety limit');
   }
 
   private readArray(): unknown[] {
@@ -452,6 +465,9 @@ class JavaObjectInputStream {
     const arr: unknown[] = [];
     this.addHandle(arr);
     const len = this.readRawI32();
+    if (len < 0 || len > 50_000_000) {
+      throw new Error(`Invalid Java array length ${len}`);
+    }
     const typeChar = desc?.name?.[1] ?? 'L';
     for (let i = 0; i < len; i++) {
       switch (typeChar) {
@@ -682,9 +698,17 @@ export function parseModJsonString(raw: string): ParsedModsResult {
   const trimmed = raw.trim();
   if (!trimmed) return { mods, modSettings };
 
-  if (trimmed.startsWith('[')) {
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
     try {
-      const parsed = JSON.parse(trimmed) as Array<{ acronym?: string; settings?: Record<string, unknown> } | string>;
+      const rawJson = JSON.parse(trimmed) as unknown;
+      const list = Array.isArray(rawJson)
+        ? rawJson
+        : rawJson && typeof rawJson === 'object' && Array.isArray((rawJson as Record<string, unknown>).mods)
+          ? ((rawJson as Record<string, unknown>).mods as unknown[])
+          : rawJson && typeof rawJson === 'object' && 'acronym' in (rawJson as Record<string, unknown>)
+            ? [rawJson]
+            : [];
+      const parsed = list as Array<{ acronym?: string; settings?: Record<string, unknown> } | string>;
       for (const item of parsed) {
         const acr = (typeof item === 'string' ? item : item?.acronym ?? '').toUpperCase() as ModKey;
         if (VALID_ACRONYMS.has(acr)) {
@@ -704,6 +728,9 @@ export function parseModJsonString(raw: string): ParsedModsResult {
           } else if (acr === 'HD') {
             if (typeof s.onlyFadeApproachCircles === 'boolean') {
               modSettings.hdOnlyFadeApproach = s.onlyFadeApproachCircles;
+            }
+            if (typeof s.showFirstApproachCircle === 'boolean') {
+              modSettings.showFirstApproachCircle = s.showFirstApproachCircle;
             }
           } else if (acr === 'FL') {
             if (typeof s.areaFollowDelay === 'number') modSettings.flFollowDelay = Math.max(0, Math.min(1.2, s.areaFollowDelay));
@@ -727,6 +754,9 @@ export function parseModJsonString(raw: string): ParsedModsResult {
           } else if (acr === 'RN') {
             if (typeof s.seed === 'number') modSettings.randomSeed = Math.trunc(s.seed);
             if (typeof s.angleSharpness === 'number') modSettings.randomAngleSharpness = s.angleSharpness;
+          } else if (acr === 'BR') {
+            if (typeof s.spinSpeed === 'number') modSettings.brSpinSpeed = Math.max(0.1, Math.min(4.0, s.spinSpeed));
+            if (s.direction === 'ccw' || s.direction === 'cw') modSettings.brDirection = s.direction;
           }
         }
       }
@@ -735,17 +765,30 @@ export function parseModJsonString(raw: string): ParsedModsResult {
       // fall through
     }
   }
+  // Support comma/space-separated acronym lists (e.g. "HD, HR, DT" or "HD HR")
+  if (/[,\s]/.test(trimmed)) {
+    const tokens = trimmed.split(/[,\s+]+/).map((t) => t.trim().toUpperCase()).filter(Boolean);
+    if (tokens.length > 0 && tokens.every((t) => VALID_ACRONYMS.has(t as ModKey))) {
+      for (const tok of tokens) addModUnique(mods, tok as ModKey);
+      return { mods, modSettings };
+    }
+  }
   return parseOsuDroidModString(trimmed);
 }
 
 function parseModEnumSet(obj: unknown): ModKey[] {
   const mods: ModKey[] = [];
-  if (!obj || typeof obj !== 'object') return mods;
-  const record = obj as Record<string, unknown>;
-  const elements = record.elements;
+  if (!obj) return mods;
+  const elements = Array.isArray(obj)
+    ? obj
+    : typeof obj === 'object'
+      ? (obj as Record<string, unknown>).elements
+      : null;
   if (Array.isArray(elements)) {
     for (const el of elements) {
-      if (el && typeof el === 'object') {
+      if (typeof el === 'string') {
+        addModUnique(mods, GAME_MOD_TO_KEY[el] ?? (VALID_ACRONYMS.has(el.toUpperCase() as ModKey) ? (el.toUpperCase() as ModKey) : undefined));
+      } else if (el && typeof el === 'object') {
         const name = String((el as Record<string, unknown>).name ?? '');
         addModUnique(mods, GAME_MOD_TO_KEY[name]);
       }
@@ -857,35 +900,310 @@ function parseOsrModBitmask(mask: number): ModKey[] {
   return mods;
 }
 
-/**
- * Unwraps the inner "data" entry from an osu!droid .odr ZIP container (or raw zlib).
- */
-function extractOdrStreamBytes(bytes: Uint8Array): Uint8Array {
-  if (bytes.length > 4 && bytes[0] === 0x50 && bytes[1] === 0x4b) {
-    const unzipped = safeUnzipSync(bytes);
-    const dataEntry =
-      unzipped['data'] ?? Object.values(unzipped).find((arr) => arr.byteLength > 0);
-    if (!dataEntry) throw new Error('В архиве .odr отсутствует файл data.');
-    return dataEntry;
-  }
+interface ReplayEntryJsonMeta {
+  replayFile?: string;
+  beatmapsetName?: string;
+  beatmapName?: string;
+  hash?: string;
+  username?: string;
+  score?: number;
+  combo?: number;
+  hit300k?: number;
+  hit300?: number;
+  hit100k?: number;
+  hit100?: number;
+  hit50?: number;
+  misses?: number;
+  accuracy?: number;
+  timestamp?: number;
+  mods?: string;
+}
+
+function asCleanText(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const cleaned = val.trim();
+  if (!cleaned) return '';
+  const lower = cleaned.toLowerCase();
   if (
-    bytes.length > 4 &&
-    bytes[0] === 0x78 &&
-    (bytes[1] === 0x9c || bytes[1] === 0x01 || bytes[1] === 0xda)
+    lower === 'null' ||
+    lower === 'undefined' ||
+    lower === '[object object]' ||
+    lower === 'unknown' ||
+    lower === 'unknown beatmap' ||
+    lower === 'unknown title' ||
+    lower === 'unknown artist'
   ) {
-    return safeUnzlibOrInflate(bytes);
+    return '';
   }
-  return bytes;
+  return cleaned;
+}
+
+function normalizeTimestampMs(raw: unknown): number | undefined {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return undefined;
+  const ms = num < 1e11 ? Math.round(num * 1000) : Math.round(num);
+  // Sanity-check Unix ms range (2005-01-01 to 2100-01-01)
+  if (ms < 1_104_537_600_000 || ms > 4_102_444_800_000) return undefined;
+  return ms;
+}
+
+function isJavaStreamMagic(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 4 &&
+    bytes[0] === 0xac &&
+    bytes[1] === 0xed &&
+    bytes[2] === 0x00 &&
+    bytes[3] === 0x05
+  );
+}
+
+function isZipMagic(bytes: Uint8Array): boolean {
+  return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+}
+
+function isZlibOrGzipMagic(bytes: Uint8Array): boolean {
+  if (bytes.length < 4) return false;
+  if (bytes[0] === 0x1f && bytes[1] === 0x8b) return true; // gzip
+  if (
+    bytes[0] === 0x78 &&
+    (bytes[1] === 0x01 || bytes[1] === 0x5e || bytes[1] === 0x9c || bytes[1] === 0xda)
+  ) {
+    return true; // zlib
+  }
+  return false;
+}
+
+function isEdrPrefixMagic(bytes: Uint8Array): boolean {
+  return bytes.length >= 4 && bytes[0] === 0x45 && bytes[1] === 0x44 && bytes[2] === 0x52;
+}
+
+function parseEntryJsonBytes(raw: Uint8Array): ReplayEntryJsonMeta | null {
+  try {
+    const text = new TextDecoder('utf-8', { fatal: false }).decode(raw).replace(/^\uFEFF/, '').trim();
+    if (!text.startsWith('{')) return null;
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const inner =
+      parsed.replaydata && typeof parsed.replaydata === 'object'
+        ? (parsed.replaydata as Record<string, unknown>)
+        : parsed.replayData && typeof parsed.replayData === 'object'
+          ? (parsed.replayData as Record<string, unknown>)
+          : parsed;
+
+    const toNum = (v: unknown): number | undefined => {
+      if (typeof v === 'number' && Number.isFinite(v)) return v;
+      if (typeof v === 'string' && v.trim() !== '') {
+        const n = Number(v);
+        if (Number.isFinite(n)) return n;
+      }
+      return undefined;
+    };
+
+    const rawMods = inner.mod ?? inner.mods ?? parsed.mod ?? parsed.mods;
+    let modsStr: string | undefined;
+    if (typeof rawMods === 'string' && rawMods.trim()) {
+      modsStr = rawMods.trim();
+    } else if (Array.isArray(rawMods)) {
+      modsStr = JSON.stringify(rawMods);
+    } else if (rawMods && typeof rawMods === 'object') {
+      modsStr = JSON.stringify(rawMods);
+    }
+
+    let beatmapName = asCleanText(inner.filename ?? inner.beatmapName ?? inner.beatmap ?? inner.mapName ?? parsed.filename);
+    if (!beatmapName) {
+      const artist = asCleanText(inner.artist ?? parsed.artist);
+      const title = asCleanText(inner.title ?? parsed.title);
+      const creator = asCleanText(inner.creator ?? inner.mapper ?? parsed.creator);
+      const version = asCleanText(inner.version ?? inner.diff ?? parsed.version);
+      if (artist || title) {
+        const head = [artist, title].filter(Boolean).join(' - ');
+        const creatorPart = creator ? ` (${creator})` : '';
+        const verPart = version ? ` [${version}]` : '';
+        beatmapName = `${head}${creatorPart}${verPart}`;
+      }
+    }
+    const beatmapsetName = asCleanText(inner.beatmapset ?? inner.beatmapsetName ?? parsed.beatmapsetName) || undefined;
+    const rawReplayFile = asCleanText(inner.replayfile ?? inner.replayFile ?? inner.replay_file ?? parsed.replayfile ?? parsed.replayFile);
+    const replayFile = rawReplayFile || undefined;
+    const rawHash = asCleanText(inner.hash ?? inner.md5 ?? inner.beatmapHash ?? inner.beatmap_md5 ?? parsed.hash ?? parsed.md5).toLowerCase();
+    const hash = /^[a-f0-9]{32}$/.test(rawHash) ? rawHash : undefined;
+    const username = asCleanText(inner.playername ?? inner.playerName ?? inner.username ?? inner.player ?? parsed.playername ?? parsed.username) || undefined;
+
+    return {
+      replayFile,
+      beatmapsetName,
+      beatmapName: beatmapName || undefined,
+      hash,
+      username,
+      score: toNum(inner.score ?? parsed.score),
+      combo: toNum(inner.combo ?? inner.maxCombo ?? inner.max_combo ?? parsed.combo),
+      hit300k: toNum(inner.h300k ?? inner.hit300k ?? inner.geki),
+      hit300: toNum(inner.h300 ?? inner.hit300 ?? inner.count300),
+      hit100k: toNum(inner.h100k ?? inner.hit100k ?? inner.katu),
+      hit100: toNum(inner.h100 ?? inner.hit100 ?? inner.count100),
+      hit50: toNum(inner.h50 ?? inner.hit50 ?? inner.count50),
+      misses: toNum(inner.misses ?? inner.miss ?? inner.hitmiss ?? inner.countMiss),
+      accuracy: toNum(inner.accuracy ?? parsed.accuracy),
+      timestamp: normalizeTimestampMs(inner.time ?? inner.timestamp ?? inner.date ?? parsed.time ?? parsed.timestamp),
+      mods: modsStr,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function findZipEntryByPathOrName(
+  entries: Record<string, Uint8Array>,
+  target: string,
+): Uint8Array | null {
+  const norm = (s: string) => s.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+  const wanted = norm(target);
+  const wantedBase = wanted.split('/').pop() ?? wanted;
+  const keys = Object.keys(entries);
+
+  for (const k of keys) {
+    if (norm(k) === wanted && entries[k].byteLength > 0) return entries[k];
+  }
+  for (const k of keys) {
+    const base = norm(k).split('/').pop() ?? '';
+    if (base === wantedBase && entries[k].byteLength > 0) return entries[k];
+  }
+  return null;
 }
 
 /**
- * 1-to-1 parser matching osu!droid's Replay.java (versions 0 through 9+):
- * - Genuine Java ObjectInputStream decoding (interleaved strings, enums, ReplayVersion, TC_BLOCKDATA)
- * - Exact TouchType IDs (0=DOWN, 1=MOVE, 2=UP)
- * - Exact MoveArray packed int ((time << 2) | touchType) & short(v<5)/float(v>=5) coordinates
- * - Exact legacy v1 1024x600 -> 512x384 coordinate conversion
- * - Exact hit statistics order (300k, 300, 100k, 100, 50, miss) & v9 long score
- * - Exact per-object ReplayObjectData (accuracy ms offset, tick BitSet, ResultType)
+ * Recursively unwraps every known osu!droid .odr / .edr container format (up to 3 layers):
+ * - .edr ZIP archives with entry.json + inner .odr / data binary
+ * - Standard .odr ZIP containers with "data" (exact, nested, or renamed *.odr)
+ * - "EDR" magic-prefixed archives/streams
+ * - gzip (1F 8B) and zlib (78 01 / 78 5E / 78 9C / 78 DA) compressed streams
+ * - Raw Java ObjectInputStream (AC ED 00 05)
+ */
+function unwrapOdrStreamBytes(rawBytes: Uint8Array): {
+  stream: Uint8Array;
+  entryMeta: ReplayEntryJsonMeta | null;
+  isEdrContainer: boolean;
+} {
+  let current = rawBytes;
+  let entryMeta: ReplayEntryJsonMeta | null = null;
+  let isEdrContainer = false;
+
+  for (let depth = 0; depth < 4; depth++) {
+    if (isJavaStreamMagic(current)) {
+      return { stream: current, entryMeta, isEdrContainer };
+    }
+
+    if (isEdrPrefixMagic(current) && !isZipMagic(current)) {
+      isEdrContainer = true;
+      let found = -1;
+      const limit = Math.min(current.length - 4, 256);
+      for (let i = 3; i <= limit; i++) {
+        if (
+          (current[i] === 0x50 && current[i + 1] === 0x4b) ||
+          (current[i] === 0xac && current[i + 1] === 0xed && current[i + 2] === 0x00 && current[i + 3] === 0x05) ||
+          (current[i] === 0x1f && current[i + 1] === 0x8b)
+        ) {
+          found = i;
+          break;
+        }
+      }
+      if (found > 0) {
+        current = current.subarray(found);
+        continue;
+      }
+    }
+
+    if (isZipMagic(current)) {
+      const unzipped = safeUnzipSync(current);
+      const keys = Object.keys(unzipped).filter((k) => !k.endsWith('/') && unzipped[k].byteLength > 0);
+
+      // Parse entry.json (or replay.json) if present (.edr package metadata)
+      const jsonKey = keys.find((k) => {
+        const base = k.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? '';
+        return base === 'entry.json' || base === 'replay.json' || base === 'score.json';
+      });
+      if (jsonKey) {
+        isEdrContainer = true;
+        const parsedMeta = parseEntryJsonBytes(unzipped[jsonKey]);
+        if (parsedMeta) {
+          entryMeta = { ...(entryMeta ?? {}), ...parsedMeta };
+        }
+      }
+
+      // Priority 1: exact replayfile referenced inside entry.json
+      let next: Uint8Array | null = null;
+      if (entryMeta?.replayFile) {
+        next = findZipEntryByPathOrName(unzipped, entryMeta.replayFile);
+      }
+      // Priority 2: standard .odr "data" entry (exact or nested)
+      if (!next) {
+        next = findZipEntryByPathOrName(unzipped, 'data');
+      }
+      // Priority 3: any inner .odr / .edr / .bin file
+      if (!next) {
+        const odrKey = keys.find((k) => {
+          const lower = k.toLowerCase();
+          return lower.endsWith('.odr') || lower.endsWith('.edr') || lower.endsWith('.bin') || lower.endsWith('.replay');
+        });
+        if (odrKey) next = unzipped[odrKey];
+      }
+      // Priority 4: any remaining non-JSON/non-text/non-hidden entry
+      if (!next) {
+        const fallbackKey = keys.find((k) => {
+          const base = k.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? '';
+          return (
+            !base.endsWith('.json') &&
+            !base.endsWith('.txt') &&
+            !base.endsWith('.md') &&
+            !base.endsWith('.xml') &&
+            !base.startsWith('.') &&
+            !k.startsWith('__MACOSX/')
+          );
+        });
+        if (fallbackKey) next = unzipped[fallbackKey];
+      }
+
+      if (!next) {
+        throw new Error(
+          isEdrContainer
+            ? 'В архиве .edr отсутствует файл данных реплея (.odr / data).'
+            : 'В архиве .odr отсутствует файл data.',
+        );
+      }
+      current = next;
+      continue;
+    }
+
+    if (isZlibOrGzipMagic(current)) {
+      current = safeUnzlibOrInflate(current);
+      continue;
+    }
+
+    // Final fallback: attempt raw deflate decompression once if bytes don't start with Java header
+    try {
+      const inflated = safeUnzlibOrInflate(current);
+      if (inflated.length > 0 && isJavaStreamMagic(inflated)) {
+        current = inflated;
+        continue;
+      }
+    } catch {
+      // Fall through to validation error
+    }
+    break;
+  }
+
+  return { stream: current, entryMeta, isEdrContainer };
+}
+
+/**
+ * Universal parser supporting every known osu!droid .odr & .edr variant (Replay.java v0–v10+):
+ * - .edr ZIP packages (entry.json + inner .odr / data, nested or flat schemas)
+ * - .odr ZIP containers, raw Java ObjectInputStream (AC ED 00 05), gzip, and zlib streams
+ * - Legacy v0–v2 replays (no header stats; merged from entry.json or derived from objectData)
+ * - v3–v6 EnumSet<GameMod> + pipe extraModString + RV6 parity
+ * - v7–v8 JSON mod strings, v9+ 64-bit long score
+ * - Multi-touch TouchType IDs (0=DOWN, 1=MOVE, 2=UP) & legacy v1 1024x600 -> 512x384 coords
+ * - Per-object ReplayObjectData (unsigned tick BitSet length, accuracy offset, ResultType)
  */
 export function parseOdrReplay(
   rawBytes: Uint8Array,
@@ -900,25 +1218,27 @@ export function parseOdrReplay(
     mods?: string;
   },
 ): ReplayData {
-  const innerBytes = extractOdrStreamBytes(rawBytes);
+  const { stream: innerBytes, entryMeta, isEdrContainer } = unwrapOdrStreamBytes(rawBytes);
   const ois = new JavaObjectInputStream(innerBytes);
 
   let version = 0;
-  let beatmapsetName = '';
-  let beatmapName = '';
-  let beatmapMd5 = externalMeta?.hash ?? '';
-  let playerName = externalMeta?.username ?? 'Player';
-  let score = externalMeta?.score ?? 0;
-  let maxCombo = externalMeta?.combo ?? 0;
-  let hit300k = 0;
-  let hit300 = 0;
-  let hit100k = 0;
-  let hit100 = 0;
-  let hit50 = 0;
-  let misses = 0;
-  let timestamp = Date.now();
-  const initialParsed = externalMeta?.mods
-    ? parseModJsonString(externalMeta.mods)
+  let beatmapsetName = asCleanText(entryMeta?.beatmapsetName);
+  let beatmapName = asCleanText(entryMeta?.beatmapName);
+  const extHash = asCleanText(externalMeta?.hash).toLowerCase();
+  let beatmapMd5 = /^[a-f0-9]{32}$/.test(extHash) ? extHash : entryMeta?.hash ?? '';
+  let playerName = asCleanText(externalMeta?.username) || asCleanText(entryMeta?.username) || 'Player';
+  let score = Math.max(0, Number(externalMeta?.score ?? entryMeta?.score ?? 0) || 0);
+  let maxCombo = Math.max(0, Math.round(Number(externalMeta?.combo ?? entryMeta?.combo ?? 0) || 0));
+  let hit300k = Math.max(0, Math.round(Number(entryMeta?.hit300k ?? 0) || 0));
+  let hit300 = Math.max(0, Math.round(Number(entryMeta?.hit300 ?? 0) || 0));
+  let hit100k = Math.max(0, Math.round(Number(entryMeta?.hit100k ?? 0) || 0));
+  let hit100 = Math.max(0, Math.round(Number(entryMeta?.hit100 ?? 0) || 0));
+  let hit50 = Math.max(0, Math.round(Number(entryMeta?.hit50 ?? 0) || 0));
+  let misses = Math.max(0, Math.round(Number(entryMeta?.misses ?? 0) || 0));
+  let timestamp = entryMeta?.timestamp ?? Date.now();
+  const initialModSource = externalMeta?.mods || entryMeta?.mods || '';
+  const initialParsed = initialModSource
+    ? parseModJsonString(initialModSource)
     : { mods: [] as ModKey[], modSettings: {} as ModSettingsConfig };
   let mods: ModKey[] = initialParsed.mods;
   let modSettings: ModSettingsConfig = initialParsed.modSettings;
@@ -930,33 +1250,39 @@ export function parseOdrReplay(
     typeof firstObject === 'object' &&
     String((firstObject as Record<string, unknown>).__class ?? '').includes('ReplayVersion')
   ) {
-    version = Number((firstObject as Record<string, unknown>).version) || 0;
-    beatmapsetName = String(ois.readObject() ?? '');
+    version = Math.max(0, Math.min(99, Number((firstObject as Record<string, unknown>).version) || 0));
+    const parsedSet = asCleanText(ois.readObject());
+    if (parsedSet) beatmapsetName = parsedSet;
   } else {
     version = 0;
-    beatmapsetName = String(firstObject ?? '');
+    const parsedSet = asCleanText(firstObject);
+    if (parsedSet) beatmapsetName = parsedSet;
   }
-  beatmapName = String(ois.readObject() ?? '');
-  const parsedMd5 = String(ois.readObject() ?? '').trim().toLowerCase();
-  if (parsedMd5) beatmapMd5 = parsedMd5;
+  const parsedMapName = asCleanText(ois.readObject());
+  if (parsedMapName) beatmapName = parsedMapName;
+  const parsedMd5 = asCleanText(ois.readObject()).toLowerCase();
+  if (/^[a-f0-9]{32}$/.test(parsedMd5)) beatmapMd5 = parsedMd5;
 
   // 2. Score statistics (v3+)
   if (version >= 3) {
     const rawTime = ois.readLong();
-    timestamp = Number(rawTime) || Date.now();
-    hit300k = ois.readInt();
-    hit300 = ois.readInt();
-    hit100k = ois.readInt();
-    hit100 = ois.readInt();
-    hit50 = ois.readInt();
-    misses = ois.readInt();
+    timestamp = normalizeTimestampMs(rawTime) ?? timestamp;
+    hit300k = Math.max(0, ois.readInt());
+    hit300 = Math.max(0, ois.readInt());
+    hit100k = Math.max(0, ois.readInt());
+    hit100 = Math.max(0, ois.readInt());
+    hit50 = Math.max(0, ois.readInt());
+    misses = Math.max(0, ois.readInt());
 
     if (version >= 9) {
-      score = Number(ois.readLong());
+      const s = Number(ois.readLong());
+      score = Number.isFinite(s) && s >= 0 ? s : score;
     } else {
-      score = ois.readInt();
+      const s = ois.readInt();
+      score = s >= 0 ? s : score;
     }
-    maxCombo = ois.readInt();
+    const mc = ois.readInt();
+    maxCombo = mc >= 0 ? mc : maxCombo;
 
     if (version < 6) {
       // Consumed & ignored in modern client; accuracy is derived from hit counts
@@ -964,21 +1290,26 @@ export function parseOdrReplay(
       ois.readBoolean();
     }
 
-    const parsedName = ois.readObject();
-    if (typeof parsedName === 'string' && parsedName.trim()) {
+    const parsedName = asCleanText(ois.readObject());
+    if (parsedName) {
       playerName = parsedName;
     }
 
     if (version >= 7) {
       const modJson = ois.readObject();
-      if (typeof modJson === 'string') {
+      if (typeof modJson === 'string' && modJson.trim()) {
         const res = parseModJsonString(modJson);
-        mods = res.mods;
+        if (res.mods.length > 0 || mods.length === 0) {
+          mods = res.mods;
+        }
         modSettings = { ...modSettings, ...res.modSettings };
       }
     } else {
       const enumSet = ois.readObject();
-      mods = parseModEnumSet(enumSet);
+      const parsedMods = parseModEnumSet(enumSet);
+      if (parsedMods.length > 0 || mods.length === 0) {
+        mods = parsedMods;
+      }
       if (version >= 4) {
         const extraModStr = ois.readObject();
         if (typeof extraModStr === 'string' && extraModStr.trim()) {
@@ -995,10 +1326,18 @@ export function parseOdrReplay(
 
   // 3. Multi-touch cursor movement tracks (exact Replay.java MoveArray.readFrom)
   const frames: ReplayCursorFrame[] = [];
-  const pointerCount = Math.max(0, ois.readInt());
+  const rawPointerCount = ois.readInt();
+  if (rawPointerCount < 0 || rawPointerCount > 32) {
+    throw new Error(`Некорректное число указателей в реплее: ${rawPointerCount}`);
+  }
+  const pointerCount = rawPointerCount;
 
   for (let pId = 0; pId < pointerCount; pId++) {
-    const size = Math.max(0, ois.readInt());
+    const rawSize = ois.readInt();
+    if (rawSize < 0 || rawSize > 2_000_000) {
+      throw new Error(`Некорректное число кадров курсора в реплее: ${rawSize}`);
+    }
+    const size = rawSize;
     let lastX = 256;
     let lastY = 192;
 
@@ -1018,6 +1357,9 @@ export function parseOdrReplay(
           x = ((x - (1024 - 820) * 0.5) * 512) / 820;
           y = ((y - (600 - 570) * 0.5) * 384) / 570;
         }
+
+        if (!Number.isFinite(x) || Math.abs(x) > 10000) x = lastX;
+        if (!Number.isFinite(y) || Math.abs(y) > 10000) y = lastY;
 
         lastX = x;
         lastY = y;
@@ -1042,7 +1384,7 @@ export function parseOdrReplay(
 
   frames.sort((a, b) => a.time - b.time);
 
-  // 4. Per-object ReplayObjectData (exact hit offsets, tick BitSet, ResultType!)
+  // 4. Per-object ReplayObjectData (exact hit offsets, unsigned tick BitSet, ResultType!)
   const judgementEvents: ReplayData['judgementEvents'] = [];
   let sumOffsets = 0;
   let sumOffsetSq = 0;
@@ -1050,37 +1392,49 @@ export function parseOdrReplay(
 
   try {
     const objCount = ois.readInt();
-    for (let i = 0; i < objCount; i++) {
-      const accOffsetMs = ois.readShort();
-      const tickLen = ois.readByte();
-      if (tickLen > 0) {
-        ois.readFully(tickLen); // advance cleanly past slider tick BitSet
-      }
-      const rawResult = version >= 1 ? ois.readByte() : 0;
-      // Exact ResultType.java: 4 = HIT300, 3 = HIT100, 2 = HIT50, 1 = MISS
-      let judgement: 300 | 100 | 50 | 0 = version >= 1 ? 0 : 300;
-      if (rawResult === 4) judgement = 300;
-      else if (rawResult === 3) judgement = 100;
-      else if (rawResult === 2) judgement = 50;
-      else if (rawResult === 1) judgement = 0;
+    if (objCount >= 0 && objCount <= 500_000) {
+      for (let i = 0; i < objCount; i++) {
+        const accOffsetMs = ois.readShort();
+        const tickLen = ois.readUnsignedByte();
+        if (tickLen > 0) {
+          ois.readFully(tickLen); // advance cleanly past slider tick BitSet
+        }
+        const rawResult = version >= 1 ? ois.readUnsignedByte() : 0;
+        // Exact ResultType.java: 4 = HIT300, 3 = HIT100, 2 = HIT50, 1 = MISS
+        let judgement: 300 | 100 | 50 | 0 = version >= 1 ? 0 : 300;
+        if (rawResult === 4) judgement = 300;
+        else if (rawResult === 3) judgement = 100;
+        else if (rawResult === 2) judgement = 50;
+        else if (rawResult === 1) judgement = 0;
 
-      if (judgement !== 0) {
-        sumOffsets += accOffsetMs;
-        sumOffsetSq += accOffsetMs * accOffsetMs;
-        offsetCount++;
-      }
+        if (judgement !== 0) {
+          sumOffsets += accOffsetMs;
+          sumOffsetSq += accOffsetMs * accOffsetMs;
+          offsetCount++;
+        }
 
-      judgementEvents.push({
-        time: 0, // filled from beatmap object timing once bound to BeatmapData
-        objectIndex: i,
-        judgement,
-        offset: accOffsetMs,
-        x: 0,
-        y: 0,
-      });
+        judgementEvents.push({
+          time: 0, // filled from beatmap object timing once bound to BeatmapData
+          objectIndex: i,
+          judgement,
+          offset: accOffsetMs,
+          x: 0,
+          y: 0,
+        });
+      }
     }
   } catch {
     // Some truncated legacy replays omit objectData trailer; preserve parsed header + cursor tracks
+  }
+
+  // Fallback hit counts for legacy v0-v2 replays lacking header stats (when entry.json had none)
+  if (version < 3 && hit300 + hit100 + hit50 + misses === 0 && judgementEvents.length > 0) {
+    for (const ev of judgementEvents) {
+      if (ev.judgement === 300) hit300++;
+      else if (ev.judgement === 100) hit100++;
+      else if (ev.judgement === 50) hit50++;
+      else misses++;
+    }
   }
 
   // In osu!droid StatisticV2.java, hit300 already includes hit300k (geki)
@@ -1088,8 +1442,16 @@ export function parseOdrReplay(
   const total300 = hit300;
   const total100 = hit100;
   const totalHits = total300 + total100 + hit50 + misses;
-  const accuracy =
+  const computedAcc =
     totalHits > 0 ? (total300 * 300 + total100 * 100 + hit50 * 50) / (totalHits * 300) : 1;
+  const accuracy =
+    totalHits > 0
+      ? computedAcc
+      : entryMeta?.accuracy !== undefined
+        ? entryMeta.accuracy > 1
+          ? entryMeta.accuracy / 100
+          : entryMeta.accuracy
+        : 1;
 
   let unstableRate = 0;
   if (offsetCount > 1) {
@@ -1098,6 +1460,17 @@ export function parseOdrReplay(
     unstableRate = Math.sqrt(variance) * 10;
   }
 
+  const fallbackLabel = sourceLabel
+    .replace(/^Локальный\s+\.(odr|edr|osr)$/i, '')
+    .replace(/\.(odr|edr|osr|zip)$/i, '')
+    .replace(/\s*\(\d+\)\s*$/, '')
+    .trim();
+  const cleanMapName =
+    beatmapName ||
+    beatmapsetName ||
+    asCleanText(fallbackLabel) ||
+    (beatmapMd5 ? `Карта (${beatmapMd5.slice(0, 8)})` : 'Без названия');
+
   return {
     format: 'odr',
     version,
@@ -1105,7 +1478,7 @@ export function parseOdrReplay(
     beatmapMd5,
     beatmapsetName,
     beatmapName,
-    mapName: beatmapName || beatmapsetName || 'Unknown Beatmap',
+    mapName: cleanMapName,
     scoreId: externalMeta?.id,
     timestamp,
     mods,
@@ -1125,8 +1498,15 @@ export function parseOdrReplay(
     frames,
     pointerCount: Math.max(1, pointerCount),
     judgementEvents,
-    sourceLabel,
+    sourceLabel: isEdrContainer && sourceLabel === 'Локальный .odr' ? 'Локальный .edr' : sourceLabel,
   };
+}
+
+export function parseEdrReplay(
+  rawBytes: Uint8Array,
+  sourceLabel = 'Локальный .edr',
+): ReplayData {
+  return parseOdrReplay(rawBytes, sourceLabel);
 }
 
 /**
@@ -1190,6 +1570,20 @@ export function parseOsrReplay(rawBytes: Uint8Array, sourceLabel = 'Локаль
 export function parseReplayFile(bytes: Uint8Array, filename: string): ReplayData {
   const lower = filename.toLowerCase();
   if (lower.endsWith('.osr')) return parseOsrReplay(bytes, filename);
+  if (lower.endsWith('.edr')) return parseEdrReplay(bytes, filename);
+  if (lower.endsWith('.odr')) return parseOdrReplay(bytes, filename);
+
+  // Auto-detect by magic header when extension is missing or renamed
+  if (isZipMagic(bytes) || isEdrPrefixMagic(bytes) || isJavaStreamMagic(bytes) || isZlibOrGzipMagic(bytes)) {
+    return parseOdrReplay(bytes, filename);
+  }
+  if (bytes.length > 10 && bytes[0] <= 3) {
+    try {
+      return parseOsrReplay(bytes, filename);
+    } catch {
+      // fall through to .odr parser
+    }
+  }
   return parseOdrReplay(bytes, filename);
 }
 
@@ -1210,35 +1604,60 @@ export function extractReplayMapHints(replay: ReplayData): {
     : undefined;
 
   let setId: number | undefined;
-  const setFolder = (replay.beatmapsetName ?? '').trim();
-  const folderIdMatch = setFolder.match(/^(\d{2,10})[\s_\-]/);
+  const setFolder = asCleanText(replay.beatmapsetName);
+  const folderIdMatch = setFolder.match(/^(\d{1,10})(?:[\s_\-]+|$)/);
   if (folderIdMatch) {
     const parsed = Number(folderIdMatch[1]);
     if (Number.isInteger(parsed) && parsed > 0) setId = parsed;
   }
 
-  let rawName = (replay.beatmapName ?? '').trim().replace(/\.osu$/i, '');
+  let rawName = asCleanText(replay.beatmapName)
+    .replace(/\.osu$/i, '')
+    .replace(/\s*\(\d+\)\s*$/, '');
+  if (!setId) {
+    const nameIdMatch = rawName.match(/^(\d{4,10})[\s_\-]+/);
+    if (nameIdMatch) {
+      const parsed = Number(nameIdMatch[1]);
+      if (Number.isInteger(parsed) && parsed > 0) {
+        setId = parsed;
+        rawName = rawName.slice(nameIdMatch[0].length).trim();
+      }
+    }
+  }
+  if (!rawName.includes(' ') && (rawName.match(/_/g)?.length ?? 0) >= 2) {
+    rawName = rawName.replace(/_/g, ' ');
+  }
+
   let version: string | undefined;
   let creator: string | undefined;
 
   const versionMatch = rawName.match(/\[([^\]]+)\]\s*$/);
   if (versionMatch) {
-    version = versionMatch[1].trim();
+    version = asCleanText(versionMatch[1]) || undefined;
     rawName = rawName.slice(0, versionMatch.index).trim();
   }
 
   const creatorMatch = rawName.match(/\(([^()]+)\)\s*$/);
   if (creatorMatch) {
-    creator = creatorMatch[1].trim();
-    rawName = rawName.slice(0, creatorMatch.index).trim();
+    const maybeCreator = asCleanText(creatorMatch[1]);
+    if (maybeCreator && !/^(tv\s*size|short\s*ver|cut\s*ver|full\s*ver|ver\.|nightcore|speed\s*up)/i.test(maybeCreator)) {
+      creator = maybeCreator;
+      rawName = rawName.slice(0, creatorMatch.index).trim();
+    }
   }
 
   let query = rawName;
   if (!query && setFolder) {
-    query = setFolder.replace(/^\d{2,10}[\s_\-]+/, '').trim();
+    query = setFolder.replace(/^\d{1,10}[\s_\-]+/, '').trim();
+    if (!query.includes(' ') && (query.match(/_/g)?.length ?? 0) >= 2) {
+      query = query.replace(/_/g, ' ');
+    }
   }
-  if (!query && replay.mapName && !replay.mapName.startsWith('Beatmap (')) {
-    query = replay.mapName.replace(/\.osu$/i, '').replace(/\[[^\]]+\]\s*$/, '').trim();
+  if (!query) {
+    const fallbackName = asCleanText(replay.mapName);
+    if (fallbackName && !fallbackName.startsWith('Beatmap (') && !fallbackName.startsWith('Карта (')) {
+      query = fallbackName.replace(/\.(osu|odr|edr)$/i, '').replace(/\[[^\]]+\]\s*$/, '').trim();
+    }
   }
 
   query = query
