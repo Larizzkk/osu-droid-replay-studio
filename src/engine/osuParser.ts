@@ -9,6 +9,7 @@ import type {
   CurveType,
   HitObject,
   ModKey,
+  ModSettingsConfig,
   TimingPoint,
   Vec2,
 } from '../types/osu';
@@ -59,14 +60,31 @@ export function getUninheritedTimingPointAt(timingPoints: TimingPoint[], time: n
   return active;
 }
 
-export function difficultyRange(difficulty: number, min: number, mid: number, max: number): number {
+export function difficultyRange(
+  difficulty: number,
+  min: number,
+  mid: number,
+  max: number,
+): number {
   if (difficulty > 5) return mid + ((max - mid) * (difficulty - 5)) / 5;
   if (difficulty < 5) return mid - ((mid - min) * (5 - difficulty)) / 5;
   return mid;
 }
 
+export function inverseDifficultyRange(
+  value: number,
+  min: number,
+  mid: number,
+  max: number,
+): number {
+  if (value < mid) return 5 + ((mid - value) * 5) / (mid - max === 0 ? 1 : mid - max);
+  if (value > mid) return 5 - ((value - mid) * 5) / (min - mid === 0 ? 1 : min - mid);
+  return 5;
+}
+
 export interface ComputedDifficulty {
   ar: number;
+  baseAr: number;
   cs: number;
   od: number;
   hp: number;
@@ -79,15 +97,94 @@ export interface ComputedDifficulty {
   circleRadius: number; // 64 * gameplayScale in osu!pixels
   speedMultiplier: number;
   stackOffset: number;
+  stackOffsetMultiplier: number;
 }
 
 const DROID_STANDARD_CS_OFFSET = 6.855634;
 const BROKEN_GAMEFIELD_ROUNDING_ALLOWANCE = 1.00041;
+const OLD_ASSUMED_DROID_HEIGHT = 681;
+const OLD_DROID_SCALE_MULTIPLIER = (0.5 * (11 - 5.2450170716245195)) / 5;
+
+function droidCSToOldDroidDifficultyScale(cs: number): number {
+  return Math.max(
+    1e-3,
+    (OLD_ASSUMED_DROID_HEIGHT / 480) * ((54.42 - cs * 4.48) / 64) + OLD_DROID_SCALE_MULTIPLIER,
+  );
+}
+
+function droidOldDifficultyScaleToDroidCS(scale: number): number {
+  return (54.42 - ((Math.max(1e-3, scale) - OLD_DROID_SCALE_MULTIPLIER) * 64 * 480) / OLD_ASSUMED_DROID_HEIGHT) / 4.48;
+}
+
+export function calculateBaseTrackRate(
+  mods: ModKey[],
+  modSettings?: ModSettingsConfig,
+): number {
+  let rate = 1.0;
+  if (mods.includes('DT') || mods.includes('NC')) rate *= 1.5;
+  if (mods.includes('HT')) rate *= 0.75;
+  if (mods.includes('CS')) {
+    const cs = modSettings?.customSpeed ?? 1.0;
+    if (Number.isFinite(cs) && cs >= 0.4 && cs <= 2.5) rate *= cs;
+  }
+  return rate;
+}
+
+export function calculateEffectiveTrackRate(
+  mods: ModKey[],
+  modSettings?: ModSettingsConfig,
+  timeMs?: number,
+  firstObjTimeMs = 0,
+  lastObjEndMs = 10000,
+): number {
+  let rate = calculateBaseTrackRate(mods, modSettings);
+  if (mods.includes('WU')) {
+    const init = modSettings?.wuInitialRate ?? 1.0;
+    const fin = modSettings?.wuFinalRate ?? 1.5;
+    if (timeMs === undefined) {
+      rate *= fin;
+    } else {
+      const finalAt = firstObjTimeMs + (lastObjEndMs - firstObjTimeMs) * 0.75;
+      const frac = Math.max(0, Math.min(1, (timeMs - firstObjTimeMs) / Math.max(1, finalAt - firstObjTimeMs)));
+      rate *= init + (fin - init) * frac;
+    }
+  } else if (mods.includes('WD')) {
+    const init = modSettings?.wdInitialRate ?? 1.0;
+    const fin = modSettings?.wdFinalRate ?? 0.75;
+    if (timeMs === undefined) {
+      rate *= fin;
+    } else {
+      const finalAt = firstObjTimeMs + (lastObjEndMs - firstObjTimeMs) * 0.75;
+      const frac = Math.max(0, Math.min(1, (timeMs - firstObjTimeMs) / Math.max(1, finalAt - firstObjTimeMs)));
+      rate *= init + (fin - init) * frac;
+    }
+  }
+  return Math.max(0.25, Math.min(3.0, rate));
+}
+
+/**
+ * Exact ModMuted.kt volume scaling based on current combo.
+ */
+export function computeMutedModScale(
+  combo: number,
+  modSettings?: ModSettingsConfig,
+): { musicScale: number; sfxScale: number } {
+  const inverse = Boolean(modSettings?.mutedInverse);
+  const count = Math.max(1, modSettings?.mutedComboCount ?? 100);
+  const affectsSfx = Boolean(modSettings?.mutedAffectsHitSounds);
+  const frac = Math.max(0, Math.min(1, combo / count));
+  const volume = inverse ? frac : 1 - frac;
+  return {
+    musicScale: volume,
+    sfxScale: affectsSfx ? volume : 1,
+  };
+}
 
 export function computeDifficulty(
   metadata: Pick<BeatmapMetadata, 'ar' | 'cs' | 'od' | 'hp'>,
   mods: ModKey[],
   circleSizeMode: 'droid' | 'standard' = 'droid',
+  modSettings?: ModSettingsConfig,
 ): ComputedDifficulty {
   let ar = metadata.ar;
   let cs = metadata.cs;
@@ -96,64 +193,181 @@ export function computeDifficulty(
 
   const hasEZ = mods.includes('EZ');
   const hasHR = mods.includes('HR');
-  const hasDT = mods.includes('DT') || mods.includes('NC');
-  const hasHT = mods.includes('HT');
+  const hasSC = mods.includes('SC');
+  const hasDA = mods.includes('DA');
+  const hasRE = mods.includes('RE');
+  const hasPR = mods.includes('PR');
+  const hasRV6 = mods.includes('RV6');
 
+  // 1. ModEasy (ModEasy.kt)
   if (hasEZ) {
+    if (circleSizeMode === 'standard' || !hasRV6) {
+      cs *= 0.5;
+    } else {
+      const s = droidCSToOldDroidDifficultyScale(cs);
+      cs = droidOldDifficultyScaleToDroidCS(s + (0.125 * 480) / OLD_ASSUMED_DROID_HEIGHT);
+    }
     ar *= 0.5;
-    cs *= 0.5;
     od *= 0.5;
     hp *= 0.5;
   }
+
+  // 2. ModHardRock (ModHardRock.kt)
   if (hasHR) {
+    if (circleSizeMode === 'standard' || !hasRV6) {
+      cs = Math.min(10, cs * 1.3);
+    } else {
+      const s = droidCSToOldDroidDifficultyScale(cs);
+      cs = droidOldDifficultyScaleToDroidCS(s - (0.125 * 480) / OLD_ASSUMED_DROID_HEIGHT);
+    }
     ar = Math.min(10, ar * 1.4);
-    cs = Math.min(10, cs * 1.3);
     od = Math.min(10, od * 1.4);
     hp = Math.min(10, hp * 1.4);
   }
 
-  const speedMultiplier = hasDT ? 1.5 : hasHT ? 0.75 : 1.0;
+  // 3. ModSmallCircle (ModSmallCircle.kt)
+  if (hasSC) {
+    cs += 4;
+  }
 
+  // 4. ModDifficultyAdjust (ModDifficultyAdjust.kt)
+  const daCS = hasDA && modSettings?.daCS != null ? modSettings.daCS : null;
+  const daAR = hasDA && modSettings?.daAR != null ? modSettings.daAR : null;
+  const daOD = hasDA && modSettings?.daOD != null ? modSettings.daOD : null;
+  const daHP = hasDA && modSettings?.daHP != null ? modSettings.daHP : null;
+  if (daCS != null) cs = daCS;
+  if (daAR != null) ar = daAR;
+  if (daOD != null) od = daOD;
+  if (daHP != null) hp = daHP;
+
+  const baseRate = calculateBaseTrackRate(mods, modSettings);
+  const effRate = calculateEffectiveTrackRate(mods, modSettings);
+
+  // Special RV6 force-AR rule (ModDifficultyAdjust.kt)
+  if (daAR != null && hasRV6) {
+    const p = difficultyRange(daAR, 1800, 1200, 450);
+    const inv = p * baseRate;
+    ar = inv > 1200 ? 5 - ((inv - 1200) * 5) / 600 : 5 + ((1200 - inv) * 5) / 750;
+  }
+
+  // 5. ModReallyEasy (ModReallyEasy.kt)
+  if (hasRE) {
+    if (daAR == null) {
+      if (hasEZ) {
+        ar = ar * 2 - 0.5;
+      }
+      ar -= 0.5;
+      ar -= effRate - 1;
+    }
+    if (daCS == null) cs *= 0.5;
+    if (daOD == null) od *= 0.5;
+    if (daHP == null) hp *= 0.5;
+  }
+
+  const baseAr = ar;
   const preempt = difficultyRange(ar, 1800, 1200, 450);
   // Exact osudroid/osu-droid HitObject.kt: timeFadeIn = 400 * min(1.0, timePreempt / 450)
   const fadeIn = 400 * Math.min(1, preempt / 450);
-  const hitWindow300 = 80 - 6 * od;
-  const hitWindow100 = 140 - 8 * od;
-  const hitWindow50 = 200 - 10 * od;
 
-  // Exact CircleSizeCalculator.kt
-  const effectiveCs = circleSizeMode === 'droid' ? cs - DROID_STANDARD_CS_OFFSET : cs;
-  const gameplayScale = Math.max(
-    1e-3,
-    ((1 - (0.7 * (effectiveCs - 5)) / 5) / 2) * BROKEN_GAMEFIELD_ROUNDING_ALLOWANCE,
-  );
-  // HitObject.OBJECT_RADIUS = 64f
+  // Exact DroidHitWindow.kt / PreciseDroidHitWindow.kt / StandardHitWindow.kt
+  let hitWindow300: number;
+  let hitWindow100: number;
+  let hitWindow50: number;
+  if (circleSizeMode === 'droid') {
+    if (hasPR) {
+      hitWindow300 = 55 + 6 * (5 - od);
+      hitWindow100 = 120 + 8 * (5 - od);
+      hitWindow50 = 180 + 10 * (5 - od);
+    } else {
+      hitWindow300 = 75 + 5 * (5 - od);
+      hitWindow100 = 150 + 10 * (5 - od);
+      hitWindow50 = 250 + 10 * (5 - od);
+    }
+  } else {
+    hitWindow300 = Math.floor(80 - 6 * od) - 0.5;
+    hitWindow100 = Math.floor(140 - 8 * od) - 0.5;
+    hitWindow50 = Math.floor(200 - 10 * od) - 0.5;
+  }
+
+  // Exact CircleSizeCalculator.kt (plus ModReplayV6 pre-v7 legacy droid scale)
+  let gameplayScale: number;
+  if (circleSizeMode === 'droid' && hasRV6) {
+    // Assumed 720p virtual height used in web renderer (`RES_HEIGHT = 720`)
+    gameplayScale = Math.max(
+      1e-3,
+      (54.42 - cs * 4.48) / 64 + (OLD_DROID_SCALE_MULTIPLIER * 480) / 720,
+    );
+  } else {
+    const effectiveCs = circleSizeMode === 'droid' ? cs - DROID_STANDARD_CS_OFFSET : cs;
+    gameplayScale = Math.max(
+      1e-3,
+      ((1 - (0.7 * (effectiveCs - 5)) / 5) / 2) * BROKEN_GAMEFIELD_ROUNDING_ALLOWANCE,
+    );
+  }
   const circleRadius = 64 * gameplayScale;
   const stackOffsetMultiplier = circleSizeMode === 'droid' ? 4.0 : 6.4;
   const stackOffset = gameplayScale * stackOffsetMultiplier;
 
-  // Effective AR/OD display with speed multiplier
-  const effPreempt = preempt / speedMultiplier;
-  const effAr = effPreempt > 1200
-    ? 5 - ((effPreempt - 1200) * 5) / 600
-    : 5 + ((1200 - effPreempt) * 5) / 750;
-  const effOd = (80 - hitWindow300 / speedMultiplier) / 6;
+  // Effective AR/OD display with track rate (Mods.kt applyMods withRateChange)
+  const effPreempt = preempt / effRate;
+  const effAr =
+    effPreempt > 1200
+      ? 5 - ((effPreempt - 1200) * 5) / 600
+      : 5 + ((1200 - effPreempt) * 5) / 750;
+
+  let effOd: number;
+  if (circleSizeMode === 'droid') {
+    effOd = hasPR
+      ? 5 - (hitWindow300 / effRate - 55) / 6
+      : 5 - (hitWindow300 / effRate - 75) / 5;
+  } else {
+    effOd = (80 - hitWindow300 / effRate) / 6;
+  }
 
   return {
-    ar: Math.max(0, Math.min(11, effAr)),
+    ar: Math.max(-5, Math.min(13, effAr)),
+    baseAr,
     cs,
-    od: Math.max(0, Math.min(11.1, effOd)),
+    od: Math.max(-5, Math.min(13, effOd)),
     hp,
     preempt,
     fadeIn,
-    hitWindow300,
-    hitWindow100,
-    hitWindow50,
+    hitWindow300: Math.max(1, hitWindow300),
+    hitWindow100: Math.max(1, hitWindow100),
+    hitWindow50: Math.max(1, hitWindow50),
     gameplayScale,
     circleRadius,
-    speedMultiplier,
+    speedMultiplier: baseRate,
     stackOffset,
+    stackOffsetMultiplier,
   };
+}
+
+const PREDEFINED_DIVISORS = [1, 2, 3, 4, 6, 8, 12, 16];
+
+/**
+ * Exact BeatmapControlPoints.getClosestBeatDivisor(time) from osudroid/osu-droid.
+ */
+export function getClosestBeatDivisor(timingPoints: TimingPoint[], timeMs: number): number {
+  const tp = getUninheritedTimingPointAt(timingPoints, timeMs);
+  if (!tp || tp.beatLength <= 0) return 0;
+  const msPerBeat = tp.beatLength;
+  let closestDivisor = 0;
+  let closestDist = Infinity;
+
+  for (let i = 0; i < PREDEFINED_DIVISORS.length; i++) {
+    const divisor = PREDEFINED_DIVISORS[i];
+    const beatLen = msPerBeat / divisor;
+    const beats = Math.round((Math.max(timeMs, 0) - tp.time) / beatLen);
+    let snapped = tp.time + beats * beatLen;
+    if (snapped < 0) snapped += beatLen;
+    const dist = Math.abs(timeMs - snapped);
+    if (closestDist - dist > 1e-3) {
+      closestDivisor = divisor;
+      closestDist = dist;
+    }
+  }
+  return closestDivisor;
 }
 
 function applyStacking(hitObjects: HitObject[], stackLeniency: number, preempt: number): void {
@@ -217,13 +431,246 @@ export function applyStackOffsets(
   stackLeniency: number,
   preempt: number,
   stackOffset: number,
+  isReplayV6 = false,
+  gameplayScale = 0.5,
 ): void {
-  applyStacking(hitObjects, stackLeniency, preempt);
+  if (isReplayV6) {
+    // Exact ModReplayV6.kt legacy stacking
+    for (const obj of hitObjects) obj.stackHeight = 0;
+    const maxDeltaTime = 2000 * stackLeniency;
+    const distSqLimit = Math.max(1e-6, gameplayScale * gameplayScale);
+    for (let i = 0; i < hitObjects.length - 1; i++) {
+      const cur = hitObjects[i];
+      const next = hitObjects[i + 1];
+      if (cur.type === 'circle' && next.time - cur.time < maxDeltaTime) {
+        const dx = next.x - cur.x;
+        const dy = next.y - cur.y;
+        if (dx * dx + dy * dy < distSqLimit) {
+          next.stackHeight = cur.stackHeight + 1;
+        }
+      }
+    }
+  } else {
+    applyStacking(hitObjects, stackLeniency, preempt);
+  }
   for (const obj of hitObjects) {
     const off = obj.stackHeight * stackOffset;
     obj.stackedX = obj.x - off;
     obj.stackedY = obj.y - off;
   }
+}
+
+function mulberry32(seed: number): () => number {
+  let a = seed | 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function gaussianRandom(rng: () => number, mean: number, stdDev: number): number {
+  const u1 = Math.max(1e-7, 1 - rng());
+  const u2 = 1 - rng();
+  const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+  return mean + z * stdDev;
+}
+
+/**
+ * Applies non-destructive beatmap-level mods (ModRandom, ModMirror, ModFreezeFrame, ModReplayV6 stacking)
+ * by always restoring from origX / origY / origPath / origTicks first.
+ */
+export function applyBeatmapModsToObjects(
+  hitObjects: HitObject[],
+  timingPoints: TimingPoint[],
+  stackLeniency: number,
+  diff: ComputedDifficulty,
+  mods: ModKey[],
+  modSettings?: ModSettingsConfig,
+  circleSizeMode: 'droid' | 'standard' = 'droid',
+): void {
+  const hasMirror = mods.includes('MR') && !mods.includes('HR');
+  const mirrorMode = modSettings?.mirrorMode ?? 'horizontal';
+  const hasRandom = mods.includes('RN');
+  const hasFreezeFrame = mods.includes('FR') && !mods.includes('HD') && !mods.includes('AD');
+  const isRV6 = mods.includes('RV6') && circleSizeMode === 'droid';
+
+  // 1. Restore immutable parsed geometry
+  for (let i = 0; i < hitObjects.length; i++) {
+    const obj = hitObjects[i];
+    if (obj.origX === undefined) obj.origX = obj.x;
+    if (obj.origY === undefined) obj.origY = obj.y;
+    if (obj.path && obj.origPath === undefined) {
+      obj.origPath = obj.path.map((p) => ({ x: p.x, y: p.y }));
+    }
+    if (obj.ticks && obj.origTicks === undefined) {
+      obj.origTicks = obj.ticks.map((t) => ({ ...t }));
+    }
+    obj.x = obj.origX;
+    obj.y = obj.origY;
+    obj.timePreemptOverride = undefined;
+    if (obj.origPath && obj.path) {
+      for (let k = 0; k < obj.origPath.length; k++) {
+        obj.path[k] = { x: obj.origPath[k].x, y: obj.origPath[k].y };
+      }
+    }
+    if (obj.origTicks && obj.ticks) {
+      for (let k = 0; k < obj.origTicks.length; k++) {
+        obj.ticks[k] = { ...obj.origTicks[k] };
+      }
+    }
+  }
+
+  // 2. ModRandom (ModRandom.kt deterministic seeded repositioning)
+  if (hasRandom && hitObjects.length > 0) {
+    const seedVal = modSettings?.randomSeed ?? 1337;
+    const rng = mulberry32(seedVal);
+    const angleSharpness = Math.max(1, Math.min(10, modSettings?.randomAngleSharpness ?? 7));
+    const sharpnessNorm = angleSharpness / 10;
+    const angleWideness = 1 - sharpnessNorm;
+    const customMult = (1.5 * 10 - angleSharpness) / (1.5 * 10 - 7);
+    const diag = Math.hypot(512, 384);
+
+    let sectionOffset = 0;
+    let flowDir = false;
+    let prevX = 256;
+    let prevY = 192;
+    let prevJumpAngle = 0;
+
+    for (let i = 0; i < hitObjects.length; i++) {
+      const obj = hitObjects[i];
+      if (obj.type === 'spinner') continue;
+
+      const origPrevX = i > 0 ? hitObjects[i - 1].origX ?? 256 : 256;
+      const origPrevY = i > 0 ? hitObjects[i - 1].origY ?? 192 : 192;
+      const distFromPrev = i === 0 ? rng() * 192 : Math.hypot(obj.x - origPrevX, obj.y - origPrevY);
+
+      const divisor = getClosestBeatDivisor(timingPoints, obj.time);
+      const onBeat = divisor === 1 || divisor === 2 || divisor === 4;
+      if (i === 0 || (obj.newCombo && rng() < 0.6) || (onBeat && rng() < 0.4)) {
+        sectionOffset = gaussianRandom(rng, 0, 0.0008 * customMult);
+        flowDir = !flowDir;
+      }
+
+      let relAngle: number;
+      if (i === 0) {
+        relAngle = rng() * Math.PI * 2 - Math.PI;
+      } else {
+        const oneTimeOffset = gaussianRandom(rng, 0, 0.002 * customMult);
+        let flowChangeOffset = 0;
+        if (obj.newCombo && rng() < 0.6) {
+          flowChangeOffset = gaussianRandom(rng, 0, 0.002 * customMult);
+          flowDir = !flowDir;
+        }
+        const totalOff =
+          (sectionOffset + oneTimeOffset) * distFromPrev +
+          flowChangeOffset * (diag - distFromPrev);
+        const customOffX = sharpnessNorm * 100 - 70;
+        const customOffY = angleWideness * 0.25 - 0.075;
+        const ang =
+          2.16 / (1 + 200 * Math.exp(0.036 * (distFromPrev + customOffX * 2 - 310))) +
+          0.5 +
+          totalOff +
+          customOffY;
+        relAngle = (flowDir ? -1 : 1) * (Math.PI - ang);
+      }
+
+      const targetAng = prevJumpAngle + relAngle;
+      const dx = Math.cos(targetAng) * distFromPrev;
+      const dy = Math.sin(targetAng) * distFromPrev;
+      const rPad = Math.max(24, diff.circleRadius);
+      const nx = Math.max(rPad, Math.min(512 - rPad, prevX + dx));
+      const ny = Math.max(rPad, Math.min(384 - rPad, prevY + dy));
+      const shiftX = nx - obj.x;
+      const shiftY = ny - obj.y;
+
+      obj.x = nx;
+      obj.y = ny;
+      if (obj.path) {
+        const flipH = rng() < 0.5;
+        for (let k = 0; k < obj.path.length; k++) {
+          const px = obj.path[k].x + shiftX;
+          obj.path[k] = {
+            x: flipH ? nx - (px - nx) : px,
+            y: Math.max(16, Math.min(368, obj.path[k].y + shiftY)),
+          };
+        }
+        if (obj.ticks) {
+          for (let k = 0; k < obj.ticks.length; k++) {
+            const tx = obj.ticks[k].x + shiftX;
+            obj.ticks[k] = {
+              ...obj.ticks[k],
+              x: flipH ? nx - (tx - nx) : tx,
+              y: Math.max(16, Math.min(368, obj.ticks[k].y + shiftY)),
+            };
+          }
+        }
+      }
+
+      prevJumpAngle = Math.atan2(ny - prevY, nx - prevX);
+      if (obj.type === 'slider' && obj.path && obj.path.length > 0) {
+        const endPt = (obj.slides ?? 1) % 2 === 1 ? obj.path[obj.path.length - 1] : obj.path[0];
+        prevX = endPt.x;
+        prevY = endPt.y;
+      } else {
+        prevX = nx;
+        prevY = ny;
+      }
+    }
+  }
+
+  // 3. ModMirror (ModMirror.kt horizontal/vertical/both playfield reflection)
+  if (hasMirror) {
+    const flipH = mirrorMode === 'horizontal' || mirrorMode === 'both';
+    const flipV = mirrorMode === 'vertical' || mirrorMode === 'both';
+    for (let i = 0; i < hitObjects.length; i++) {
+      const obj = hitObjects[i];
+      if (flipH) obj.x = 512 - obj.x;
+      if (flipV) obj.y = 384 - obj.y;
+      if (obj.path) {
+        for (let k = 0; k < obj.path.length; k++) {
+          obj.path[k] = {
+            x: flipH ? 512 - obj.path[k].x : obj.path[k].x,
+            y: flipV ? 384 - obj.path[k].y : obj.path[k].y,
+          };
+        }
+      }
+      if (obj.ticks) {
+        for (let k = 0; k < obj.ticks.length; k++) {
+          obj.ticks[k] = {
+            ...obj.ticks[k],
+            x: flipH ? 512 - obj.ticks[k].x : obj.ticks[k].x,
+            y: flipV ? 384 - obj.ticks[k].y : obj.ticks[k].y,
+          };
+        }
+      }
+    }
+  }
+
+  // 4. ModFreezeFrame (ModFreezeFrame.kt: timePreempt += startTime - lastNewComboTime)
+  if (hasFreezeFrame) {
+    let lastNewComboTime = 0;
+    for (let i = 0; i < hitObjects.length; i++) {
+      const obj = hitObjects[i];
+      if (obj.newCombo || i === 0) {
+        lastNewComboTime = obj.time;
+      }
+      if (obj.type !== 'spinner') {
+        obj.timePreemptOverride = diff.preempt + Math.max(0, obj.time - lastNewComboTime);
+      }
+    }
+  }
+
+  // 5. Recompute stacking
+  applyStackOffsets(
+    hitObjects,
+    stackLeniency,
+    diff.preempt,
+    diff.stackOffset,
+    isRV6,
+    diff.gameplayScale,
+  );
 }
 
 function buildStrainGraph(hitObjects: HitObject[], duration: number): number[] {
@@ -586,7 +1033,7 @@ export function parseOsuBeatmap(rawText: string): BeatmapData {
 
   hitObjects.sort((a, b) => a.time - b.time);
 
-  // Assign combo colors & numbers
+  // Assign combo colors & numbers (object 0 starts at comboSkip % palette.length, matching osudroid/osu-droid)
   const palette = comboColors.length > 0 ? comboColors : DEFAULT_COMBO_COLORS;
   let comboIdx = 0;
   let comboNum = 1;
@@ -599,7 +1046,10 @@ export function parseOsuBeatmap(rawText: string): BeatmapData {
       obj.comboNumber = 1;
       continue;
     }
-    if (i === 0 || obj.newCombo || hitObjects[i - 1].type === 'spinner') {
+    if (i === 0) {
+      comboIdx = obj.comboSkip % palette.length;
+      comboNum = 1;
+    } else if (obj.newCombo || hitObjects[i - 1].type === 'spinner') {
       comboIdx = (comboIdx + 1 + obj.comboSkip) % palette.length;
       comboNum = 1;
     }
@@ -607,13 +1057,30 @@ export function parseOsuBeatmap(rawText: string): BeatmapData {
     obj.comboNumber = comboNum++;
   }
 
-  // Compute BPM stats
+  // Compute BPM stats (main BPM = longest-duration uninherited red timing point)
   const redPoints = timingPoints.filter((t) => t.uninherited && t.beatLength > 0);
   if (redPoints.length > 0) {
     const bpms = redPoints.map((t) => 60000 / t.beatLength);
     metadata.bpmMin = Math.round(Math.min(...bpms));
     metadata.bpmMax = Math.round(Math.max(...bpms));
-    metadata.bpmMain = Math.round(60000 / redPoints[0].beatLength);
+    const lastEndMs = hitObjects.length > 0 ? hitObjects[hitObjects.length - 1].endTime : redPoints[redPoints.length - 1].time;
+    const durByBeatLength = new Map<number, number>();
+    for (let i = 0; i < redPoints.length; i++) {
+      const start = redPoints[i].time;
+      const end = i + 1 < redPoints.length ? redPoints[i + 1].time : Math.max(start, lastEndMs);
+      const span = Math.max(0, end - start);
+      const key = Math.round(redPoints[i].beatLength * 1000) / 1000;
+      durByBeatLength.set(key, (durByBeatLength.get(key) ?? 0) + span);
+    }
+    let bestBeatLen = redPoints[0].beatLength;
+    let bestDur = -1;
+    for (const [bl, dur] of durByBeatLength) {
+      if (dur > bestDur) {
+        bestDur = dur;
+        bestBeatLen = bl;
+      }
+    }
+    metadata.bpmMain = Math.round(60000 / Math.max(1e-3, bestBeatLen));
   }
 
   const lastObj = hitObjects[hitObjects.length - 1];

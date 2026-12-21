@@ -1,9 +1,14 @@
 import { safeUnzipSync, safeUnzlibOrInflate } from './zipUtils';
 import { getSliderBallPosition } from './curveMath';
+import { calculateBaseTrackRate } from './osuParser';
 import type {
+  ApproachDifferentStyle,
+  AutoPlayStyle,
   BeatmapData,
   HitObject,
+  MirrorMode,
   ModKey,
+  ModSettingsConfig,
   ReplayCursorFrame,
   ReplayData,
   Vec2,
@@ -622,43 +627,110 @@ class BinaryCursor {
 }
 
 const GAME_MOD_TO_KEY: Record<string, ModKey> = {
-  MOD_NOFAIL: 'NF',
   MOD_AUTO: 'AT',
-  MOD_EASY: 'EZ',
-  MOD_HARDROCK: 'HR',
-  MOD_HIDDEN: 'HD',
-  MOD_DOUBLETIME: 'DT',
+  MOD_TRACEABLE: 'TC',
   MOD_NIGHTCORE: 'NC',
-  MOD_HALFTIME: 'HT',
+  MOD_DOUBLETIME: 'DT',
+  MOD_EASY: 'EZ',
+  MOD_PERFECT: 'PF',
+  MOD_HIDDEN: 'HD',
   MOD_FLASHLIGHT: 'FL',
+  MOD_REALLYEASY: 'RE',
+  MOD_SMALLCIRCLE: 'SC',
+  MOD_NOFAIL: 'NF',
+  MOD_AUTOPILOT: 'AP',
+  MOD_HARDROCK: 'HR',
+  MOD_PRECISE: 'PR',
+  MOD_HALFTIME: 'HT',
+  MOD_SUDDENDEATH: 'SD',
+  MOD_SCOREV2: 'V2',
+  MOD_RELAX: 'RX',
 };
 
-const ACRONYM_TO_KEY: Record<string, ModKey> = {
-  NF: 'NF',
-  AT: 'AT',
-  EZ: 'EZ',
-  HR: 'HR',
-  HD: 'HD',
-  DT: 'DT',
-  NC: 'NC',
-  HT: 'HT',
-  FL: 'FL',
-};
+const VALID_ACRONYMS = new Set<ModKey>([
+  'AT', 'HD', 'HR', 'DT', 'NC', 'EZ', 'HT', 'FL', 'NF', 'PR', 'SD', 'PF',
+  'RX', 'AP', 'SC', 'RE', 'DA', 'CS', 'MR', 'V2', 'FR', 'RN', 'MU', 'WU',
+  'WD', 'SY', 'TC', 'AD', 'RV6', 'BR',
+]);
 
-function parseModJsonString(raw: string): ModKey[] {
+const VALID_AD_STYLES = new Set<ApproachDifferentStyle>([
+  'Linear', 'Gravity', 'InOut1', 'InOut2',
+  'Accelerate1', 'Accelerate2', 'Accelerate3',
+  'Decelerate1', 'Decelerate2', 'Decelerate3',
+  'BounceIn', 'BounceOut', 'BounceInOut',
+]);
+
+function parseMirrorAxes(val: unknown): MirrorMode {
+  const s = String(val ?? '').toLowerCase();
+  if (s === 'both') return 'both';
+  if (s === 'vertical' || s === 'y') return 'vertical';
+  return 'horizontal';
+}
+
+interface ParsedModsResult {
+  mods: ModKey[];
+  modSettings: ModSettingsConfig;
+}
+
+function addModUnique(mods: ModKey[], key: ModKey | undefined): void {
+  if (key && !mods.includes(key)) mods.push(key);
+}
+
+export function parseModJsonString(raw: string): ParsedModsResult {
   const mods: ModKey[] = [];
+  const modSettings: ModSettingsConfig = {};
   const trimmed = raw.trim();
-  if (!trimmed) return mods;
+  if (!trimmed) return { mods, modSettings };
 
   if (trimmed.startsWith('[')) {
     try {
-      const parsed = JSON.parse(trimmed) as Array<{ acronym?: string } | string>;
+      const parsed = JSON.parse(trimmed) as Array<{ acronym?: string; settings?: Record<string, unknown> } | string>;
       for (const item of parsed) {
-        const acr = (typeof item === 'string' ? item : item?.acronym ?? '').toUpperCase();
-        const m = ACRONYM_TO_KEY[acr];
-        if (m && !mods.includes(m)) mods.push(m);
+        const acr = (typeof item === 'string' ? item : item?.acronym ?? '').toUpperCase() as ModKey;
+        if (VALID_ACRONYMS.has(acr)) {
+          addModUnique(mods, acr);
+        }
+        if (item && typeof item === 'object' && item.settings && typeof item.settings === 'object') {
+          const s = item.settings;
+          if ((acr === 'CS' || acr === 'DT' || acr === 'NC' || acr === 'HT') && typeof s.rateMultiplier === 'number') {
+            if (acr === 'CS') modSettings.customSpeed = Math.max(0.4, Math.min(2.5, s.rateMultiplier));
+          } else if (acr === 'DA') {
+            if (typeof s.cs === 'number') modSettings.daCS = s.cs;
+            if (typeof s.ar === 'number') modSettings.daAR = s.ar;
+            if (typeof s.od === 'number') modSettings.daOD = s.od;
+            if (typeof s.hp === 'number') modSettings.daHP = s.hp;
+          } else if (acr === 'MR') {
+            if (s.flippedAxes !== undefined) modSettings.mirrorMode = parseMirrorAxes(s.flippedAxes);
+          } else if (acr === 'HD') {
+            if (typeof s.onlyFadeApproachCircles === 'boolean') {
+              modSettings.hdOnlyFadeApproach = s.onlyFadeApproachCircles;
+            }
+          } else if (acr === 'FL') {
+            if (typeof s.areaFollowDelay === 'number') modSettings.flFollowDelay = Math.max(0, Math.min(1.2, s.areaFollowDelay));
+            if (typeof s.sizeMultiplier === 'number') modSettings.flSizeMultiplier = Math.max(0.5, Math.min(2.0, s.sizeMultiplier));
+            if (typeof s.comboBasedSize === 'boolean') modSettings.flComboBasedSize = s.comboBasedSize;
+          } else if (acr === 'AD') {
+            if (typeof s.scale === 'number') modSettings.adScale = Math.max(1.5, Math.min(10, s.scale));
+            if (typeof s.style === 'string' && VALID_AD_STYLES.has(s.style as ApproachDifferentStyle)) {
+              modSettings.adStyle = s.style as ApproachDifferentStyle;
+            }
+          } else if (acr === 'WU') {
+            if (typeof s.initialRate === 'number') modSettings.wuInitialRate = s.initialRate;
+            if (typeof s.finalRate === 'number') modSettings.wuFinalRate = s.finalRate;
+          } else if (acr === 'WD') {
+            if (typeof s.initialRate === 'number') modSettings.wdInitialRate = s.initialRate;
+            if (typeof s.finalRate === 'number') modSettings.wdFinalRate = s.finalRate;
+          } else if (acr === 'MU') {
+            if (typeof s.inverseMuting === 'boolean') modSettings.mutedInverse = s.inverseMuting;
+            if (typeof s.muteComboCount === 'number') modSettings.mutedComboCount = Math.max(1, Math.round(s.muteComboCount));
+            if (typeof s.affectsHitSounds === 'boolean') modSettings.mutedAffectsHitSounds = s.affectsHitSounds;
+          } else if (acr === 'RN') {
+            if (typeof s.seed === 'number') modSettings.randomSeed = Math.trunc(s.seed);
+            if (typeof s.angleSharpness === 'number') modSettings.randomAngleSharpness = s.angleSharpness;
+          }
+        }
       }
-      return mods;
+      return { mods, modSettings };
     } catch {
       // fall through
     }
@@ -675,32 +747,94 @@ function parseModEnumSet(obj: unknown): ModKey[] {
     for (const el of elements) {
       if (el && typeof el === 'object') {
         const name = String((el as Record<string, unknown>).name ?? '');
-        const m = GAME_MOD_TO_KEY[name];
-        if (m && !mods.includes(m)) mods.push(m);
+        addModUnique(mods, GAME_MOD_TO_KEY[name]);
       }
     }
   }
   return mods;
 }
 
-function parseOsuDroidModString(modStr: string): ModKey[] {
+function parseLegacyExtraModString(extraStr: string, mods: ModKey[], modSettings: ModSettingsConfig): void {
+  const parts = extraStr.split('|');
+  for (const rawPart of parts) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    if (part.startsWith('x')) {
+      const rate = Number(part.slice(1));
+      if (Number.isFinite(rate) && Math.abs(rate - 1.0) > 0.005) {
+        addModUnique(mods, 'CS');
+        modSettings.customSpeed = Math.max(0.4, Math.min(2.5, rate));
+      }
+    } else if (part.startsWith('AR')) {
+      const v = Number(part.slice(2));
+      if (Number.isFinite(v)) {
+        addModUnique(mods, 'DA');
+        modSettings.daAR = v;
+      }
+    } else if (part.startsWith('CS')) {
+      const v = Number(part.slice(2));
+      if (Number.isFinite(v)) {
+        addModUnique(mods, 'DA');
+        modSettings.daCS = v;
+      }
+    } else if (part.startsWith('OD')) {
+      const v = Number(part.slice(2));
+      if (Number.isFinite(v)) {
+        addModUnique(mods, 'DA');
+        modSettings.daOD = v;
+      }
+    } else if (part.startsWith('HP')) {
+      const v = Number(part.slice(2));
+      if (Number.isFinite(v)) {
+        addModUnique(mods, 'DA');
+        modSettings.daHP = v;
+      }
+    } else if (part.startsWith('FLD')) {
+      const v = Number(part.slice(3));
+      if (Number.isFinite(v)) {
+        modSettings.flFollowDelay = Math.max(0, Math.min(1.2, v));
+      }
+    }
+  }
+}
+
+/**
+ * Exact LegacyModConverter.kt legacyModCharMap + pipe extra mod string parser.
+ */
+function parseOsuDroidModString(modStr: string): ParsedModsResult {
   const mods: ModKey[] = [];
+  const modSettings: ModSettingsConfig = {};
+  const pipeIdx = modStr.indexOf('|');
+  const charPart = pipeIdx >= 0 ? modStr.slice(0, pipeIdx) : modStr;
+  const extraPart = pipeIdx >= 0 ? modStr.slice(pipeIdx + 1) : '';
+
   const map: Record<string, ModKey> = {
     a: 'AT',
-    h: 'HD',
-    r: 'HR',
-    d: 'DT',
+    b: 'TC',
     c: 'NC',
+    d: 'DT',
     e: 'EZ',
-    t: 'HT',
+    f: 'PF',
+    h: 'HD',
     i: 'FL',
+    l: 'RE',
+    m: 'SC',
     n: 'NF',
+    p: 'AP',
+    r: 'HR',
+    s: 'PR',
+    t: 'HT',
+    u: 'SD',
+    v: 'V2',
+    x: 'RX',
   };
-  for (const ch of modStr.toLowerCase()) {
-    const m = map[ch];
-    if (m && !mods.includes(m)) mods.push(m);
+  for (const ch of charPart.toLowerCase()) {
+    addModUnique(mods, map[ch]);
   }
-  return mods;
+  if (extraPart) {
+    parseLegacyExtraModString(extraPart, mods, modSettings);
+  }
+  return { mods, modSettings };
 }
 
 function parseOsrModBitmask(mask: number): ModKey[] {
@@ -709,11 +843,17 @@ function parseOsrModBitmask(mask: number): ModKey[] {
   if (mask & (1 << 1)) mods.push('EZ');
   if (mask & (1 << 3)) mods.push('HD');
   if (mask & (1 << 4)) mods.push('HR');
+  if (mask & (1 << 5)) mods.push('SD');
   if (mask & (1 << 6)) mods.push('DT');
+  if (mask & (1 << 7)) mods.push('RX');
   if (mask & (1 << 8)) mods.push('HT');
   if (mask & (1 << 9)) mods.push('NC');
   if (mask & (1 << 10)) mods.push('FL');
   if (mask & (1 << 11)) mods.push('AT');
+  if (mask & (1 << 13)) mods.push('AP');
+  if (mask & (1 << 14)) mods.push('PF');
+  if (mask & (1 << 29)) mods.push('V2');
+  if (mask & (1 << 30)) mods.push('MR');
   return mods;
 }
 
@@ -777,7 +917,11 @@ export function parseOdrReplay(
   let hit50 = 0;
   let misses = 0;
   let timestamp = Date.now();
-  let mods: ModKey[] = externalMeta?.mods ? parseOsuDroidModString(externalMeta.mods) : [];
+  const initialParsed = externalMeta?.mods
+    ? parseModJsonString(externalMeta.mods)
+    : { mods: [] as ModKey[], modSettings: {} as ModSettingsConfig };
+  let mods: ModKey[] = initialParsed.mods;
+  let modSettings: ModSettingsConfig = initialParsed.modSettings;
 
   // 1. ReplayVersion (optional in v0) + beatmapsetName + beatmapName + md5
   const firstObject = ois.readObject();
@@ -828,7 +972,9 @@ export function parseOdrReplay(
     if (version >= 7) {
       const modJson = ois.readObject();
       if (typeof modJson === 'string') {
-        mods = parseModJsonString(modJson);
+        const res = parseModJsonString(modJson);
+        mods = res.mods;
+        modSettings = { ...modSettings, ...res.modSettings };
       }
     } else {
       const enumSet = ois.readObject();
@@ -836,14 +982,15 @@ export function parseOdrReplay(
       if (version >= 4) {
         const extraModStr = ois.readObject();
         if (typeof extraModStr === 'string' && extraModStr.trim()) {
-          // Legacy extra mods string parsed safely (no crash on speed modifiers)
-          const lower = extraModStr.toLowerCase();
-          if (lower.includes('x') && !mods.includes('DT') && !mods.includes('HT')) {
-            // Leave custom speed mod intact
-          }
+          parseLegacyExtraModString(extraModStr, mods, modSettings);
         }
       }
     }
+  }
+
+  // Exact Replay.java line 297: v <= 6 always attaches ModReplayV6
+  if (version <= 6) {
+    addModUnique(mods, 'RV6');
   }
 
   // 3. Multi-touch cursor movement tracks (exact Replay.java MoveArray.readFrom)
@@ -962,6 +1109,7 @@ export function parseOdrReplay(
     scoreId: externalMeta?.id,
     timestamp,
     mods,
+    modSettings: Object.keys(modSettings).length > 0 ? modSettings : undefined,
     stats: {
       score,
       maxCombo,
@@ -1108,12 +1256,13 @@ export function extractReplayMapHints(replay: ReplayData): {
 }
 
 /**
- * Smooth cubic-eased Auto cursor interpolation between hit objects.
+ * Smooth cubic-eased Auto cursor & Danser-go dance movers (osu-droid-plus MoverFactory).
  */
 export function sampleAutoCursor(
   hitObjects: HitObject[],
   timeMs: number,
   hardRock: boolean,
+  style: AutoPlayStyle = 'linear',
 ): { x: number; y: number; down: boolean; k1: boolean; k2: boolean; tapIndex: number } {
   if (hitObjects.length === 0) {
     return { x: 256, y: 192, down: false, k1: false, k2: false, tapIndex: 0 };
@@ -1198,13 +1347,91 @@ export function sampleAutoCursor(
   let cx = prevPos.x + dx * ease;
   let cy = prevPos.y + dy * ease;
 
-  if (dist > 140 && gap > 180) {
+  if (style === 'circular') {
+    if (dist > 6) {
+      const mx = (prevPos.x + targetPos.x) * 0.5;
+      const my = (prevPos.y + targetPos.y) * 0.5;
+      const startAng = Math.atan2(prevPos.y - my, prevPos.x - mx);
+      const dir = lo % 2 === 0 ? 1 : -1;
+      const ang = startAng + dir * Math.PI * ease;
+      const r = dist * 0.5;
+      cx = mx + Math.cos(ang) * r;
+      cy = my + Math.sin(ang) * r;
+    }
+  } else if (style === 'flower') {
+    if (dist > 6) {
+      const nx = -dy / dist;
+      const ny = dx / dist;
+      const sign = lo % 2 === 0 ? 1 : -1;
+      const amp = Math.min(125, dist * 0.48 + (gap > 260 ? 28 : 10));
+      const swing = Math.sin(rawT * Math.PI) * amp * sign;
+      cx = prevPos.x + dx * ease + nx * swing;
+      cy = prevPos.y + dy * ease + ny * swing;
+    }
+  } else if (style === 'axis') {
+    const horizFirst = (lo % 2 === 0) !== (Math.abs(dx) < Math.abs(dy));
+    if (rawT < 0.5) {
+      const p = rawT * 2;
+      const e = p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2;
+      cx = horizFirst ? prevPos.x + dx * e : prevPos.x;
+      cy = horizFirst ? prevPos.y : prevPos.y + dy * e;
+    } else {
+      const p = (rawT - 0.5) * 2;
+      const e = p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2;
+      cx = horizFirst ? targetPos.x : prevPos.x + dx * e;
+      cy = horizFirst ? prevPos.y + dy * e : targetPos.y;
+    }
+  } else if (style === 'momentum') {
+    let dirInX = dx;
+    let dirInY = dy;
+    if (prev.type === 'slider') {
+      const pBefore = getSliderBallPosition(prev, Math.max(prev.time, prev.endTime - 16), hardRock);
+      dirInX = prevPos.x - pBefore.x;
+      dirInY = prevPos.y - pBefore.y;
+    } else if (lo >= 2) {
+      const older = getEndPos(hitObjects[lo - 2]);
+      dirInX = prevPos.x - older.x;
+      dirInY = prevPos.y - older.y;
+    }
+    const inLen = Math.hypot(dirInX, dirInY) || 1;
+    let dirOutX = dx;
+    let dirOutY = dy;
+    if (cur.type === 'slider') {
+      const pAfter = getSliderBallPosition(cur, Math.min(cur.endTime, cur.time + 16), hardRock);
+      dirOutX = pAfter.x - targetPos.x;
+      dirOutY = pAfter.y - targetPos.y;
+    } else if (lo + 1 < hitObjects.length) {
+      const nxt = getStartPos(hitObjects[lo + 1]);
+      dirOutX = nxt.x - targetPos.x;
+      dirOutY = nxt.y - targetPos.y;
+    }
+    const outLen = Math.hypot(dirOutX, dirOutY) || 1;
+    const handle = Math.min(110, Math.max(24, dist * 0.45));
+    const c1x = prevPos.x + (dirInX / inLen) * handle;
+    const c1y = prevPos.y + (dirInY / inLen) * handle;
+    const c2x = targetPos.x - (dirOutX / outLen) * handle;
+    const c2y = targetPos.y - (dirOutY / outLen) * handle;
+    const u = 1 - rawT;
+    const u2 = u * u;
+    const t2 = rawT * rawT;
+    cx = u2 * u * prevPos.x + 3 * u2 * rawT * c1x + 3 * u * t2 * c2x + t2 * rawT * targetPos.x;
+    cy = u2 * u * prevPos.y + 3 * u2 * rawT * c1y + 3 * u * t2 * c2y + t2 * rawT * targetPos.y;
+  } else if (style === 'pippi') {
+    const orbitR = gap > 140 ? Math.min(28, dist * 0.25 + 14) : 14;
+    const orbitAng = timeMs * 0.014;
+    const envelope = Math.sin(rawT * Math.PI);
+    cx = prevPos.x + dx * ease + Math.cos(orbitAng) * orbitR * envelope;
+    cy = prevPos.y + dy * ease + Math.sin(orbitAng) * orbitR * envelope;
+  } else if (dist > 140 && gap > 180) {
     const nx = -dy / dist;
     const ny = dx / dist;
     const arc = Math.sin(rawT * Math.PI) * Math.min(36, dist * 0.14) * (lo % 2 === 0 ? 1 : -1);
     cx += nx * arc;
     cy += ny * arc;
   }
+
+  cx = Math.max(-40, Math.min(552, cx));
+  cy = Math.max(-40, Math.min(424, cy));
 
   const pressWindow = Math.min(75, gap * 0.45);
   const pressingPrev = timeMs - prev.endTime < pressWindow;
@@ -1578,9 +1805,15 @@ export function sampleReplayTrailStrokes(
       }
     }
 
-    // Extend currently active stroke right up to `timeMs`
-    const lastActiveIdx = list.findIndex((f) => f.time > timeMs);
-    const curIdx = lastActiveIdx === -1 ? list.length - 1 : lastActiveIdx - 1;
+    // Extend currently active stroke right up to `timeMs` (O(log N) binary search)
+    let endLo = 0;
+    let endHi = list.length;
+    while (endLo < endHi) {
+      const mid = (endLo + endHi) >> 1;
+      if (list[mid].time <= timeMs) endLo = mid + 1;
+      else endHi = mid;
+    }
+    const curIdx = endLo - 1;
     if (curIdx >= 0 && list[curIdx].type !== 'up') {
       const cur = list[curIdx];
       const cx0 = Number.isFinite(cur.x) ? cur.x : 256;
@@ -1701,15 +1934,79 @@ export function precomputeSpinnerSamples(
   return { times, rotations, angles };
 }
 
-function computeScoreModMultiplier(mods: ModKey[]): number {
+function computeRateScoreMult(rate: number): number {
+  if (rate < 1) return Math.max(0.1, rate * 1.5 - 0.5);
+  return 1 + (rate - 1) * 0.46;
+}
+
+/**
+ * Exact ScoreMultiplierCalculator.kt from osudroid/osu-droid.
+ */
+export function computeScoreModMultiplier(
+  mods: ModKey[],
+  modSettings?: ModSettingsConfig,
+  metadata?: { cs: number; od: number },
+): number {
   let mult = 1.0;
-  if (mods.includes('EZ')) mult *= 0.5;
+  if (mods.includes('EZ')) mult *= 0.8;
   if (mods.includes('NF')) mult *= 0.5;
-  if (mods.includes('HT')) mult *= 0.3;
-  if (mods.includes('HR')) mult *= 1.06;
-  if (mods.includes('HD')) mult *= 1.06;
-  if (mods.includes('DT') || mods.includes('NC')) mult *= 1.12;
-  if (mods.includes('FL')) mult *= 1.12;
+  if (mods.includes('RE')) mult *= 0.3;
+  if (mods.includes('HR')) mult *= 1.04;
+  if (mods.includes('PR')) {
+    const od = modSettings?.daOD != null && mods.includes('DA') ? modSettings.daOD : (metadata?.od ?? 5);
+    mult *= 1.02 + 0.08 * (od / 10) ** 2;
+  }
+  if (mods.includes('HD')) {
+    mult *= modSettings?.hdOnlyFadeApproach ? 1.03 : 1.06;
+  }
+  if (mods.includes('TC')) mult *= 1.03;
+  if (mods.includes('FL')) {
+    const sizeMult = modSettings?.flSizeMultiplier ?? 1.0;
+    const comboBased = modSettings?.flComboBasedSize ?? true;
+    const base = Math.max(1.02, Math.min(1.2, 1.2 - 0.2 * (sizeMult - 1)));
+    let flMult = comboBased ? base : 1 + (base - 1) / 5;
+    if (mods.includes('FR')) {
+      flMult = 1 + (flMult - 1) / 2;
+    }
+    mult *= flMult;
+  }
+
+  const baseRate = calculateBaseTrackRate(mods, modSettings);
+  if (Math.abs(baseRate - 1.0) > 1e-4) {
+    mult *= computeRateScoreMult(baseRate);
+  }
+  if (mods.includes('WU')) {
+    const init = modSettings?.wuInitialRate ?? 1.0;
+    const fin = modSettings?.wuFinalRate ?? 1.5;
+    const minM = computeRateScoreMult(Math.min(init, fin));
+    const maxM = computeRateScoreMult(Math.max(init, fin));
+    mult *= 0.8 * minM + 0.2 * maxM;
+  }
+  if (mods.includes('WD')) {
+    const init = modSettings?.wdInitialRate ?? 1.0;
+    const fin = modSettings?.wdFinalRate ?? 0.75;
+    const minM = computeRateScoreMult(Math.min(init, fin));
+    const maxM = computeRateScoreMult(Math.max(init, fin));
+    mult *= 0.8 * minM + 0.2 * maxM;
+  }
+
+  if (mods.includes('RN')) mult *= 0.7;
+  if (mods.includes('AD')) mult *= 0.7;
+  if (mods.includes('SY')) mult *= 0.99;
+  if (mods.includes('RX')) mult *= 0.001;
+  if (mods.includes('AP')) mult *= 0.001;
+
+  if (mods.includes('DA') && metadata) {
+    if (modSettings?.daCS != null) {
+      const diff = modSettings.daCS - metadata.cs;
+      mult *= diff >= 0 ? 1 + 0.0075 * diff ** 1.5 : 2 / (1 + Math.exp(-0.5 * diff));
+    }
+    if (modSettings?.daOD != null) {
+      const diff = modSettings.daOD - metadata.od;
+      mult *= diff >= 0 ? 1 + 0.005 * diff ** 1.3 : 2 / (1 + Math.exp(-0.25 * diff));
+    }
+  }
+
   return mult;
 }
 
@@ -1728,6 +2025,7 @@ export function buildReplayTimelineStats(
   hitWindow50: number,
   circleRadius: number,
   mods: ModKey[] = [],
+  modSettings?: ModSettingsConfig,
 ): {
   events: Array<{
     time: number;
@@ -1756,6 +2054,7 @@ export function buildReplayTimelineStats(
     Array.isArray(activeReplay.judgementEvents) &&
     activeReplay.judgementEvents.length === map.hitObjects.length;
   const flipReplayY = activeReplay ? shouldFlipReplayY(activeReplay, hardRock, map) : false;
+  const hasRX = mods.includes('RX');
 
   const drainSec =
     map.hitObjects.length >= 2
@@ -1766,7 +2065,7 @@ export function buildReplayTimelineStats(
     1,
     Math.round(((map.metadata.hp + map.metadata.od + map.metadata.cs + objRateBonus) / 38) * 5),
   );
-  const modMultiplier = computeScoreModMultiplier(mods);
+  const modMultiplier = computeScoreModMultiplier(mods, modSettings, map.metadata);
 
   for (let i = 0; i < map.hitObjects.length; i++) {
     const obj = map.hitObjects[i];
@@ -1782,42 +2081,64 @@ export function buildReplayTimelineStats(
       judgement = exact.judgement;
       offset = exact.offset;
     } else if (activeReplay && activeReplay.frames.length > 0 && obj.type !== 'spinner') {
-      let bestOffset = Infinity;
-      let bestDist = Infinity;
-
-      let lo = 0;
-      let hi = activeReplay.frames.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (activeReplay.frames[mid].time < obj.time - hitWindow50) lo = mid + 1;
-        else hi = mid;
-      }
-
-      for (let j = lo; j < activeReplay.frames.length; j++) {
-        const f = activeReplay.frames[j];
-        if (f.time > obj.time + hitWindow50) break;
-        if (f.type === 'down' && Number.isFinite(f.x) && Number.isFinite(f.y)) {
-          const fy = flipReplayY ? 384 - f.y : f.y;
-          const d = Math.hypot(f.x - targetX, fy - targetY);
-          const off = f.time - obj.time;
-          if (d <= circleRadius * 1.45 && Math.abs(off) < Math.abs(bestOffset)) {
-            bestOffset = off;
-            bestDist = d;
-            aimDx = f.x - targetX;
-            aimDy = fy - targetY;
+      if (hasRX) {
+        // Relax auto-taps when cursor hovers over the hitcircle around hit time
+        const pts = sampleReplayPointers(activeReplay, obj.time, hardRock, map);
+        let bestD = Infinity;
+        for (let p = 0; p < pts.length; p++) {
+          const dx = pts[p].x - targetX;
+          const dy = pts[p].y - targetY;
+          const d = Math.hypot(dx, dy);
+          if (d < bestD) {
+            bestD = d;
+            aimDx = dx;
+            aimDy = dy;
           }
         }
-      }
-
-      if (bestDist <= circleRadius * 1.45 && Number.isFinite(bestOffset)) {
-        offset = bestOffset;
-        const abs = Math.abs(offset);
-        if (abs <= hitWindow300) judgement = 300;
-        else if (abs <= hitWindow100) judgement = 100;
-        else if (abs <= hitWindow50) judgement = 50;
-        else judgement = 0;
+        if (bestD <= circleRadius * 1.45) {
+          judgement = 300;
+          offset = 0;
+        } else {
+          judgement = 0;
+        }
       } else {
-        judgement = 0;
+        let bestOffset = Infinity;
+        let bestDist = Infinity;
+
+        let lo = 0;
+        let hi = activeReplay.frames.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (activeReplay.frames[mid].time < obj.time - hitWindow50) lo = mid + 1;
+          else hi = mid;
+        }
+
+        for (let j = lo; j < activeReplay.frames.length; j++) {
+          const f = activeReplay.frames[j];
+          if (f.time > obj.time + hitWindow50) break;
+          if (f.type === 'down' && Number.isFinite(f.x) && Number.isFinite(f.y)) {
+            const fy = flipReplayY ? 384 - f.y : f.y;
+            const d = Math.hypot(f.x - targetX, fy - targetY);
+            const off = f.time - obj.time;
+            if (d <= circleRadius * 1.45 && Math.abs(off) < Math.abs(bestOffset)) {
+              bestOffset = off;
+              bestDist = d;
+              aimDx = f.x - targetX;
+              aimDy = fy - targetY;
+            }
+          }
+        }
+
+        if (bestDist <= circleRadius * 1.45 && Number.isFinite(bestOffset)) {
+          offset = bestOffset;
+          const abs = Math.abs(offset);
+          if (abs <= hitWindow300) judgement = 300;
+          else if (abs <= hitWindow100) judgement = 100;
+          else if (abs <= hitWindow50) judgement = 50;
+          else judgement = 0;
+        } else {
+          judgement = 0;
+        }
       }
     }
 

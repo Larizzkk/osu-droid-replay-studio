@@ -1,5 +1,6 @@
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { AudioEngine } from './audioEngine';
+import { calculateBaseTrackRate, computeMutedModScale } from './osuParser';
 import { OsuReplayRenderer, getRenderTimeline } from './renderer';
 import type {
   BeatmapData,
@@ -248,12 +249,7 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
   const bitrateBps = Math.max(2_000_000, Math.min(60_000_000, settings.exportBitrateMbps * 1_000_000));
   const bitrateMode: 'variable' | 'constant' = settings.exportBitrateMode ?? 'variable';
   const audioBitrateBps = (settings.exportAudioBitrateKbps ?? 192) * 1000;
-  const speed =
-    settings.mods.includes('DT') || settings.mods.includes('NC')
-      ? 1.5
-      : settings.mods.includes('HT')
-        ? 0.75
-        : 1.0;
+  const speed = calculateBaseTrackRate(settings.mods, settings.modSettings);
 
   const timeline = getRenderTimeline(map, settings);
   const durationMapMs = timeline.mapDurationMs;
@@ -656,13 +652,15 @@ async function exportWithWebCodecsMp4(
         codecLabel: `Микширование аудио (${audioLabel})…`,
       });
 
-      const mixedBuffer = await audioEngine.renderOfflineMix(
+      const mutedCurve = renderer.getMutedAudioCurve(settings);
+      let mixedBuffer: AudioBuffer | null = await audioEngine.renderOfflineMix(
         durationMapMs,
         speed,
         settings.musicVolume,
         settings.hitsoundVolume,
         introMs,
         outroMs,
+        mutedCurve,
       );
 
       let lastAudioDtsUs = -1;
@@ -751,6 +749,8 @@ async function exportWithWebCodecsMp4(
       await audioEncoder.flush();
       safeCloseEncoder(audioEncoder);
       audioEncoder = null;
+      // Release large decoded PCM buffer before allocating WebCodecs video frames (1 GB VM safety)
+      mixedBuffer = null;
       if (encodeError) throw encodeError;
       if (audioChunksWritten === 0) {
         throw new Error('Аудиокодировщик не выдал ни одного аудиопакета. Попробуй формат WebM.');
@@ -786,8 +786,8 @@ async function exportWithWebCodecsMp4(
       videoEncoder.encode(frame, { keyFrame: frameIdx % keyFrameInterval === 0 });
       frame.close();
 
-      if (videoEncoder.encodeQueueSize > 12) {
-        await waitForEncoderDrain(videoEncoder, 6);
+      if (videoEncoder.encodeQueueSize > 4) {
+        await waitForEncoderDrain(videoEncoder, 2);
       }
 
       const now = performance.now();
@@ -829,6 +829,9 @@ async function exportWithWebCodecsMp4(
   } finally {
     safeCloseEncoder(audioEncoder);
     safeCloseEncoder(videoEncoder);
+    renderer.dispose();
+    canvas.width = 0;
+    canvas.height = 0;
   }
 
   muxer.finalize();
@@ -971,6 +974,9 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
   audioEngine.pause();
   if (recorder.state !== 'inactive') recorder.stop();
   await stopped;
+  renderer.dispose();
+  canvas.width = 0;
+  canvas.height = 0;
 
   if (signal.aborted) {
     return {

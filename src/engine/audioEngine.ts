@@ -63,6 +63,8 @@ export class AudioEngine {
   private isPlaying = false;
   private musicVolume = 0.65;
   private hitsoundVolume = 0.75;
+  private muMusicScale = 1.0;
+  private muSfxScale = 1.0;
   private playbackRate = 1.0;
 
   private anchorCtxTime = 0;
@@ -148,16 +150,29 @@ export class AudioEngine {
   public setVolumes(music: number, hitsound: number): void {
     this.musicVolume = Math.max(0, Math.min(1, music));
     this.hitsoundVolume = Math.max(0, Math.min(1, hitsound));
+    this.applyEffectiveGains();
+  }
+
+  public setDynamicModVolume(musicScale: number, sfxScale: number): void {
+    const m = Math.max(0, Math.min(1, musicScale));
+    const s = Math.max(0, Math.min(1, sfxScale));
+    if (Math.abs(m - this.muMusicScale) < 0.005 && Math.abs(s - this.muSfxScale) < 0.005) return;
+    this.muMusicScale = m;
+    this.muSfxScale = s;
+    this.applyEffectiveGains();
+  }
+
+  private applyEffectiveGains(): void {
     if (this.musicGain && this.ctx) {
-      this.musicGain.gain.setTargetAtTime(this.musicVolume, this.ctx.currentTime, 0.02);
+      this.musicGain.gain.setTargetAtTime(this.musicVolume * this.muMusicScale, this.ctx.currentTime, 0.03);
     }
     if (this.sfxGain && this.ctx) {
-      this.sfxGain.gain.setTargetAtTime(this.hitsoundVolume, this.ctx.currentTime, 0.02);
+      this.sfxGain.gain.setTargetAtTime(this.hitsoundVolume * this.muSfxScale, this.ctx.currentTime, 0.03);
     }
   }
 
   public setPlaybackRate(rate: number): void {
-    const clamped = Math.max(0.25, Math.min(2.0, rate));
+    const clamped = Math.max(0.25, Math.min(3.0, rate));
     if (this.playbackRate === clamped) return;
     const currentMapMs = this.getCurrentMapTimeMs();
     this.playbackRate = clamped;
@@ -388,6 +403,7 @@ export class AudioEngine {
     hitsoundVol: number,
     introMs = 0,
     outroMs = 0,
+    mutedCurve?: Array<{ timeMs: number; musicScale: number; sfxScale: number }>,
   ): Promise<AudioBuffer> {
     const sampleRate = 48000;
     const safeSpeed = Number.isFinite(speedMultiplier) && speedMultiplier > 0.1 ? speedMultiplier : 1.0;
@@ -400,9 +416,21 @@ export class AudioEngine {
     const frameCount = Math.ceil(outDurationSec * sampleRate);
     const offline = new OfflineAudioContext(2, frameCount, sampleRate);
 
-    if (this.musicBuffer && musicVol > 0.005) {
+    const baseMusic = Math.max(0, Math.min(1, musicVol));
+    const baseSfx = Math.max(0, Math.min(1, hitsoundVol));
+
+    if (this.musicBuffer && baseMusic > 0.005) {
       const mGain = offline.createGain();
-      mGain.gain.value = Math.max(0, Math.min(1, musicVol));
+      const initMusicScale = mutedCurve && mutedCurve.length > 0 ? mutedCurve[0].musicScale : 1;
+      mGain.gain.setValueAtTime(baseMusic * initMusicScale, 0);
+      if (mutedCurve && mutedCurve.length > 0) {
+        for (const pt of mutedCurve) {
+          const when = introSec + pt.timeMs / 1000 / safeSpeed;
+          if (when >= 0 && when < outDurationSec) {
+            mGain.gain.setTargetAtTime(baseMusic * pt.musicScale, when, 0.03);
+          }
+        }
+      }
       mGain.connect(offline.destination);
       const src = offline.createBufferSource();
       src.buffer = this.musicBuffer;
@@ -411,9 +439,18 @@ export class AudioEngine {
       src.start(introSec);
     }
 
-    if (hitsoundVol > 0.005 && this.soundEvents.length > 0) {
+    if (baseSfx > 0.005 && this.soundEvents.length > 0) {
       const sGain = offline.createGain();
-      sGain.gain.value = Math.max(0, Math.min(1, hitsoundVol));
+      const initSfxScale = mutedCurve && mutedCurve.length > 0 ? mutedCurve[0].sfxScale : 1;
+      sGain.gain.setValueAtTime(baseSfx * initSfxScale, 0);
+      if (mutedCurve && mutedCurve.length > 0) {
+        for (const pt of mutedCurve) {
+          const when = introSec + pt.timeMs / 1000 / safeSpeed;
+          if (when >= 0 && when < outDurationSec) {
+            sGain.gain.setTargetAtTime(baseSfx * pt.sfxScale, when, 0.03);
+          }
+        }
+      }
       sGain.connect(offline.destination);
       for (const ev of this.soundEvents) {
         const when = introSec + ev.time / 1000 / safeSpeed;

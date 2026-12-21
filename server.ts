@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -256,7 +257,14 @@ const MIME_BY_EXT: Record<string, string> = {
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '1mb' }));
+const defaultJsonParser = express.json({ limit: '1mb' });
+app.use((req, res, next) => {
+  if (req.path === '/api/bot/upload' || /^\/api\/bot\/job\/[^/]+\/result$/.test(req.path)) {
+    next();
+    return;
+  }
+  defaultJsonParser(req, res, next);
+});
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
@@ -1203,14 +1211,709 @@ app.get('/api/osudroid/leaderboard', async (req, res) => {
 
 // ================= Telegram / Discord Bot Automation Endpoint =================
 
-const VALID_MODS = new Set(['HD', 'HR', 'DT', 'NC', 'EZ', 'HT', 'FL', 'NF', 'AT']);
+const VALID_MODS = new Set([
+  'AT', 'HD', 'HR', 'DT', 'NC', 'EZ', 'HT', 'FL', 'NF', 'PR', 'SD', 'PF',
+  'RX', 'AP', 'SC', 'RE', 'DA', 'CS', 'MR', 'V2', 'FR', 'RN', 'MU', 'WU',
+  'WD', 'SY', 'TC', 'AD', 'RV6', 'BR',
+]);
+
+const VALID_AD_STYLES = new Set([
+  'Linear', 'Gravity', 'InOut1', 'InOut2',
+  'Accelerate1', 'Accelerate2', 'Accelerate3',
+  'Decelerate1', 'Decelerate2', 'Decelerate3',
+  'BounceIn', 'BounceOut', 'BounceInOut',
+]);
+
+const VALID_AUTO_PLAY_STYLES = new Set(['linear', 'flower', 'circular', 'axis', 'momentum', 'pippi']);
+
+type BotFileKind = 'replay' | 'map' | 'skin';
+
+interface StagedBotFile {
+  token: string;
+  kind: BotFileKind;
+  filename: string;
+  data: Buffer;
+  sizeBytes: number;
+  createdAt: number;
+  expiresAt: number;
+}
+
+interface BotJobRecord {
+  jobId: string;
+  workerToken: string;
+  status: 'queued' | 'preparing' | 'rendering' | 'finalizing' | 'done' | 'error' | 'cancelled';
+  progress: number;
+  currentFrame: number;
+  totalFrames: number;
+  elapsedSec: number;
+  etaSec: number;
+  codecLabel: string;
+  createdAt: number;
+  updatedAt: number;
+  expiresAt: number;
+  scoreId: string | null;
+  replayToken: string | null;
+  mapToken: string | null;
+  skinToken: string | null;
+  scoreMeta: ReturnType<typeof normalizeOsuDroidScore> | null;
+  beatmapInfo: {
+    setId: number;
+    beatmapId?: number;
+    title: string;
+    artist: string;
+    creator: string;
+    matchedBy: string;
+    downloadOszPath: string;
+  } | null;
+  replayInfo?: {
+    playerName?: string;
+    beatmapMd5?: string;
+    mods?: string[];
+  };
+  config: Record<string, unknown>;
+  resultBuffer?: Buffer;
+  resultMime?: string;
+  resultFilename?: string;
+  resultSizeBytes?: number;
+  error?: string;
+}
+
+const BOT_TTL_MS = 15 * 60 * 1000;
+const MAX_BOT_STAGED_TOTAL_BYTES = 260 * 1024 * 1024;
+const MAX_BOT_RESULTS_TOTAL_BYTES = 360 * 1024 * 1024;
+const MAX_BOT_SKIN_BYTES = 90 * 1024 * 1024;
+const MAX_BOT_VIDEO_RESULT_BYTES = 160 * 1024 * 1024;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const botStagedFiles = new Map<string, StagedBotFile>();
+const botJobs = new Map<string, BotJobRecord>();
+
+function pruneBotStores(): void {
+  const now = Date.now();
+  let stagedBytes = 0;
+  for (const [k, v] of botStagedFiles) {
+    if (v.expiresAt <= now) {
+      botStagedFiles.delete(k);
+    } else {
+      stagedBytes += v.sizeBytes;
+    }
+  }
+  while (stagedBytes > MAX_BOT_STAGED_TOTAL_BYTES && botStagedFiles.size > 0) {
+    const oldest = botStagedFiles.keys().next().value;
+    if (!oldest) break;
+    const item = botStagedFiles.get(oldest);
+    botStagedFiles.delete(oldest);
+    if (item) stagedBytes -= item.sizeBytes;
+  }
+
+  let resultBytes = 0;
+  for (const [k, v] of botJobs) {
+    if (v.expiresAt <= now) {
+      botJobs.delete(k);
+    } else if (v.resultBuffer) {
+      resultBytes += v.resultBuffer.byteLength;
+    }
+  }
+  while (resultBytes > MAX_BOT_RESULTS_TOTAL_BYTES && botJobs.size > 0) {
+    let freed = false;
+    for (const [k, v] of botJobs) {
+      if (v.resultBuffer) {
+        resultBytes -= v.resultBuffer.byteLength;
+        v.resultBuffer = undefined;
+        botJobs.delete(k);
+        freed = true;
+        break;
+      }
+    }
+    if (!freed) break;
+  }
+}
+
+function safeTimingEqual(a: string, b: string): boolean {
+  const ab = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ab.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ab, bb);
+}
+
+function getBotApiToken(): string {
+  return String(process.env.BOT_API_TOKEN ?? '').trim();
+}
+
+function checkBotAuth(req: express.Request): boolean {
+  const configured = getBotApiToken();
+  if (!configured) return true;
+  const auth = String(req.headers.authorization ?? '');
+  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const xHeader = String(req.headers['x-bot-token'] ?? '').trim();
+  const candidate = bearer || xHeader;
+  if (!candidate) return false;
+  return safeTimingEqual(candidate, configured);
+}
+
+function checkJobWorkerOrBotAuth(req: express.Request, job?: BotJobRecord): boolean {
+  if (checkBotAuth(req)) return true;
+  if (!job) return false;
+  const wt = String(req.query.workerToken ?? req.headers['x-worker-token'] ?? '').trim();
+  if (!wt) return false;
+  return safeTimingEqual(wt, job.workerToken);
+}
+
+function checkAnyWorkerForFile(req: express.Request, token: string): boolean {
+  if (checkBotAuth(req)) return true;
+  const jobId = String(req.query.jobId ?? '').trim();
+  const wt = String(req.query.workerToken ?? req.headers['x-worker-token'] ?? '').trim();
+  if (!UUID_RE.test(jobId) || !wt) return false;
+  const job = botJobs.get(jobId);
+  if (!job || !safeTimingEqual(wt, job.workerToken)) return false;
+  return job.replayToken === token || job.mapToken === token || job.skinToken === token;
+}
+
+function sanitizeUploadFilename(raw: string, fallback: string): string {
+  const base = path.basename(String(raw || '').trim()).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+  return base.slice(0, 120) || fallback;
+}
+
+function detectAndValidateBotFile(
+  filename: string,
+  buf: Buffer,
+  requestedKind?: string,
+): { ok: true; kind: BotFileKind; filename: string } | { ok: false; error: string } {
+  const ext = path.extname(filename).toLowerCase();
+  const isZip = buf.byteLength >= 4 && buf[0] === 0x50 && buf[1] === 0x4b;
+  const isEdr = buf.byteLength >= 3 && buf[0] === 0x45 && buf[1] === 0x44 && buf[2] === 0x52;
+
+  let kind: BotFileKind | null = null;
+  if (ext === '.odr' || ext === '.osr' || requestedKind === 'replay') kind = 'replay';
+  else if (ext === '.osz' || ext === '.osu' || requestedKind === 'map') kind = 'map';
+  else if (ext === '.osk' || requestedKind === 'skin') kind = 'skin';
+  else if (ext === '.zip') kind = requestedKind === 'skin' ? 'skin' : 'map';
+
+  if (!kind) {
+    return { ok: false, error: 'Поддерживаются только файлы .odr, .osr, .osz, .osu, .osk и .zip.' };
+  }
+
+  if (kind === 'replay') {
+    if (buf.byteLength < 12 || buf.byteLength > MAX_REPLAY_BYTES) {
+      return { ok: false, error: 'Некорректный размер файла реплея (до 12 МБ).' };
+    }
+    if (ext === '.odr' && !isZip && !isEdr) {
+      return { ok: false, error: 'Файл .odr не имеет корректного заголовка ZIP/EDR.' };
+    }
+    if (ext === '.osr' && buf[0] > 3) {
+      return { ok: false, error: 'Некорректный заголовок .osr реплея.' };
+    }
+  } else if (kind === 'map') {
+    if (ext === '.osu') {
+      if (buf.byteLength < 32 || buf.byteLength > 8 * 1024 * 1024) {
+        return { ok: false, error: 'Некорректный размер файла .osu.' };
+      }
+      const head = buf.subarray(0, Math.min(buf.byteLength, 16384)).toString('utf8');
+      if (!head.includes('osu file format') && !head.includes('[HitObjects]')) {
+        return { ok: false, error: 'Файл .osu не похож на корректную карту osu!.' };
+      }
+    } else {
+      if (buf.byteLength < 64 || buf.byteLength > MAX_OSZ_BYTES || !isZip) {
+        return { ok: false, error: 'Архив карты (.osz/.zip) повреждён или превышает 90 МБ.' };
+      }
+    }
+  } else if (kind === 'skin') {
+    if (buf.byteLength < 64 || buf.byteLength > MAX_BOT_SKIN_BYTES || !isZip) {
+      return { ok: false, error: 'Архив скина (.osk/.zip) повреждён или превышает 90 МБ.' };
+    }
+  }
+
+  return { ok: true, kind, filename };
+}
+
+function clampFinite(val: unknown, min: number, max: number): number | undefined {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return undefined;
+  return Math.max(min, Math.min(max, val));
+}
+
+function sanitizeBotModSettings(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const cs = clampFinite(src.customSpeed, 0.4, 2.5);
+  if (cs !== undefined) out.customSpeed = cs;
+  if (src.daCS === null) out.daCS = null;
+  else {
+    const v = clampFinite(src.daCS, 0, 15);
+    if (v !== undefined) out.daCS = v;
+  }
+  if (src.daAR === null) out.daAR = null;
+  else {
+    const v = clampFinite(src.daAR, 0, 12.5);
+    if (v !== undefined) out.daAR = v;
+  }
+  if (src.daOD === null) out.daOD = null;
+  else {
+    const v = clampFinite(src.daOD, 0, 11);
+    if (v !== undefined) out.daOD = v;
+  }
+  if (src.daHP === null) out.daHP = null;
+  else {
+    const v = clampFinite(src.daHP, 0, 11);
+    if (v !== undefined) out.daHP = v;
+  }
+  if (src.mirrorMode === 'horizontal' || src.mirrorMode === 'vertical' || src.mirrorMode === 'both') {
+    out.mirrorMode = src.mirrorMode;
+  }
+  if (typeof src.hdOnlyFadeApproach === 'boolean') out.hdOnlyFadeApproach = src.hdOnlyFadeApproach;
+  const flDelay = clampFinite(src.flFollowDelay, 0, 1.2);
+  if (flDelay !== undefined) out.flFollowDelay = flDelay;
+  const flSize = clampFinite(src.flSizeMultiplier, 0.5, 2.0);
+  if (flSize !== undefined) out.flSizeMultiplier = flSize;
+  if (typeof src.flComboBasedSize === 'boolean') out.flComboBasedSize = src.flComboBasedSize;
+  const adScale = clampFinite(src.adScale, 1.5, 10);
+  if (adScale !== undefined) out.adScale = adScale;
+  if (typeof src.adStyle === 'string' && VALID_AD_STYLES.has(src.adStyle)) out.adStyle = src.adStyle;
+  const wuInit = clampFinite(src.wuInitialRate, 0.5, 2.0);
+  if (wuInit !== undefined) out.wuInitialRate = wuInit;
+  const wuFin = clampFinite(src.wuFinalRate, 0.5, 2.0);
+  if (wuFin !== undefined) out.wuFinalRate = wuFin;
+  const wdInit = clampFinite(src.wdInitialRate, 0.5, 2.0);
+  if (wdInit !== undefined) out.wdInitialRate = wdInit;
+  const wdFin = clampFinite(src.wdFinalRate, 0.5, 2.0);
+  if (wdFin !== undefined) out.wdFinalRate = wdFin;
+  if (typeof src.mutedInverse === 'boolean') out.mutedInverse = src.mutedInverse;
+  const muCombo = clampFinite(src.mutedComboCount, 1, 1000);
+  if (muCombo !== undefined) out.mutedComboCount = Math.round(muCombo);
+  if (typeof src.mutedAffectsHitSounds === 'boolean') out.mutedAffectsHitSounds = src.mutedAffectsHitSounds;
+  if (typeof src.randomSeed === 'number' && Number.isFinite(src.randomSeed)) {
+    out.randomSeed = Math.trunc(src.randomSeed);
+  }
+  const rnSharp = clampFinite(src.randomAngleSharpness, 1, 10);
+  if (rnSharp !== undefined) out.randomAngleSharpness = rnSharp;
+  if (typeof src.showFirstApproachCircle === 'boolean') out.showFirstApproachCircle = src.showFirstApproachCircle;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function buildBotRenderSettings(body: Record<string, unknown>): Record<string, unknown> {
+  const nested = body.renderConfig && typeof body.renderConfig === 'object' ? (body.renderConfig as Record<string, unknown>) : {};
+  const src: Record<string, unknown> = { ...nested, ...body };
+  const out: Record<string, unknown> = {};
+
+  const preset = typeof src.preset === 'string' ? src.preset.toLowerCase() : '';
+  if (preset === 'telegram' || preset === 'compact') {
+    out.exportQualityPreset = 'compact';
+    out.exportHeight = 720;
+    out.exportWidth = 1280;
+    out.exportFps = 60;
+    out.exportBitrateMbps = 8;
+    out.exportBitrateMode = 'variable';
+    out.exportAudioBitrateKbps = 128;
+    out.exportEncoderSpeed = 'fast';
+  } else if (preset === 'balanced') {
+    out.exportQualityPreset = 'balanced';
+    out.exportHeight = 1080;
+    out.exportWidth = 1920;
+    out.exportFps = 60;
+    out.exportBitrateMbps = 18;
+    out.exportBitrateMode = 'variable';
+    out.exportAudioBitrateKbps = 192;
+  } else if (preset === 'high') {
+    out.exportQualityPreset = 'high';
+    out.exportHeight = 1080;
+    out.exportWidth = 1920;
+    out.exportFps = 60;
+    out.exportBitrateMbps = 30;
+    out.exportAudioBitrateKbps = 256;
+  } else if (preset === 'ultra') {
+    out.exportQualityPreset = 'ultra';
+    out.exportHeight = 1440;
+    out.exportWidth = 2560;
+    out.exportFps = 120;
+    out.exportBitrateMbps = 48;
+    out.exportAudioBitrateKbps = 320;
+  }
+
+  const rawMods = Array.isArray(src.mods) ? src.mods : null;
+  if (rawMods) {
+    out.mods = rawMods
+      .map((m) => String(m).trim().toUpperCase())
+      .filter((m) => VALID_MODS.has(m));
+  }
+  const modSettings = sanitizeBotModSettings(src.modSettings);
+  if (modSettings) out.modSettings = modSettings;
+
+  const boolKeys = [
+    'includeIntro', 'includeOutro', 'showPlayfieldBorder', 'showSliderEndCircles', 'showComboNumbers',
+    'showHud', 'showKeyOverlay', 'showHitErrorBar', 'showUrCounter', 'showPpCounter', 'showHitCounters',
+    'showSpeedCounters', 'showColorHitErrorMeter', 'showAimErrorMeter', 'showLinearProgress',
+    'showLeaderboard', 'showStrainOverlay', 'showFollowPoints', 'showHitBursts', 'snakingSliders',
+    'backgroundBlur', 'parallaxEnabled', 'trianglesEnabled', 'kiaiFlash', 'kiaiParticles',
+    'hitCirclePulse', 'shaderEffects', 'cursorSquashStretch', 'cursorDirectionalBlur', 'cursorRipple',
+    'automaticCursorSizing', 'useReplay', 'exportIncludeAudio',
+  ] as const;
+  for (const k of boolKeys) {
+    if (typeof src[k] === 'boolean') out[k] = src[k];
+  }
+
+  const numericBounds: Array<[string, number, number]> = [
+    ['backgroundDim', 0, 1],
+    ['playfieldSize', 0.5, 1],
+    ['playfieldVerticalPos', 0, 1],
+    ['cursorSize', 0.5, 2.0],
+    ['cursorTrailLength', 0, 40],
+    ['parallaxStrength', 0, 1],
+    ['triangleDensity', 0.25, 2.5],
+    ['triangleScale', 0.4, 2.2],
+    ['triangleSpeed', 0.3, 2.5],
+    ['kiaiFlashBrightness', 0.02, 0.6],
+    ['bloomIntensity', 0.04, 0.35],
+    ['musicVolume', 0, 1],
+    ['hitsoundVolume', 0, 1],
+    ['playbackRate', 0.25, 2.5],
+    ['exportBitrateMbps', 2, 60],
+  ];
+  for (const [k, min, max] of numericBounds) {
+    const v = clampFinite(src[k], min, max);
+    if (v !== undefined) out[k] = k === 'cursorTrailLength' || k === 'exportBitrateMbps' ? Math.round(v) : v;
+  }
+
+  if (typeof src.mandalaMirrors === 'number' && Number.isFinite(src.mandalaMirrors)) {
+    const m = Math.max(0, Math.min(8, Math.round(src.mandalaMirrors)));
+    out.mandalaMirrors = m === 1 ? 2 : m;
+  }
+  if (src.circleSizeMode === 'droid' || src.circleSizeMode === 'standard') out.circleSizeMode = src.circleSizeMode;
+  if (src.spinnerStyle === 'modern' || src.spinnerStyle === 'classic') out.spinnerStyle = src.spinnerStyle;
+  if (typeof src.autoPlayStyle === 'string' && VALID_AUTO_PLAY_STYLES.has(src.autoPlayStyle)) {
+    out.autoPlayStyle = src.autoPlayStyle;
+  }
+  if (src.breakOverlayStyle === 'lazer' || src.breakOverlayStyle === 'classic') {
+    out.breakOverlayStyle = src.breakOverlayStyle;
+  }
+
+  const allowedFps = new Set([24, 30, 48, 60, 90, 120, 144, 240]);
+  if (typeof src.exportFps === 'number' && allowedFps.has(src.exportFps)) out.exportFps = src.exportFps;
+  const allowedRes = new Set([480, 720, 1080, 1440, 2160]);
+  if (typeof src.exportHeight === 'number' && allowedRes.has(src.exportHeight)) {
+    out.exportHeight = src.exportHeight;
+    out.exportWidth = Math.round((src.exportHeight * 16) / 9);
+  }
+  if (src.exportBitrateMode === 'variable' || src.exportBitrateMode === 'constant') {
+    out.exportBitrateMode = src.exportBitrateMode;
+  }
+  if (
+    src.exportKeyframeIntervalSec === 1 ||
+    src.exportKeyframeIntervalSec === 2 ||
+    src.exportKeyframeIntervalSec === 4
+  ) {
+    out.exportKeyframeIntervalSec = src.exportKeyframeIntervalSec;
+  }
+  if (
+    src.exportAudioBitrateKbps === 128 ||
+    src.exportAudioBitrateKbps === 192 ||
+    src.exportAudioBitrateKbps === 256 ||
+    src.exportAudioBitrateKbps === 320
+  ) {
+    out.exportAudioBitrateKbps = src.exportAudioBitrateKbps;
+  }
+  if (src.exportEncoderSpeed === 'fast' || src.exportEncoderSpeed === 'quality') {
+    out.exportEncoderSpeed = src.exportEncoderSpeed;
+  }
+  if (src.exportAspect === '16:9' || src.exportAspect === '4:3' || src.exportAspect === '9:16') {
+    out.exportAspect = src.exportAspect;
+  }
+  if (src.exportFormat === 'auto' || src.exportFormat === 'mp4' || src.exportFormat === 'webm') {
+    out.exportFormat = src.exportFormat;
+  }
+  return out;
+}
+
+app.get('/api/bot/capabilities', (req, res) => {
+  if (!checkBotAuth(req)) {
+    res.status(401).json({ error: 'Требуется корректный BOT_API_TOKEN.' });
+    return;
+  }
+  pruneBotStores();
+  res.json({
+    ok: true,
+    authRequired: Boolean(getBotApiToken()),
+    mods: Array.from(VALID_MODS),
+    adStyles: Array.from(VALID_AD_STYLES),
+    autoPlayStyles: Array.from(VALID_AUTO_PLAY_STYLES),
+    presets: ['telegram', 'compact', 'balanced', 'high', 'ultra'],
+    resolutions: [480, 720, 1080, 1440, 2160],
+    fpsOptions: [24, 30, 48, 60, 90, 120, 144, 240],
+    limits: {
+      maxOszBytes: MAX_OSZ_BYTES,
+      maxReplayBytes: MAX_REPLAY_BYTES,
+      maxSkinBytes: MAX_BOT_SKIN_BYTES,
+      maxVideoResultBytes: MAX_BOT_VIDEO_RESULT_BYTES,
+      jobTtlSec: Math.round(BOT_TTL_MS / 1000),
+    },
+    activeJobs: botJobs.size,
+    stagedFiles: botStagedFiles.size,
+  });
+});
+
+app.get('/api/bot/resolve', async (req, res) => {
+  if (!checkBotAuth(req)) {
+    res.status(401).json({ error: 'Требуется корректный BOT_API_TOKEN.' });
+    return;
+  }
+  const rawScoreId = String(req.query.scoreId ?? '').trim();
+  const scoreId = rawScoreId ? parseScoreIdInput(rawScoreId) : null;
+  let md5 = String(req.query.md5 ?? '').trim().toLowerCase();
+  let beatmapId = String(req.query.beatmapId ?? '').trim();
+  const setIdRaw = String(req.query.setId ?? '').trim();
+  let query = String(req.query.q ?? req.query.query ?? '').trim().slice(0, 100);
+  const player = String(req.query.player ?? '').trim().slice(0, 32);
+
+  if (md5 && !/^[a-f0-9]{32}$/.test(md5)) {
+    res.status(400).json({ error: 'Некорректный md5.' });
+    return;
+  }
+  if (beatmapId && !/^\d{1,12}$/.test(beatmapId)) {
+    res.status(400).json({ error: 'Некорректный beatmapId.' });
+    return;
+  }
+  if (setIdRaw && !/^\d{1,12}$/.test(setIdRaw)) {
+    res.status(400).json({ error: 'Некорректный setId.' });
+    return;
+  }
+
+  let score: ReturnType<typeof normalizeOsuDroidScore> = null;
+  if (scoreId) {
+    try {
+      const r = await safeFetch(`https://new.osudroid.moe/api2/frontend/score/${scoreId}`, { timeoutMs: 8_000 });
+      if (r.ok) {
+        const raw = (await r.json()) as Record<string, unknown>;
+        score = normalizeOsuDroidScore({ id: scoreId, ...raw });
+        if (score?.hash && !md5) md5 = score.hash;
+        if (score?.beatmapId && !beatmapId) beatmapId = String(score.beatmapId);
+        if (score?.filename && !query) query = score.filename.replace(/\[[^\]]+\]\s*$/, '').trim().slice(0, 100);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  let playerProfile: Record<string, unknown> | null = null;
+  if (player) {
+    const isUid = /^\d{1,12}$/.test(player);
+    const url = isUid
+      ? `https://new.osudroid.moe/api2/frontend/profile-uid/${player}`
+      : `https://new.osudroid.moe/api2/frontend/profile-username/${encodeURIComponent(player)}`;
+    try {
+      const r = await safeFetch(url, { timeoutMs: 9_000 });
+      if (r.ok) {
+        const raw = (await r.json()) as Record<string, unknown>;
+        const resolvedUid = Number(raw.UserId ?? raw.uid ?? 0) || 0;
+        const resolvedName = String(raw.Username ?? raw.username ?? player);
+        const topRaw = Array.isArray(raw.Top50Plays) ? raw.Top50Plays : [];
+        const recentRaw = Array.isArray(raw.RecentPlays) ? raw.RecentPlays : [];
+        const mapScore = (arr: unknown[]) =>
+          arr
+            .map((item) =>
+              item && typeof item === 'object'
+                ? normalizeOsuDroidScore({ uid: resolvedUid, username: resolvedName, ...(item as Record<string, unknown>) })
+                : null,
+            )
+            .filter((x): x is NonNullable<typeof x> => x !== null)
+            .slice(0, 15);
+        playerProfile = {
+          uid: resolvedUid,
+          username: resolvedName,
+          globalRank: Number(raw.GlobalRank ?? 0) || 0,
+          overallPp: Number(raw.OverallPP ?? 0) || 0,
+          topPlays: mapScore(topRaw),
+          recentPlays: mapScore(recentRaw),
+        };
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const lookup =
+    md5 || beatmapId || setIdRaw || query
+      ? await lookupBeatmapInternal({ md5, beatmapId, setIdRaw, query })
+      : { errors: [] };
+
+  let leaderboard: ReturnType<typeof normalizeOsuDroidScore>[] = [];
+  const targetMd5 =
+    md5 ||
+    (lookup.result?.beatmapId
+      ? lookup.result.beatmapset.beatmaps.find((b) => b.id === lookup.result?.beatmapId)?.checksum?.toLowerCase()
+      : undefined) ||
+    lookup.result?.beatmapset.beatmaps[lookup.result.beatmapset.beatmaps.length - 1]?.checksum?.toLowerCase() ||
+    '';
+
+  if (targetMd5 && /^[a-f0-9]{32}$/.test(targetMd5)) {
+    try {
+      const r = await safeFetch(
+        `https://new.osudroid.moe/api2/game/leaderboard/?hash=${encodeURIComponent(targetMd5)}&type=pp`,
+        { timeoutMs: 8_000 },
+      );
+      if (r.ok) {
+        const raw = (await r.json()) as Record<string, unknown>;
+        const top50 = Array.isArray(raw.Top50Plays) ? raw.Top50Plays : [];
+        leaderboard = top50
+          .map((item) =>
+            item && typeof item === 'object'
+              ? normalizeOsuDroidScore({ hash: targetMd5, ...(item as Record<string, unknown>) })
+              : null,
+          )
+          .filter((x): x is NonNullable<typeof x> => x !== null)
+          .slice(0, 20);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  res.json({
+    ok: true,
+    scoreId,
+    score,
+    player: playerProfile,
+    beatmap: lookup.result
+      ? {
+          setId: lookup.result.beatmapset.id,
+          beatmapId: lookup.result.beatmapId,
+          matchedBy: lookup.result.matchedBy,
+          title: lookup.result.beatmapset.title,
+          artist: lookup.result.beatmapset.artist,
+          creator: lookup.result.beatmapset.creator,
+          beatmaps: lookup.result.beatmapset.beatmaps,
+        }
+      : null,
+    leaderboardHash: targetMd5 || null,
+    leaderboard,
+  });
+});
+
+const botUploadRawParser = express.raw({ limit: '105mb', type: '*/*' });
+
+app.post('/api/bot/upload', botUploadRawParser, (req, res) => {
+  if (!checkBotAuth(req)) {
+    res.status(401).json({ error: 'Требуется корректный BOT_API_TOKEN.' });
+    return;
+  }
+  pruneBotStores();
+
+  const ct = String(req.headers['content-type'] ?? '').toLowerCase();
+  const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  if (rawBody.byteLength === 0) {
+    res.status(400).json({ error: 'Пустое тело запроса при загрузке файла.' });
+    return;
+  }
+
+  let fileBuf: Buffer = rawBody;
+  let filename = sanitizeUploadFilename(
+    String(req.headers['x-filename'] ?? req.query.filename ?? ''),
+    'upload.bin',
+  );
+  let requestedKind = String(req.query.kind ?? req.headers['x-file-kind'] ?? '').trim().toLowerCase();
+
+  if (ct.includes('application/json')) {
+    try {
+      const parsed = JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>;
+      if (typeof parsed.filename === 'string') {
+        filename = sanitizeUploadFilename(parsed.filename, filename);
+      }
+      if (typeof parsed.kind === 'string') {
+        requestedKind = parsed.kind.trim().toLowerCase();
+      }
+      if (typeof parsed.base64 !== 'string' || !parsed.base64) {
+        res.status(400).json({ error: 'В JSON-загрузке требуется поле base64.' });
+        return;
+      }
+      const cleanB64 = parsed.base64.includes(',') ? parsed.base64.split(',', 2)[1] : parsed.base64;
+      fileBuf = Buffer.from(cleanB64, 'base64');
+    } catch {
+      res.status(400).json({ error: 'Некорректный JSON при загрузке файла.' });
+      return;
+    }
+  }
+
+  const check = detectAndValidateBotFile(filename, fileBuf, requestedKind);
+  if (!check.ok) {
+    res.status(400).json({ error: check.error });
+    return;
+  }
+
+  const token = crypto.randomUUID();
+  const now = Date.now();
+  const item: StagedBotFile = {
+    token,
+    kind: check.kind,
+    filename: check.filename,
+    data: fileBuf,
+    sizeBytes: fileBuf.byteLength,
+    createdAt: now,
+    expiresAt: now + BOT_TTL_MS,
+  };
+  botStagedFiles.set(token, item);
+  pruneBotStores();
+
+  res.json({
+    ok: true,
+    token,
+    kind: item.kind,
+    filename: item.filename,
+    sizeBytes: item.sizeBytes,
+    expiresAt: item.expiresAt,
+  });
+});
+
+app.get('/api/bot/file/:token', (req, res) => {
+  pruneBotStores();
+  const token = String(req.params.token ?? '').trim();
+  if (!UUID_RE.test(token)) {
+    res.status(400).json({ error: 'Некорректный token файла.' });
+    return;
+  }
+  if (!checkAnyWorkerForFile(req, token)) {
+    res.status(401).json({ error: 'Нет доступа к файлу.' });
+    return;
+  }
+  const item = botStagedFiles.get(token);
+  if (!item) {
+    res.status(404).json({ error: 'Файл не найден или срок хранения истёк.' });
+    return;
+  }
+  item.expiresAt = Math.max(item.expiresAt, Date.now() + 5 * 60 * 1000);
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Length', String(item.sizeBytes));
+  res.setHeader('X-Filename', encodeURIComponent(item.filename));
+  res.setHeader('X-File-Kind', item.kind);
+  res.send(item.data);
+});
 
 app.post('/api/bot/prepare', async (req, res) => {
+  if (!checkBotAuth(req)) {
+    res.status(401).json({ error: 'Требуется корректный BOT_API_TOKEN.' });
+    return;
+  }
+  pruneBotStores();
+
   const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
   const rawScoreInput = String(body.scoreId ?? '').trim();
   const scoreId = rawScoreInput ? parseScoreIdInput(rawScoreInput) : null;
   if (rawScoreInput && !scoreId) {
     res.status(400).json({ error: 'Некорректный scoreId.' });
+    return;
+  }
+
+  const replayToken = typeof body.replayToken === 'string' ? body.replayToken.trim() : '';
+  const mapToken = typeof body.mapToken === 'string' ? body.mapToken.trim() : '';
+  const skinToken = typeof body.skinToken === 'string' ? body.skinToken.trim() : '';
+
+  if (replayToken && (!UUID_RE.test(replayToken) || botStagedFiles.get(replayToken)?.kind !== 'replay')) {
+    res.status(400).json({ error: 'Некорректный или истекший replayToken.' });
+    return;
+  }
+  if (mapToken && (!UUID_RE.test(mapToken) || botStagedFiles.get(mapToken)?.kind !== 'map')) {
+    res.status(400).json({ error: 'Некорректный или истекший mapToken.' });
+    return;
+  }
+  if (skinToken && (!UUID_RE.test(skinToken) || botStagedFiles.get(skinToken)?.kind !== 'skin')) {
+    res.status(400).json({ error: 'Некорректный или истекший skinToken.' });
     return;
   }
 
@@ -1234,6 +1937,7 @@ app.post('/api/bot/prepare', async (req, res) => {
 
   let scoreMeta: ReturnType<typeof normalizeOsuDroidScore> = null;
   let query = typeof body.query === 'string' ? body.query.trim().slice(0, 100) : '';
+  const version = typeof body.version === 'string' ? body.version.trim().slice(0, 80) : '';
   if (scoreId) {
     try {
       const r = await safeFetch(`https://new.osudroid.moe/api2/frontend/score/${scoreId}`, { timeoutMs: 8_000 });
@@ -1250,64 +1954,67 @@ app.post('/api/bot/prepare', async (req, res) => {
   }
 
   const lookup =
-    md5 || beatmapId || setId || query
-      ? await lookupBeatmapInternal({ md5, beatmapId, setIdRaw: setId, query })
+    !mapToken && (md5 || beatmapId || setId || query)
+      ? await lookupBeatmapInternal({ md5, beatmapId, setIdRaw: setId, query, version })
       : { errors: [] };
 
+  const renderSettings = buildBotRenderSettings(body);
+  const resolvedSetId = lookup.result?.beatmapset.id ?? (setId ? Number(setId) : undefined);
+  const resolvedBeatmapId = lookup.result?.beatmapId ?? (beatmapId ? Number(beatmapId) : undefined);
+
+  const jobId = crypto.randomUUID();
+  const workerToken = crypto.randomBytes(24).toString('hex');
+  const now = Date.now();
+
+  const beatmapInfo = lookup.result
+    ? {
+        setId: lookup.result.beatmapset.id,
+        beatmapId: lookup.result.beatmapId,
+        title: lookup.result.beatmapset.title,
+        artist: lookup.result.beatmapset.artist,
+        creator: lookup.result.beatmapset.creator,
+        matchedBy: lookup.result.matchedBy,
+        downloadOszPath: `/api/maps/download/${lookup.result.beatmapset.id}`,
+      }
+    : null;
+
+  const job: BotJobRecord = {
+    jobId,
+    workerToken,
+    status: 'queued',
+    progress: 0,
+    currentFrame: 0,
+    totalFrames: 0,
+    elapsedSec: 0,
+    etaSec: 0,
+    codecLabel: '',
+    createdAt: now,
+    updatedAt: now,
+    expiresAt: now + BOT_TTL_MS,
+    scoreId,
+    replayToken: replayToken || null,
+    mapToken: mapToken || null,
+    skinToken: skinToken || null,
+    scoreMeta,
+    beatmapInfo,
+    config: {
+      scoreId,
+      setId: resolvedSetId,
+      beatmapId: resolvedBeatmapId,
+      md5: md5 || undefined,
+      version: version || undefined,
+      replayToken: replayToken || undefined,
+      mapToken: mapToken || undefined,
+      skinToken: skinToken || undefined,
+      settings: renderSettings,
+      uploadResult: body.uploadResult !== false,
+    },
+  };
+  botJobs.set(jobId, job);
+
   const params = new URLSearchParams();
-  if (scoreId) params.set('scoreId', scoreId);
-  if (lookup.result?.beatmapset.id) params.set('setId', String(lookup.result.beatmapset.id));
-  else if (setId) params.set('setId', setId);
-  if (lookup.result?.beatmapId) params.set('beatmapId', String(lookup.result.beatmapId));
-  else if (beatmapId) params.set('beatmapId', beatmapId);
-
-  const rawMods = Array.isArray(body.mods) ? body.mods : [];
-  const mods = rawMods
-    .map((m) => String(m).trim().toUpperCase())
-    .filter((m) => VALID_MODS.has(m));
-  if (mods.length > 0) params.set('mods', mods.join(','));
-
-  if (body.includeIntro) params.set('intro', '1');
-  if (body.includeOutro) params.set('outro', '1');
-  if (body.showSliderEndCircles === false) params.set('noEndCircles', '1');
-  if (body.showComboNumbers === false) params.set('noNumbers', '1');
-  if (typeof body.playfieldSize === 'number' && Number.isFinite(body.playfieldSize)) {
-    const pf = Math.max(0.5, Math.min(1, body.playfieldSize));
-    params.set('playfieldSize', pf.toFixed(2));
-  }
-  const allowedFps = new Set([24, 30, 48, 60, 90, 120, 144, 240]);
-  const fps = typeof body.exportFps === 'number' && allowedFps.has(body.exportFps) ? body.exportFps : 60;
-  params.set('fps', String(fps));
-  const allowedRes = new Set([480, 720, 1080, 1440, 2160]);
-  const resH = typeof body.exportHeight === 'number' && allowedRes.has(body.exportHeight) ? body.exportHeight : 1080;
-  params.set('res', String(resH));
-  if (typeof body.exportBitrateMbps === 'number' && Number.isFinite(body.exportBitrateMbps)) {
-    const mbps = Math.max(2, Math.min(60, Math.round(body.exportBitrateMbps)));
-    params.set('bitrate', String(mbps));
-  }
-  if (body.exportBitrateMode === 'variable' || body.exportBitrateMode === 'constant') {
-    params.set('bitrateMode', body.exportBitrateMode);
-  }
-  if (body.exportKeyframeIntervalSec === 1 || body.exportKeyframeIntervalSec === 2 || body.exportKeyframeIntervalSec === 4) {
-    params.set('keyint', String(body.exportKeyframeIntervalSec));
-  }
-  if (
-    body.exportAudioBitrateKbps === 128 ||
-    body.exportAudioBitrateKbps === 192 ||
-    body.exportAudioBitrateKbps === 256 ||
-    body.exportAudioBitrateKbps === 320
-  ) {
-    params.set('audioBitrate', String(body.exportAudioBitrateKbps));
-  }
-  if (body.exportFormat === 'webm' || body.exportFormat === 'mp4') {
-    params.set('format', body.exportFormat);
-  }
-  if (body.spinnerStyle === 'modern' || body.spinnerStyle === 'classic') {
-    params.set('spinner', body.spinnerStyle);
-  }
-  if (body.exportEncoderSpeed === 'fast' || body.exportEncoderSpeed === 'quality') {
-    params.set('encoder', body.exportEncoderSpeed);
-  }
+  params.set('jobId', jobId);
+  params.set('workerToken', workerToken);
   params.set('autorun', '1');
   params.set('bot', '1');
 
@@ -1318,23 +2025,218 @@ app.post('/api/bot/prepare', async (req, res) => {
 
   res.json({
     ok: true,
+    jobId,
     scoreId,
     score: scoreMeta,
-    beatmap: lookup.result
-      ? {
-          setId: lookup.result.beatmapset.id,
-          beatmapId: lookup.result.beatmapId,
-          title: lookup.result.beatmapset.title,
-          artist: lookup.result.beatmapset.artist,
-          creator: lookup.result.beatmapset.creator,
-          matchedBy: lookup.result.matchedBy,
-          downloadOszPath: `/api/maps/download/${lookup.result.beatmapset.id}`,
-        }
-      : null,
+    beatmap: beatmapInfo,
     replayDownloadPath: scoreId ? `/api/replays/fetch?scoreId=${scoreId}` : null,
+    statusPath: `/api/bot/job/${jobId}`,
+    videoPath: `/api/bot/job/${jobId}/video`,
     renderPath,
     renderUrl,
+    expiresAt: job.expiresAt,
   });
+});
+
+app.get('/api/bot/job/:jobId', (req, res) => {
+  pruneBotStores();
+  const jobId = String(req.params.jobId ?? '').trim();
+  if (!UUID_RE.test(jobId)) {
+    res.status(400).json({ error: 'Некорректный jobId.' });
+    return;
+  }
+  const job = botJobs.get(jobId);
+  if (!job) {
+    res.status(404).json({ error: 'Задача рендера не найдена или истекла.' });
+    return;
+  }
+  if (!checkJobWorkerOrBotAuth(req, job)) {
+    res.status(401).json({ error: 'Нет доступа к задаче.' });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    jobId: job.jobId,
+    status: job.status,
+    progress: job.progress,
+    currentFrame: job.currentFrame,
+    totalFrames: job.totalFrames,
+    elapsedSec: job.elapsedSec,
+    etaSec: job.etaSec,
+    codecLabel: job.codecLabel,
+    score: job.scoreMeta,
+    beatmap: job.beatmapInfo,
+    replayInfo: job.replayInfo ?? null,
+    config: job.config,
+    resultAvailable: Boolean(job.resultBuffer),
+    resultFilename: job.resultFilename ?? null,
+    resultMime: job.resultMime ?? null,
+    resultSizeBytes: job.resultSizeBytes ?? null,
+    videoPath: job.resultBuffer ? `/api/bot/job/${job.jobId}/video` : null,
+    error: job.error ?? null,
+    updatedAt: job.updatedAt,
+    expiresAt: job.expiresAt,
+  });
+});
+
+app.post('/api/bot/job/:jobId/progress', (req, res) => {
+  const jobId = String(req.params.jobId ?? '').trim();
+  if (!UUID_RE.test(jobId)) {
+    res.status(400).json({ error: 'Некорректный jobId.' });
+    return;
+  }
+  const job = botJobs.get(jobId);
+  if (!job) {
+    res.status(404).json({ error: 'Задача не найдена.' });
+    return;
+  }
+  if (!checkJobWorkerOrBotAuth(req, job)) {
+    res.status(401).json({ error: 'Нет доступа к обновлению задачи.' });
+    return;
+  }
+
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const allowedStatuses = new Set(['queued', 'preparing', 'rendering', 'finalizing', 'done', 'error', 'cancelled']);
+  if (typeof body.status === 'string' && allowedStatuses.has(body.status)) {
+    job.status = body.status as BotJobRecord['status'];
+  }
+  const prog = clampFinite(body.progress, 0, 1);
+  if (prog !== undefined) job.progress = prog;
+  const curF = clampFinite(body.currentFrame, 0, 2_000_000);
+  if (curF !== undefined) job.currentFrame = Math.round(curF);
+  const totF = clampFinite(body.totalFrames, 0, 2_000_000);
+  if (totF !== undefined) job.totalFrames = Math.round(totF);
+  const el = clampFinite(body.elapsedSec, 0, 86400);
+  if (el !== undefined) job.elapsedSec = el;
+  const eta = clampFinite(body.etaSec, 0, 86400);
+  if (eta !== undefined) job.etaSec = eta;
+  if (typeof body.codecLabel === 'string') job.codecLabel = body.codecLabel.slice(0, 120);
+  if (typeof body.error === 'string') job.error = body.error.slice(0, 500);
+  if (body.replayInfo && typeof body.replayInfo === 'object') {
+    const ri = body.replayInfo as Record<string, unknown>;
+    job.replayInfo = {
+      playerName: typeof ri.playerName === 'string' ? ri.playerName.slice(0, 64) : undefined,
+      beatmapMd5: typeof ri.beatmapMd5 === 'string' ? ri.beatmapMd5.slice(0, 32) : undefined,
+      mods: Array.isArray(ri.mods) ? ri.mods.map((m) => String(m).slice(0, 8)).slice(0, 16) : undefined,
+    };
+  }
+  job.updatedAt = Date.now();
+  job.expiresAt = Math.max(job.expiresAt, job.updatedAt + BOT_TTL_MS);
+
+  res.json({ ok: true });
+});
+
+const botResultRawParser = express.raw({
+  limit: '160mb',
+  type: ['video/mp4', 'video/webm', 'application/octet-stream'],
+});
+
+app.post('/api/bot/job/:jobId/result', botResultRawParser, (req, res) => {
+  const jobId = String(req.params.jobId ?? '').trim();
+  if (!UUID_RE.test(jobId)) {
+    res.status(400).json({ error: 'Некорректный jobId.' });
+    return;
+  }
+  const job = botJobs.get(jobId);
+  if (!job) {
+    res.status(404).json({ error: 'Задача не найдена.' });
+    return;
+  }
+  if (!checkJobWorkerOrBotAuth(req, job)) {
+    res.status(401).json({ error: 'Нет доступа к загрузке результата.' });
+    return;
+  }
+  const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  if (buf.byteLength < 64 || buf.byteLength > MAX_BOT_VIDEO_RESULT_BYTES) {
+    res.status(400).json({ error: 'Некорректный размер итогового видео.' });
+    return;
+  }
+
+  const ct = String(req.headers['content-type'] ?? '').toLowerCase();
+  const isMp4 = ct.includes('mp4') || (buf.byteLength >= 8 && buf.subarray(4, 8).toString('ascii') === 'ftyp');
+  const isWebm = ct.includes('webm') || (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3);
+  if (!isMp4 && !isWebm) {
+    res.status(400).json({ error: 'Ожидается MP4 или WebM видеофайл.' });
+    return;
+  }
+
+  const mime = isMp4 ? 'video/mp4' : 'video/webm';
+  const rawHeader = String(req.headers['x-filename'] ?? '');
+  let rawName = rawHeader;
+  try {
+    rawName = decodeURIComponent(rawHeader);
+  } catch {
+    rawName = rawHeader;
+  }
+  const filename = sanitizeUploadFilename(rawName, `osudroid-${jobId.slice(0, 8)}.${isMp4 ? 'mp4' : 'webm'}`);
+
+  job.resultBuffer = buf;
+  job.resultMime = mime;
+  job.resultFilename = filename;
+  job.resultSizeBytes = buf.byteLength;
+  job.status = 'done';
+  job.progress = 1;
+  job.etaSec = 0;
+  job.updatedAt = Date.now();
+  job.expiresAt = Math.max(job.expiresAt, job.updatedAt + BOT_TTL_MS);
+  pruneBotStores();
+
+  res.json({
+    ok: true,
+    jobId,
+    videoPath: `/api/bot/job/${jobId}/video`,
+    sizeBytes: buf.byteLength,
+    filename,
+  });
+});
+
+app.get('/api/bot/job/:jobId/video', (req, res) => {
+  pruneBotStores();
+  const jobId = String(req.params.jobId ?? '').trim();
+  if (!UUID_RE.test(jobId)) {
+    res.status(400).json({ error: 'Некорректный jobId.' });
+    return;
+  }
+  const job = botJobs.get(jobId);
+  if (!job || !job.resultBuffer) {
+    res.status(404).json({ error: 'Готовое видео не найдено или ещё рендерится.' });
+    return;
+  }
+  if (!checkJobWorkerOrBotAuth(req, job)) {
+    res.status(401).json({ error: 'Нет доступа к видео.' });
+    return;
+  }
+
+  res.setHeader('Content-Type', job.resultMime || 'video/mp4');
+  res.setHeader('Content-Length', String(job.resultBuffer.byteLength));
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="${(job.resultFilename || 'replay.mp4').replace(/"/g, '')}"`,
+  );
+  res.send(job.resultBuffer);
+});
+
+app.delete('/api/bot/job/:jobId', (req, res) => {
+  const jobId = String(req.params.jobId ?? '').trim();
+  if (!UUID_RE.test(jobId)) {
+    res.status(400).json({ error: 'Некорректный jobId.' });
+    return;
+  }
+  const job = botJobs.get(jobId);
+  if (!job) {
+    res.status(404).json({ error: 'Задача не найдена.' });
+    return;
+  }
+  if (!checkJobWorkerOrBotAuth(req, job)) {
+    res.status(401).json({ error: 'Нет доступа.' });
+    return;
+  }
+  if (job.replayToken) botStagedFiles.delete(job.replayToken);
+  if (job.mapToken) botStagedFiles.delete(job.mapToken);
+  if (job.skinToken) botStagedFiles.delete(job.skinToken);
+  botJobs.delete(jobId);
+  res.json({ ok: true });
 });
 
 app.get('/api/assets/osudroid/list', async (_req, res) => {

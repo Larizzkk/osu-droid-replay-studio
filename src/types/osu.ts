@@ -49,6 +49,13 @@ export interface HitObject {
   // Computed in gameplay space after mods
   renderX?: number;
   renderY?: number;
+  // Immutable parsed geometry restored before applying RN/MR/FR/RV6 mods
+  origX?: number;
+  origY?: number;
+  origPath?: Vec2[];
+  origTicks?: Array<{ time: number; x: number; y: number; span: number }>;
+  // Per-object preempt override (e.g. ModFreezeFrame)
+  timePreemptOverride?: number;
   // Auto / Replay judgement annotation
   hitTime?: number;
   judgement?: 300 | 100 | 50 | 0;
@@ -157,7 +164,83 @@ export enum ModBit {
   PF = 1 << 14,
 }
 
-export type ModKey = 'AT' | 'HD' | 'HR' | 'DT' | 'NC' | 'EZ' | 'HT' | 'FL' | 'NF';
+export type ModKey =
+  | 'AT'
+  | 'HD'
+  | 'HR'
+  | 'DT'
+  | 'NC'
+  | 'EZ'
+  | 'HT'
+  | 'FL'
+  | 'NF'
+  | 'PR'
+  | 'SD'
+  | 'PF'
+  | 'RX'
+  | 'AP'
+  | 'SC'
+  | 'RE'
+  | 'DA'
+  | 'CS'
+  | 'MR'
+  | 'V2'
+  | 'FR'
+  | 'RN'
+  | 'MU'
+  | 'WU'
+  | 'WD'
+  | 'SY'
+  | 'TC'
+  | 'AD'
+  | 'RV6'
+  | 'BR';
+
+export type ApproachDifferentStyle =
+  | 'Linear'
+  | 'Gravity'
+  | 'InOut1'
+  | 'InOut2'
+  | 'Accelerate1'
+  | 'Accelerate2'
+  | 'Accelerate3'
+  | 'Decelerate1'
+  | 'Decelerate2'
+  | 'Decelerate3'
+  | 'BounceIn'
+  | 'BounceOut'
+  | 'BounceInOut';
+
+export type MirrorMode = 'horizontal' | 'vertical' | 'both';
+
+export interface ModSettingsConfig {
+  customSpeed?: number; // ModCustomSpeed (0.50..2.00)
+  daCS?: number | null; // ModDifficultyAdjust
+  daAR?: number | null;
+  daOD?: number | null;
+  daHP?: number | null;
+  mirrorMode?: MirrorMode; // ModMirror
+  hdOnlyFadeApproach?: boolean; // ModHidden.onlyFadeApproachCircles
+  flFollowDelay?: number; // ModFlashlight (0.12..1.20s)
+  flSizeMultiplier?: number; // ModFlashlight (0.5..2.0x)
+  flComboBasedSize?: boolean; // ModFlashlight
+  adScale?: number; // ModApproachDifferent (1.5..10.0)
+  adStyle?: ApproachDifferentStyle; // ModApproachDifferent
+  wuInitialRate?: number; // ModWindUp
+  wuFinalRate?: number;
+  wdInitialRate?: number; // ModWindDown
+  wdFinalRate?: number;
+  mutedInverse?: boolean; // ModMuted
+  mutedComboCount?: number;
+  mutedAffectsHitSounds?: boolean;
+  randomSeed?: number | null; // ModRandom
+  randomAngleSharpness?: number;
+  showFirstApproachCircle?: boolean; // Config.isShowFirstApproachCircle
+  brSpinSpeed?: number; // Barrel Roll RPM (0.1..4.0)
+  brDirection?: 'cw' | 'ccw'; // Barrel Roll direction
+}
+
+export type AutoPlayStyle = 'linear' | 'flower' | 'circular' | 'axis' | 'momentum' | 'pippi';
 
 export interface ReplayCursorFrame {
   time: number; // ms
@@ -192,6 +275,7 @@ export interface ReplayData {
   scoreId?: string;
   timestamp: number;
   mods: ModKey[];
+  modSettings?: ModSettingsConfig;
   stats: ReplayHitStats;
   frames: ReplayCursorFrame[]; // sorted by time
   pointerCount: number;
@@ -323,15 +407,36 @@ export interface RenderSettings {
   showAimErrorMeter?: boolean;
   showLinearProgress?: boolean;
   showLeaderboard?: boolean;
-  showBackButton?: boolean;
   showStrainOverlay: boolean;
   showFollowPoints: boolean;
   showHitBursts: boolean;
   snakingSliders: boolean;
+  // osu!droid+ customizable visual, cursor & danser features
+  backgroundBlur?: boolean;
+  parallaxEnabled?: boolean;
+  parallaxStrength?: number; // 0..1 (default 0.35)
+  trianglesEnabled?: boolean;
+  triangleDensity?: number; // 0.3..3.0 (default 1.0)
+  triangleScale?: number; // 0.4..2.2 (default 1.0)
+  triangleSpeed?: number; // 0.4..2.5 (default 1.0)
+  kiaiFlash?: boolean;
+  kiaiFlashBrightness?: number; // 0.05..0.60 (default 0.20)
+  kiaiParticles?: boolean;
+  hitCirclePulse?: boolean;
+  shaderEffects?: boolean;
+  bloomIntensity?: number; // 0.04..0.35 (default 0.12)
+  cursorSquashStretch?: boolean;
+  cursorDirectionalBlur?: boolean;
+  cursorRipple?: boolean;
+  automaticCursorSizing?: boolean;
+  autoPlayStyle?: AutoPlayStyle;
+  mandalaMirrors?: number; // 0..8
+  breakOverlayStyle?: 'lazer' | 'classic';
   musicVolume: number; // 0..1
   hitsoundVolume: number; // 0..1
   playbackRate: number; // 0.25..2.0
   mods: ModKey[];
+  modSettings?: ModSettingsConfig;
   useReplay: boolean; // if false or no replay, uses optimized Auto bot
   // Export settings
   exportWidth: number;

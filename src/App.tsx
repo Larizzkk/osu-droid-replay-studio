@@ -5,7 +5,7 @@ import {
   Film,
   Play,
   Pause,
-  Sparkles,
+  Disc3,
   RefreshCw,
   Square,
   User,
@@ -13,7 +13,9 @@ import {
 import { AudioEngine } from './engine/audioEngine';
 import {
   buildBeatmapFromOsz,
+  calculateBaseTrackRate,
   computeDifficulty,
+  computeMutedModScale,
   createDemoBeatmap,
   parseOsuBeatmap,
   unpackOsz,
@@ -40,6 +42,7 @@ import { TimelineBar, formatTimeMs } from './components/TimelineBar';
 import type {
   ActiveSidebarTab,
   ActivityTask,
+  AutoPlayStyle,
   BeatmapData,
   BeatmapDiffOption,
   MirrorBeatmapSet,
@@ -53,7 +56,38 @@ import type {
   StoredSkinMeta,
 } from './types/osu';
 
-const VALID_MOD_SET = new Set<ModKey>(['AT', 'HD', 'HR', 'DT', 'NC', 'EZ', 'HT', 'FL', 'NF']);
+const VALID_MOD_SET = new Set<ModKey>([
+  'AT',
+  'HD',
+  'HR',
+  'DT',
+  'NC',
+  'EZ',
+  'HT',
+  'FL',
+  'NF',
+  'PR',
+  'SD',
+  'PF',
+  'RX',
+  'AP',
+  'SC',
+  'RE',
+  'DA',
+  'CS',
+  'MR',
+  'V2',
+  'FR',
+  'RN',
+  'MU',
+  'WU',
+  'WD',
+  'SY',
+  'TC',
+  'AD',
+  'RV6',
+  'BR',
+]);
 
 const STORAGE_SETTINGS_KEY = 'osudroid_studio_settings_v1';
 const STORAGE_SKIN_ID_KEY = 'osudroid_studio_skin_id_v1';
@@ -83,15 +117,55 @@ const DEFAULT_SETTINGS: RenderSettings = {
   showAimErrorMeter: false,
   showLinearProgress: false,
   showLeaderboard: false,
-  showBackButton: false,
   showStrainOverlay: true,
   showFollowPoints: true,
   showHitBursts: true,
   snakingSliders: true,
+  backgroundBlur: false,
+  parallaxEnabled: true,
+  parallaxStrength: 0.35,
+  trianglesEnabled: true,
+  triangleDensity: 1.0,
+  triangleScale: 1.0,
+  triangleSpeed: 1.0,
+  kiaiFlash: true,
+  kiaiFlashBrightness: 0.2,
+  kiaiParticles: true,
+  hitCirclePulse: true,
+  shaderEffects: false,
+  bloomIntensity: 0.12,
+  cursorSquashStretch: true,
+  cursorDirectionalBlur: false,
+  cursorRipple: false,
+  automaticCursorSizing: false,
+  autoPlayStyle: 'linear',
+  mandalaMirrors: 0,
+  breakOverlayStyle: 'lazer',
   musicVolume: 0.65,
   hitsoundVolume: 0.75,
   playbackRate: 1.0,
   mods: [],
+  modSettings: {
+    customSpeed: 1.0,
+    mirrorMode: 'horizontal',
+    flFollowDelay: 0.12,
+    flSizeMultiplier: 1.0,
+    flComboBasedSize: true,
+    adScale: 3.0,
+    adStyle: 'Gravity',
+    wuInitialRate: 1.0,
+    wuFinalRate: 1.5,
+    wdInitialRate: 1.0,
+    wdFinalRate: 0.75,
+    mutedInverse: false,
+    mutedComboCount: 100,
+    mutedAffectsHitSounds: false,
+    randomSeed: 1337,
+    randomAngleSharpness: 7,
+    showFirstApproachCircle: true,
+    brSpinSpeed: 0.5,
+    brDirection: 'cw',
+  },
   useReplay: true,
   exportWidth: 1920,
   exportHeight: 1080,
@@ -160,6 +234,15 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException
     ? err.name === 'AbortError'
     : err instanceof Error && err.name === 'AbortError';
+}
+
+function safeDecodeHeaderFilename(raw: string | null, fallback: string): string {
+  if (!raw) return fallback;
+  try {
+    return decodeURIComponent(raw) || fallback;
+  } catch {
+    return raw || fallback;
+  }
 }
 
 export default function App() {
@@ -246,6 +329,20 @@ export default function App() {
   const isPlayingRef = useRef(isPlaying);
   const currentTimeRef = useRef(currentTimeMs);
   const botTriggeredDownloadUrlRef = useRef<string | null>(null);
+  const botJobRef = useRef<{
+    jobId: string;
+    workerToken: string;
+    uploadResult: boolean;
+    lastSentAt: number;
+    lastStatus: string;
+    uploadedUrl?: string;
+    uploadPending?: boolean;
+    uploadDone?: boolean;
+    uploadError?: string;
+  } | null>(null);
+  const handleStartExportRef = useRef<(() => Promise<void>) | null>(null);
+  const handleCancelExportRef = useRef<(() => void) | null>(null);
+  const [botMetaVersion, setBotMetaVersion] = useState(0);
 
   settingsRef.current = settings;
   beatmapRef.current = beatmap;
@@ -425,6 +522,7 @@ export default function App() {
     return () => {
       cancelled = true;
       audio.dispose();
+      renderer.dispose();
       exportAbortRef.current?.abort();
       skinAbortRef.current?.abort();
       searchAbortRef.current?.abort();
@@ -490,17 +588,20 @@ export default function App() {
       if (patch.musicVolume !== undefined || patch.hitsoundVolume !== undefined) {
         audioRef.current?.setVolumes(next.musicVolume, next.hitsoundVolume);
       }
-      if (patch.playbackRate !== undefined || patch.mods !== undefined) {
-        const modSpeed =
-          next.mods.includes('DT') || next.mods.includes('NC')
-            ? 1.5
-            : next.mods.includes('HT')
-              ? 0.75
-              : 1.0;
+      if (
+        patch.playbackRate !== undefined ||
+        patch.mods !== undefined ||
+        patch.modSettings !== undefined
+      ) {
+        const modSpeed = calculateBaseTrackRate(next.mods, next.modSettings);
         audioRef.current?.setPlaybackRate(next.playbackRate * modSpeed);
+      }
+      if (patch.mods !== undefined && !next.mods.includes('MU')) {
+        audioRef.current?.setDynamicModVolume(1, 1);
       }
       if (
         patch.mods !== undefined ||
+        patch.modSettings !== undefined ||
         patch.useReplay !== undefined ||
         patch.circleSizeMode !== undefined
       ) {
@@ -530,13 +631,9 @@ export default function App() {
       if (musicDur > map.metadata.duration) {
         map.metadata.duration = musicDur;
       }
-      const modSpeed =
-        settingsRef.current.mods.includes('DT') || settingsRef.current.mods.includes('NC')
-          ? 1.5
-          : settingsRef.current.mods.includes('HT')
-            ? 0.75
-            : 1.0;
+      const modSpeed = calculateBaseTrackRate(settingsRef.current.mods, settingsRef.current.modSettings);
       audioRef.current.setVolumes(settingsRef.current.musicVolume, settingsRef.current.hitsoundVolume);
+      audioRef.current.setDynamicModVolume(1, 1);
       audioRef.current.setPlaybackRate(settingsRef.current.playbackRate * modSpeed);
     }
 
@@ -869,14 +966,19 @@ export default function App() {
         rendererRef.current?.setPlayerAvatarUrl(avatar);
 
         const nextMods = parsed.mods.length > 0 ? parsed.mods : settingsRef.current.mods;
+        const nextModSettings = parsed.modSettings
+          ? { ...(DEFAULT_SETTINGS.modSettings ?? {}), ...parsed.modSettings }
+          : settingsRef.current.modSettings;
         rendererRef.current?.setReplay(parsed, {
           ...settingsRef.current,
           useReplay: true,
           mods: nextMods,
+          modSettings: nextModSettings,
         });
         updateSettings({
           useReplay: true,
           ...(parsed.mods.length > 0 ? { mods: parsed.mods } : {}),
+          ...(parsed.modSettings ? { modSettings: nextModSettings } : {}),
         });
         flashNotice(`Загружен реплей: ${parsed.playerName}`);
         await autoFindMapForReplay(parsed, mergedMeta.beatmapId);
@@ -1041,12 +1143,20 @@ export default function App() {
         playerAvatarUrlRef.current = undefined;
         rendererRef.current?.setPlayerAvatarUrl(undefined);
         const nextMods = parsed.mods.length > 0 ? parsed.mods : settingsRef.current.mods;
+        const nextModSettings = parsed.modSettings
+          ? { ...(DEFAULT_SETTINGS.modSettings ?? {}), ...parsed.modSettings }
+          : settingsRef.current.modSettings;
         rendererRef.current?.setReplay(parsed, {
           ...settingsRef.current,
           useReplay: true,
           mods: nextMods,
+          modSettings: nextModSettings,
         });
-        updateSettings({ useReplay: true, mods: nextMods });
+        updateSettings({
+          useReplay: true,
+          mods: nextMods,
+          ...(parsed.modSettings ? { modSettings: nextModSettings } : {}),
+        });
         flashNotice(`Реплей: ${parsed.playerName}`);
         await autoFindMapForReplay(parsed);
       } catch (err) {
@@ -1270,6 +1380,9 @@ export default function App() {
     }
   }, [renderJob.outputUrl]);
 
+  handleStartExportRef.current = handleStartExport;
+  handleCancelExportRef.current = handleCancelExport;
+
   const handleDrop = useCallback(
     async (e: React.DragEvent<HTMLDivElement>) => {
       e.preventDefault();
@@ -1378,7 +1491,18 @@ export default function App() {
           dirtyRef.current = false;
         }
 
-        renderer.renderFrame(ctx, w, h, tMs, settingsRef.current);
+        const renderedState = renderer.renderFrame(ctx, w, h, tMs, settingsRef.current);
+        if (playing && audio) {
+          if (settingsRef.current.mods.includes('MU')) {
+            const { musicScale, sfxScale } = computeMutedModScale(
+              renderedState.combo,
+              settingsRef.current.modSettings,
+            );
+            audio.setDynamicModVolume(musicScale, sfxScale);
+          } else {
+            audio.setDynamicModVolume(1, 1);
+          }
+        }
       }
 
       rafId = requestAnimationFrame(frame);
@@ -1591,111 +1715,457 @@ export default function App() {
     [updateSettings],
   );
 
-  // Bot URL query bootstrap (?scoreId=...&intro=1&outro=1&autorun=1&bot=1)
+  // Bot URL query & staged job bootstrap (?jobId=...&workerToken=... or ?scoreId=...&autorun=1&bot=1)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (!params.toString()) return;
 
-    const patch: Partial<RenderSettings> = {};
-    const modsParam = params.get('mods');
-    if (modsParam) {
-      patch.mods = modsParam
-        .split(',')
-        .map((m) => m.trim().toUpperCase() as ModKey)
-        .filter((m) => VALID_MOD_SET.has(m));
-    }
-    const introParam = params.get('intro');
-    if (introParam === '1' || introParam === 'true') patch.includeIntro = true;
-    else if (introParam === '0' || introParam === 'false') patch.includeIntro = false;
-
-    const outroParam = params.get('outro');
-    if (outroParam === '1' || outroParam === 'true') patch.includeOutro = true;
-    else if (outroParam === '0' || outroParam === 'false') patch.includeOutro = false;
-
-    if (params.get('noEndCircles') === '1') patch.showSliderEndCircles = false;
-    if (params.get('noNumbers') === '1') patch.showComboNumbers = false;
-
-    const pfSize = Number(params.get('playfieldSize'));
-    if (Number.isFinite(pfSize) && pfSize >= 0.5 && pfSize <= 1.0) {
-      patch.playfieldSize = pfSize;
-    }
-    const csMode = params.get('csMode');
-    if (csMode === 'droid' || csMode === 'standard') patch.circleSizeMode = csMode;
-    const spinnerParam = params.get('spinner');
-    if (spinnerParam === 'modern' || spinnerParam === 'classic') patch.spinnerStyle = spinnerParam;
-    const encoderParam = params.get('encoder');
-    if (encoderParam === 'fast' || encoderParam === 'quality') patch.exportEncoderSpeed = encoderParam;
-
-    const fpsParam = Number(params.get('fps'));
-    if (
-      fpsParam === 24 ||
-      fpsParam === 30 ||
-      fpsParam === 48 ||
-      fpsParam === 60 ||
-      fpsParam === 90 ||
-      fpsParam === 120 ||
-      fpsParam === 144 ||
-      fpsParam === 240
-    ) {
-      patch.exportFps = fpsParam;
-    }
-
-    const resParam = Number(params.get('res'));
-    if (
-      resParam === 480 ||
-      resParam === 720 ||
-      resParam === 1080 ||
-      resParam === 1440 ||
-      resParam === 2160
-    ) {
-      patch.exportHeight = resParam;
-      patch.exportWidth = Math.round((resParam * 16) / 9);
-    }
-
-    const bitrateParam = Number(params.get('bitrate'));
-    if (Number.isFinite(bitrateParam) && bitrateParam >= 2 && bitrateParam <= 60) {
-      patch.exportBitrateMbps = Math.round(bitrateParam);
-      patch.exportQualityPreset = 'custom';
-    }
-    const brModeParam = params.get('bitrateMode');
-    if (brModeParam === 'variable' || brModeParam === 'constant') {
-      patch.exportBitrateMode = brModeParam;
-    }
-    const keyIntParam = Number(params.get('keyint'));
-    if (keyIntParam === 1 || keyIntParam === 2 || keyIntParam === 4) {
-      patch.exportKeyframeIntervalSec = keyIntParam;
-    }
-    const audioBrParam = Number(params.get('audioBitrate'));
-    if (
-      audioBrParam === 128 ||
-      audioBrParam === 192 ||
-      audioBrParam === 256 ||
-      audioBrParam === 320
-    ) {
-      patch.exportAudioBitrateKbps = audioBrParam;
-    }
-    const fmt = params.get('format');
-    if (fmt === 'auto' || fmt === 'mp4' || fmt === 'webm') patch.exportFormat = fmt;
-
-    if (Object.keys(patch).length > 0) {
-      updateSettings(patch);
-    }
-
-    const scoreIdParam = params.get('scoreId');
-    const setIdParam = params.get('setId');
-    const beatmapIdParam = params.get('beatmapId');
+    const jobIdParam = params.get('jobId')?.trim() || '';
+    const workerTokenParam = params.get('workerToken')?.trim() || '';
     const autorun = params.get('autorun') === '1' || params.get('autorun') === 'true';
 
     let cancelled = false;
     void (async () => {
-      if (scoreIdParam) {
+      interface BotJobBootstrapConfig {
+        scoreId?: string | null;
+        setId?: number;
+        beatmapId?: number;
+        md5?: string;
+        version?: string;
+        replayToken?: string;
+        mapToken?: string;
+        skinToken?: string;
+        settings?: Partial<RenderSettings>;
+        uploadResult?: boolean;
+      }
+
+      let jobConfig: BotJobBootstrapConfig | null = null;
+      if (jobIdParam) {
+        try {
+          const jobUrl = `/api/bot/job/${encodeURIComponent(jobIdParam)}${
+            workerTokenParam ? `?workerToken=${encodeURIComponent(workerTokenParam)}` : ''
+          }`;
+          const jobRes = await fetch(jobUrl);
+          if (jobRes.ok) {
+            const jobJson = (await jobRes.json()) as { config?: BotJobBootstrapConfig };
+            jobConfig = jobJson.config ?? {};
+            botJobRef.current = {
+              jobId: jobIdParam,
+              workerToken: workerTokenParam,
+              uploadResult: jobConfig.uploadResult !== false,
+              lastSentAt: 0,
+              lastStatus: 'queued',
+            };
+            void fetch(`/api/bot/job/${encodeURIComponent(jobIdParam)}/progress`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(workerTokenParam ? { 'X-Worker-Token': workerTokenParam } : {}),
+              },
+              body: JSON.stringify({ status: 'preparing', progress: 0.01 }),
+            }).catch(() => {});
+          }
+        } catch {
+          // ignore job fetch errors; fall back to direct query params
+        }
+      }
+
+      if (cancelled) return;
+
+      const patch: Partial<RenderSettings> = {};
+      if (jobConfig?.settings && typeof jobConfig.settings === 'object') {
+        Object.assign(patch, jobConfig.settings);
+        if (jobConfig.settings.modSettings) {
+          patch.modSettings = {
+            ...(DEFAULT_SETTINGS.modSettings ?? {}),
+            ...settingsRef.current.modSettings,
+            ...jobConfig.settings.modSettings,
+          };
+        }
+      }
+
+      const presetParam = params.get('preset')?.toLowerCase();
+      if (presetParam === 'telegram' || presetParam === 'compact') {
+        Object.assign(patch, {
+          exportQualityPreset: 'compact' as const,
+          exportHeight: 720,
+          exportWidth: 1280,
+          exportFps: 60 as const,
+          exportBitrateMbps: 8,
+          exportBitrateMode: 'variable' as const,
+          exportAudioBitrateKbps: 128 as const,
+          exportEncoderSpeed: 'fast' as const,
+        });
+      } else if (presetParam === 'balanced') {
+        Object.assign(patch, {
+          exportQualityPreset: 'balanced' as const,
+          exportHeight: 1080,
+          exportWidth: 1920,
+          exportFps: 60 as const,
+          exportBitrateMbps: 18,
+          exportBitrateMode: 'variable' as const,
+          exportAudioBitrateKbps: 192 as const,
+        });
+      } else if (presetParam === 'high') {
+        Object.assign(patch, {
+          exportQualityPreset: 'high' as const,
+          exportHeight: 1080,
+          exportWidth: 1920,
+          exportFps: 60 as const,
+          exportBitrateMbps: 30,
+          exportAudioBitrateKbps: 256 as const,
+        });
+      } else if (presetParam === 'ultra') {
+        Object.assign(patch, {
+          exportQualityPreset: 'ultra' as const,
+          exportHeight: 1440,
+          exportWidth: 2560,
+          exportFps: 120 as const,
+          exportBitrateMbps: 48,
+          exportAudioBitrateKbps: 320 as const,
+        });
+      }
+
+      const modsParam = params.get('mods');
+      if (modsParam !== null) {
+        patch.mods = modsParam
+          .split(',')
+          .map((m) => m.trim().toUpperCase() as ModKey)
+          .filter((m) => VALID_MOD_SET.has(m));
+      }
+      const botModSettings = {
+        ...(DEFAULT_SETTINGS.modSettings ?? {}),
+        ...(patch.modSettings ?? {}),
+      };
+      let hasBotModSettings = Boolean(patch.modSettings);
+      const customSpeedParam = Number(params.get('customSpeed'));
+      if (Number.isFinite(customSpeedParam) && customSpeedParam >= 0.4 && customSpeedParam <= 2.5) {
+        botModSettings.customSpeed = customSpeedParam;
+        hasBotModSettings = true;
+      }
+      const mirrorParam = params.get('mirrorMode');
+      if (mirrorParam === 'horizontal' || mirrorParam === 'vertical' || mirrorParam === 'both') {
+        botModSettings.mirrorMode = mirrorParam;
+        hasBotModSettings = true;
+      }
+      for (const key of ['daCS', 'daAR', 'daOD', 'daHP'] as const) {
+        const rawVal = params.get(key);
+        if (rawVal !== null) {
+          const num = Number(rawVal);
+          if (Number.isFinite(num)) {
+            botModSettings[key] = num;
+            hasBotModSettings = true;
+          }
+        }
+      }
+      if (hasBotModSettings) {
+        patch.modSettings = botModSettings;
+      }
+
+      const parseBool = (key: string): boolean | undefined => {
+        const v = params.get(key);
+        if (v === '1' || v === 'true') return true;
+        if (v === '0' || v === 'false') return false;
+        return undefined;
+      };
+      const boolParamMap: Array<[string, keyof RenderSettings]> = [
+        ['intro', 'includeIntro'],
+        ['outro', 'includeOutro'],
+        ['hud', 'showHud'],
+        ['keyOverlay', 'showKeyOverlay'],
+        ['hitError', 'showHitErrorBar'],
+        ['ur', 'showUrCounter'],
+        ['pp', 'showPpCounter'],
+        ['hitCounters', 'showHitCounters'],
+        ['speedCounters', 'showSpeedCounters'],
+        ['colorError', 'showColorHitErrorMeter'],
+        ['aimError', 'showAimErrorMeter'],
+        ['linearProgress', 'showLinearProgress'],
+        ['leaderboard', 'showLeaderboard'],
+        ['strain', 'showStrainOverlay'],
+        ['followPoints', 'showFollowPoints'],
+        ['hitBursts', 'showHitBursts'],
+        ['snaking', 'snakingSliders'],
+        ['parallax', 'parallaxEnabled'],
+        ['triangles', 'trianglesEnabled'],
+        ['bloom', 'shaderEffects'],
+        ['blur', 'backgroundBlur'],
+        ['useReplay', 'useReplay'],
+      ];
+      for (const [qKey, sKey] of boolParamMap) {
+        const parsed = parseBool(qKey);
+        if (parsed !== undefined) {
+          (patch as Record<string, unknown>)[sKey] = parsed;
+        }
+      }
+      if (params.get('noEndCircles') === '1') patch.showSliderEndCircles = false;
+      if (params.get('noNumbers') === '1') patch.showComboNumbers = false;
+
+      const pfSize = Number(params.get('playfieldSize'));
+      if (Number.isFinite(pfSize) && pfSize >= 0.5 && pfSize <= 1.0) {
+        patch.playfieldSize = pfSize;
+      }
+      const vPos = Number(params.get('verticalPos'));
+      if (Number.isFinite(vPos) && vPos >= 0 && vPos <= 1.0) {
+        patch.playfieldVerticalPos = vPos;
+      }
+      const dimParam = Number(params.get('dim'));
+      if (Number.isFinite(dimParam) && dimParam >= 0 && dimParam <= 1.0) {
+        patch.backgroundDim = dimParam;
+      }
+      const musicVol = Number(params.get('musicVol'));
+      if (Number.isFinite(musicVol) && musicVol >= 0 && musicVol <= 1.0) {
+        patch.musicVolume = musicVol;
+      }
+      const sfxVol = Number(params.get('sfxVol'));
+      if (Number.isFinite(sfxVol) && sfxVol >= 0 && sfxVol <= 1.0) {
+        patch.hitsoundVolume = sfxVol;
+      }
+      const playbackRate = Number(params.get('playbackRate'));
+      if (Number.isFinite(playbackRate) && playbackRate >= 0.25 && playbackRate <= 2.5) {
+        patch.playbackRate = playbackRate;
+      }
+      const csMode = params.get('csMode');
+      if (csMode === 'droid' || csMode === 'standard') patch.circleSizeMode = csMode;
+      const spinnerParam = params.get('spinner');
+      if (spinnerParam === 'modern' || spinnerParam === 'classic') patch.spinnerStyle = spinnerParam;
+      const encoderParam = params.get('encoder');
+      if (encoderParam === 'fast' || encoderParam === 'quality') patch.exportEncoderSpeed = encoderParam;
+
+      const fpsParam = Number(params.get('fps'));
+      if (
+        fpsParam === 24 ||
+        fpsParam === 30 ||
+        fpsParam === 48 ||
+        fpsParam === 60 ||
+        fpsParam === 90 ||
+        fpsParam === 120 ||
+        fpsParam === 144 ||
+        fpsParam === 240
+      ) {
+        patch.exportFps = fpsParam;
+      }
+
+      const resParam = Number(params.get('res'));
+      if (
+        resParam === 480 ||
+        resParam === 720 ||
+        resParam === 1080 ||
+        resParam === 1440 ||
+        resParam === 2160
+      ) {
+        patch.exportHeight = resParam;
+        patch.exportWidth = Math.round((resParam * 16) / 9);
+      }
+
+      const bitrateParam = Number(params.get('bitrate'));
+      if (Number.isFinite(bitrateParam) && bitrateParam >= 2 && bitrateParam <= 60) {
+        patch.exportBitrateMbps = Math.round(bitrateParam);
+        patch.exportQualityPreset = 'custom';
+      }
+      const brModeParam = params.get('bitrateMode');
+      if (brModeParam === 'variable' || brModeParam === 'constant') {
+        patch.exportBitrateMode = brModeParam;
+      }
+      const keyIntParam = Number(params.get('keyint'));
+      if (keyIntParam === 1 || keyIntParam === 2 || keyIntParam === 4) {
+        patch.exportKeyframeIntervalSec = keyIntParam;
+      }
+      const audioBrParam = Number(params.get('audioBitrate'));
+      if (
+        audioBrParam === 128 ||
+        audioBrParam === 192 ||
+        audioBrParam === 256 ||
+        audioBrParam === 320
+      ) {
+        patch.exportAudioBitrateKbps = audioBrParam;
+      }
+      const fmt = params.get('format');
+      if (fmt === 'auto' || fmt === 'mp4' || fmt === 'webm') patch.exportFormat = fmt;
+      const aspect = params.get('aspect');
+      if (aspect === '16:9' || aspect === '4:3' || aspect === '9:16') patch.exportAspect = aspect;
+
+      const danceParam = params.get('dance') as AutoPlayStyle | null;
+      if (
+        danceParam === 'linear' ||
+        danceParam === 'flower' ||
+        danceParam === 'circular' ||
+        danceParam === 'axis' ||
+        danceParam === 'momentum' ||
+        danceParam === 'pippi'
+      ) {
+        patch.autoPlayStyle = danceParam;
+      }
+      const mandalaParam = Number(params.get('mandala'));
+      if (Number.isFinite(mandalaParam) && mandalaParam >= 0 && mandalaParam <= 8) {
+        patch.mandalaMirrors = mandalaParam === 1 ? 2 : Math.round(mandalaParam);
+      }
+      const breakParam = params.get('break');
+      if (breakParam === 'lazer' || breakParam === 'classic') patch.breakOverlayStyle = breakParam;
+
+      const explicitModsOverride = patch.mods;
+      const explicitModSettingsOverride = patch.modSettings;
+      const explicitUseReplayOverride = patch.useReplay;
+
+      if (Object.keys(patch).length > 0) {
+        settingsRef.current = { ...settingsRef.current, ...patch };
+        updateSettings(patch);
+      }
+
+      const fileAuthQs =
+        jobIdParam && workerTokenParam
+          ? `?jobId=${encodeURIComponent(jobIdParam)}&workerToken=${encodeURIComponent(workerTokenParam)}`
+          : '';
+
+      const skinToken = jobConfig?.skinToken || params.get('skinToken') || '';
+      if (skinToken) {
+        skinAbortRef.current?.abort();
+        skinLoadPromiseRef.current = null;
+        try {
+          const sRes = await fetch(`/api/bot/file/${encodeURIComponent(skinToken)}${fileAuthQs}`);
+          if (sRes.ok && !cancelled) {
+            const skinName = safeDecodeHeaderFilename(sRes.headers.get('X-Filename'), 'bot-skin.osk');
+            const sBytes = await sRes.arrayBuffer();
+            const skinFile = new File([sBytes], skinName, { type: 'application/zip' });
+            const customSkin = await importCustomSkinZip(skinFile, () => {});
+            if (!cancelled) {
+              await applySkin(customSkin);
+            }
+          }
+        } catch {
+          // keep default/official skin if custom staged skin failed
+        }
+      }
+
+      const replayToken = jobConfig?.replayToken || params.get('replayToken') || '';
+      const scoreIdParam = jobConfig?.scoreId || params.get('scoreId') || '';
+      const setIdParam = jobConfig?.setId ? String(jobConfig.setId) : params.get('setId') || '';
+      const beatmapIdParam = jobConfig?.beatmapId ? String(jobConfig.beatmapId) : params.get('beatmapId') || '';
+      const mapToken = jobConfig?.mapToken || params.get('mapToken') || '';
+
+      if (replayToken && !cancelled) {
+        try {
+          const rRes = await fetch(`/api/bot/file/${encodeURIComponent(replayToken)}${fileAuthQs}`);
+          if (rRes.ok && !cancelled) {
+            const replayName = safeDecodeHeaderFilename(rRes.headers.get('X-Filename'), 'replay.odr');
+            const rBytes = new Uint8Array(await rRes.arrayBuffer());
+            const parsed = parseReplayFile(rBytes, replayName);
+            setReplay(parsed);
+            replayRef.current = parsed;
+            const nextMods =
+              explicitModsOverride ??
+              (parsed.mods.length > 0 ? parsed.mods : settingsRef.current.mods);
+            const nextModSettings = explicitModSettingsOverride
+              ? explicitModSettingsOverride
+              : parsed.modSettings
+                ? { ...(DEFAULT_SETTINGS.modSettings ?? {}), ...parsed.modSettings }
+                : settingsRef.current.modSettings;
+            const nextUseReplay = explicitUseReplayOverride ?? true;
+            const modPatch: Partial<RenderSettings> = {
+              useReplay: nextUseReplay,
+              mods: nextMods,
+              modSettings: nextModSettings,
+            };
+            settingsRef.current = { ...settingsRef.current, ...modPatch };
+            rendererRef.current?.setReplay(parsed, settingsRef.current);
+            updateSettings(modPatch);
+            if (botJobRef.current) {
+              void fetch(`/api/bot/job/${encodeURIComponent(botJobRef.current.jobId)}/progress`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(botJobRef.current.workerToken
+                    ? { 'X-Worker-Token': botJobRef.current.workerToken }
+                    : {}),
+                },
+                body: JSON.stringify({
+                  replayInfo: {
+                    playerName: parsed.playerName,
+                    beatmapMd5: parsed.beatmapMd5,
+                    mods: parsed.mods,
+                  },
+                }),
+              }).catch(() => {});
+            }
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setReplayError(err instanceof Error ? err.message : 'Ошибка загрузки файла реплея.');
+          }
+        }
+      } else if (scoreIdParam && !cancelled) {
         setReplayLookupInput(scoreIdParam);
         setActiveTab('replay');
         await loadReplayByScoreInput(scoreIdParam, {
           beatmapId: beatmapIdParam ? Number(beatmapIdParam) : undefined,
         });
+        if ((explicitModsOverride !== undefined || explicitUseReplayOverride !== undefined) && !cancelled) {
+          const overridePatch: Partial<RenderSettings> = {
+            ...(explicitModsOverride !== undefined ? { mods: explicitModsOverride } : {}),
+            ...(explicitModSettingsOverride !== undefined
+              ? { modSettings: explicitModSettingsOverride }
+              : {}),
+            ...(explicitUseReplayOverride !== undefined
+              ? { useReplay: explicitUseReplayOverride }
+              : {}),
+          };
+          settingsRef.current = { ...settingsRef.current, ...overridePatch };
+          updateSettings(overridePatch);
+          if (replayRef.current) {
+            rendererRef.current?.setReplay(replayRef.current, settingsRef.current);
+          }
+        }
       }
-      if (!cancelled && !beatmapRef.current && (setIdParam || beatmapIdParam)) {
+
+      if (mapToken && !cancelled) {
+        try {
+          const mRes = await fetch(`/api/bot/file/${encodeURIComponent(mapToken)}${fileAuthQs}`);
+          if (mRes.ok && !cancelled) {
+            const mapName = safeDecodeHeaderFilename(mRes.headers.get('X-Filename'), 'beatmap.osz');
+            const mBytes = new Uint8Array(await mRes.arrayBuffer());
+            if (mapName.toLowerCase().endsWith('.osu')) {
+              const built = parseOsuBeatmap(new TextDecoder().decode(mBytes));
+              await activateBeatmap(built, false);
+            } else {
+              const osz = unpackOsz(mBytes);
+              if (osz.diffs.length > 0) {
+                setUnpackedOsz(osz);
+                setAvailableDiffs(osz.diffs);
+                const targetMd5 = (jobConfig?.md5 || replayRef.current?.beatmapMd5 || '').toLowerCase();
+                const targetVer = (
+                  jobConfig?.version ||
+                  (replayRef.current ? extractReplayMapHints(replayRef.current).version : '') ||
+                  ''
+                ).toLowerCase();
+                let chosen = osz.diffs[osz.diffs.length - 1];
+                if (targetMd5) {
+                  const found = osz.diffs.find((d) => d.md5.toLowerCase() === targetMd5);
+                  if (found) chosen = found;
+                }
+                if (chosen.md5.toLowerCase() !== targetMd5 && targetVer) {
+                  const foundExact = osz.diffs.find((d) => d.version.toLowerCase() === targetVer);
+                  const foundPart = !foundExact
+                    ? osz.diffs.find((d) => d.version.toLowerCase().includes(targetVer))
+                    : undefined;
+                  if (foundExact) chosen = foundExact;
+                  else if (foundPart) chosen = foundPart;
+                }
+                const built = buildBeatmapFromOsz(osz, chosen);
+                await activateBeatmap(built, false);
+              }
+            }
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setSearchError(err instanceof Error ? err.message : 'Ошибка разбора файла карты.');
+          }
+        }
+      } else if (!cancelled && !beatmapRef.current && replayRef.current) {
+        await autoFindMapForReplay(
+          replayRef.current,
+          beatmapIdParam ? Number(beatmapIdParam) : undefined,
+        );
+      } else if (!cancelled && !beatmapRef.current && (setIdParam || beatmapIdParam)) {
         const q = new URLSearchParams();
         if (beatmapIdParam) q.set('beatmapId', beatmapIdParam);
         if (setIdParam) q.set('setId', setIdParam);
@@ -1703,12 +2173,35 @@ export default function App() {
         if (res && res.ok) {
           const data = (await res.json()) as { beatmapset?: MirrorBeatmapSet; beatmapId?: number };
           if (data.beatmapset && !cancelled) {
-            await downloadBeatmapSet(data.beatmapset, data.beatmapId);
+            await downloadBeatmapSet(
+              data.beatmapset,
+              data.beatmapId,
+              jobConfig?.md5,
+              jobConfig?.version,
+            );
           }
         }
       }
-      if (!cancelled && autorun && beatmapRef.current) {
-        void handleStartExport();
+
+      if (!skinToken && skinLoadPromiseRef.current && !cancelled) {
+        await skinLoadPromiseRef.current.catch(() => activeSkinRef.current);
+      }
+
+      if (!cancelled && autorun) {
+        if (beatmapRef.current) {
+          void handleStartExport();
+        } else {
+          setRenderJob({
+            status: 'error',
+            progress: 0,
+            currentFrame: 0,
+            totalFrames: 0,
+            elapsedSec: 0,
+            etaSec: 0,
+            codecLabel: '',
+            error: 'Карта не найдена для авторендера. Передай mapToken или setId/beatmapId.',
+          });
+        }
       }
     })();
 
@@ -1731,28 +2224,179 @@ export default function App() {
     };
   }, []);
 
+  // Sync renderJob progress & upload completed video back to /api/bot/job/:jobId
+  useEffect(() => {
+    const job = botJobRef.current;
+    if (!job || renderJob.status === 'idle') return;
+
+    const now = Date.now();
+    const isTerminal =
+      renderJob.status === 'done' || renderJob.status === 'error' || renderJob.status === 'cancelled';
+    if (
+      renderJob.status !== job.lastStatus ||
+      isTerminal ||
+      now - job.lastSentAt >= 1100
+    ) {
+      job.lastStatus = renderJob.status;
+      job.lastSentAt = now;
+      void fetch(`/api/bot/job/${encodeURIComponent(job.jobId)}/progress`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(job.workerToken ? { 'X-Worker-Token': job.workerToken } : {}),
+        },
+        body: JSON.stringify({
+          status:
+            renderJob.status === 'done' && job.uploadResult && !job.uploadDone && !job.uploadError
+              ? 'finalizing'
+              : renderJob.status,
+          progress: renderJob.progress,
+          currentFrame: renderJob.currentFrame,
+          totalFrames: renderJob.totalFrames,
+          elapsedSec: renderJob.elapsedSec,
+          etaSec: renderJob.etaSec,
+          codecLabel: renderJob.codecLabel,
+          error: renderJob.error,
+        }),
+      }).catch(() => {});
+    }
+
+    if (
+      renderJob.status === 'done' &&
+      renderJob.outputBlob &&
+      job.uploadResult &&
+      !job.uploadPending &&
+      !job.uploadDone &&
+      !job.uploadError
+    ) {
+      job.uploadPending = true;
+      const blob = renderJob.outputBlob;
+      const filename = renderJob.outputFilename || 'osudroid-replay.mp4';
+      void fetch(`/api/bot/job/${encodeURIComponent(job.jobId)}/result`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': blob.type || 'video/mp4',
+          'X-Filename': encodeURIComponent(filename),
+          ...(job.workerToken ? { 'X-Worker-Token': job.workerToken } : {}),
+        },
+        body: blob,
+      })
+        .then(async (res) => {
+          if (!res.ok) {
+            const err = (await res.json().catch(() => ({}))) as { error?: string };
+            throw new Error(err.error || `HTTP ${res.status}`);
+          }
+          const data = (await res.json()) as { videoPath?: string };
+          job.uploadPending = false;
+          job.uploadDone = true;
+          job.uploadedUrl = data.videoPath;
+          setBotMetaVersion((v) => v + 1);
+        })
+        .catch((err) => {
+          job.uploadPending = false;
+          job.uploadError = err instanceof Error ? err.message : 'Ошибка загрузки результата на сервер.';
+          void fetch(`/api/bot/job/${encodeURIComponent(job.jobId)}/progress`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(job.workerToken ? { 'X-Worker-Token': job.workerToken } : {}),
+            },
+            body: JSON.stringify({
+              status: 'done',
+              progress: 1,
+            }),
+          }).catch(() => {});
+          setBotMetaVersion((v) => v + 1);
+        });
+    }
+  }, [renderJob]);
+
   // Expose automation status bridge for Telegram / Discord Playwright bots
   useEffect(() => {
+    const job = botJobRef.current;
+    const isUploadSettled = !job?.uploadResult || Boolean(job.uploadDone || job.uploadError);
     const win = window as unknown as {
       __OSUDROID_BOT__?: {
+        jobId?: string;
         ready: boolean;
         status: RenderJobState['status'];
         progress: number;
+        currentFrame: number;
+        totalFrames: number;
+        elapsedSec: number;
+        etaSec: number;
+        codecLabel: string;
         filename?: string;
         sizeBytes?: number;
         error?: string;
         blobUrl?: string;
+        serverVideoUrl?: string;
+        uploadDone: boolean;
+        uploadError?: string;
+        beatmap: {
+          title: string;
+          artist: string;
+          version: string;
+          md5: string;
+          setId?: number;
+          beatmapId?: number;
+          durationMs: number;
+        } | null;
+        replay: {
+          playerName: string;
+          scoreId?: string;
+          mods: ModKey[];
+          score?: number;
+          maxCombo?: number;
+          accuracy?: number;
+        } | null;
+        startExport: () => Promise<void>;
+        cancelExport: () => void;
+        getArrayBuffer: () => Promise<ArrayBuffer | null>;
         getBase64: () => Promise<string | null>;
       };
     };
     win.__OSUDROID_BOT__ = {
-      ready: renderJob.status === 'done',
+      jobId: job?.jobId,
+      ready: renderJob.status === 'done' && isUploadSettled,
       status: renderJob.status,
       progress: renderJob.progress,
+      currentFrame: renderJob.currentFrame,
+      totalFrames: renderJob.totalFrames,
+      elapsedSec: renderJob.elapsedSec,
+      etaSec: renderJob.etaSec,
+      codecLabel: renderJob.codecLabel,
       filename: renderJob.outputFilename,
       sizeBytes: renderJob.outputSizeBytes,
       error: renderJob.error,
       blobUrl: renderJob.outputUrl,
+      serverVideoUrl: job?.uploadedUrl,
+      uploadDone: Boolean(job?.uploadDone),
+      uploadError: job?.uploadError,
+      beatmap: beatmap
+        ? {
+            title: beatmap.metadata.title,
+            artist: beatmap.metadata.artist,
+            version: beatmap.metadata.version,
+            md5: beatmap.metadata.md5,
+            setId: beatmap.metadata.beatmapSetId,
+            beatmapId: beatmap.metadata.beatmapId,
+            durationMs: beatmap.metadata.duration,
+          }
+        : null,
+      replay: replay
+        ? {
+            playerName: replay.playerName,
+            scoreId: replay.scoreId,
+            mods: replay.mods,
+            score: replay.stats.score,
+            maxCombo: replay.stats.maxCombo,
+            accuracy: replay.stats.accuracy,
+          }
+        : null,
+      startExport: () => handleStartExportRef.current?.() ?? Promise.resolve(),
+      cancelExport: () => handleCancelExportRef.current?.(),
+      getArrayBuffer: async () => (renderJob.outputBlob ? await renderJob.outputBlob.arrayBuffer() : null),
       getBase64: async () => {
         if (!renderJob.outputBlob) return null;
         return await new Promise<string>((resolve, reject) => {
@@ -1787,10 +2431,10 @@ export default function App() {
       a.click();
       a.remove();
     }
-  }, [renderJob]);
+  }, [renderJob, beatmap, replay, botMetaVersion]);
 
   const computedDiff = beatmap
-    ? computeDifficulty(beatmap.metadata, settings.mods, settings.circleSizeMode)
+    ? computeDifficulty(beatmap.metadata, settings.mods, settings.circleSizeMode, settings.modSettings)
     : null;
   const activeTimeline = getRenderTimeline(beatmap, settings);
   const isExportActive =
@@ -1963,11 +2607,11 @@ export default function App() {
                   <span className="font-semibold text-[#FAF4F7] truncate max-w-[300px]">
                     {beatmap.metadata.artist} — {beatmap.metadata.title}
                   </span>
-                  <span className="text-[#7A6771] hidden md:inline">·</span>
+                  <span className="text-[#9A8590] hidden md:inline">·</span>
                   <span className="text-[#B6A3AD] hidden md:inline truncate max-w-[160px]">
                     {beatmap.metadata.version}
                   </span>
-                  <span className="text-[#7A6771] hidden xl:inline">·</span>
+                  <span className="text-[#9A8590] hidden xl:inline">·</span>
                   <span className="font-mono text-[11px] tabular-nums text-[#F4A9C4] hidden xl:inline whitespace-nowrap">
                     AR {computedDiff.ar.toFixed(1)} · CS {computedDiff.cs.toFixed(1)} · OD{' '}
                     {computedDiff.od.toFixed(1)} ·{' '}
@@ -1975,7 +2619,7 @@ export default function App() {
                   </span>
                 </>
               ) : (
-                <span className="text-xs text-[#7A6771]">
+                <span className="text-xs text-[#9A8590]">
                   Нет карты — выбери слева или перетащи файл
                 </span>
               )}
@@ -2007,7 +2651,7 @@ export default function App() {
                 onClick={() => void handleLoadDemoBeatmap()}
                 className="h-8 px-3 flex items-center gap-1.5 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-xs font-medium text-[#FAF4F7] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5 text-[#F4A9C4]" />
+                <Disc3 className="w-3.5 h-3.5 text-[#F4A9C4]" />
                 <span>Демо</span>
               </button>
 

@@ -9,7 +9,7 @@ import {
   Square,
   Check,
   AlertCircle,
-  Sparkles,
+  Disc3,
   RefreshCw,
   X,
   Bot,
@@ -21,10 +21,14 @@ import {
 } from 'lucide-react';
 import type {
   ActiveSidebarTab,
+  ApproachDifferentStyle,
+  AutoPlayStyle,
   BeatmapData,
   BeatmapDiffOption,
   MirrorBeatmapSet,
+  MirrorMode,
   ModKey,
+  ModSettingsConfig,
   OsuDroidApiProfile,
   OsuDroidApiScore,
   RenderJobState,
@@ -33,6 +37,7 @@ import type {
   SkinAssets,
   StoredSkinMeta,
 } from '../types/osu';
+import { calculateBaseTrackRate } from '../engine/osuParser';
 import { formatTimeMs } from './TimelineBar';
 
 export interface OsuDroidActivityItem {
@@ -118,16 +123,138 @@ interface LeftPanelProps {
   onCancelExport: () => void;
 }
 
-const MOD_LIST: Array<{ key: ModKey; label: string }> = [
-  { key: 'HD', label: 'HD' },
-  { key: 'HR', label: 'HR' },
-  { key: 'DT', label: 'DT' },
-  { key: 'NC', label: 'NC' },
-  { key: 'EZ', label: 'EZ' },
-  { key: 'HT', label: 'HT' },
-  { key: 'FL', label: 'FL' },
-  { key: 'NF', label: 'NF' },
+const MOD_GROUPS: Array<{
+  title: string;
+  items: Array<{ key: ModKey; label: string; title: string }>;
+}> = [
+  {
+    title: 'Упрощение',
+    items: [
+      { key: 'EZ', label: 'EZ', title: 'Easy — меньше CS/AR/OD/HP (0.80x)' },
+      { key: 'NF', label: 'NF', title: 'No Fail — нельзя проиграть (0.50x)' },
+      { key: 'HT', label: 'HT', title: 'Half Time — скорость 0.75x' },
+      { key: 'RE', label: 'RE', title: 'Really Easy — упрощение под скорость (0.30x)' },
+    ],
+  },
+  {
+    title: 'Усложнение',
+    items: [
+      { key: 'HR', label: 'HR', title: 'Hard Rock — переворот по Y и +сложность (1.04x)' },
+      { key: 'SD', label: 'SD', title: 'Sudden Death — один промах = проигрыш' },
+      { key: 'PF', label: 'PF', title: 'Perfect — только 300' },
+      { key: 'DT', label: 'DT', title: 'Double Time — скорость 1.50x' },
+      { key: 'NC', label: 'NC', title: 'Nightcore — скорость 1.50x (повышение тона)' },
+      { key: 'HD', label: 'HD', title: 'Hidden — исчезновение кругов (1.06x)' },
+      { key: 'FL', label: 'FL', title: 'Flashlight — ограниченный обзор (1.02x–1.20x)' },
+      { key: 'PR', label: 'PR', title: 'Precise — узкие окна точности' },
+      { key: 'SC', label: 'SC', title: 'Small Circle — CS +4' },
+      { key: 'TC', label: 'TC', title: 'Traceable — скрывает круги и тела (1.03x)' },
+    ],
+  },
+  {
+    title: 'Автоматика',
+    items: [
+      { key: 'AT', label: 'AT', title: 'Auto — идеальное прохождение ботом' },
+      { key: 'RX', label: 'RX', title: 'Relax — автоклики (0.001x)' },
+      { key: 'AP', label: 'AP', title: 'Autopilot — автоприцел (0.001x)' },
+    ],
+  },
+  {
+    title: 'Особые / Конверсия',
+    items: [
+      { key: 'CS', label: 'CS', title: 'Custom Speed — своя скорость трека (0.40x–2.50x)' },
+      { key: 'DA', label: 'DA', title: 'Difficulty Adjust — ручные CS/AR/OD/HP' },
+      { key: 'MR', label: 'MR', title: 'Mirror — отражение поля X/Y' },
+      { key: 'FR', label: 'FR', title: 'Freeze Frame — объекты одного комбо появляются сразу' },
+      { key: 'RN', label: 'RN', title: 'Random — генерация новой раскладки (0.70x)' },
+      { key: 'MU', label: 'MU', title: 'Muted — затухание музыки от комбо' },
+      { key: 'WU', label: 'WU', title: 'Wind Up — постепенное ускорение' },
+      { key: 'WD', label: 'WD', title: 'Wind Down — постепенное замедление' },
+      { key: 'SY', label: 'SY', title: 'Synesthesia — цвет объектов по долям ритма (0.99x)' },
+      { key: 'AD', label: 'AD', title: 'Approach Different — кривые сближения (0.70x)' },
+      { key: 'V2', label: 'V2', title: 'ScoreV2 — современная система подсчёта' },
+      { key: 'BR', label: 'BR', title: 'Barrel Roll — вращение поля (osu!droid+)' },
+    ],
+  },
 ];
+
+const CONFIGURABLE_MODS = new Set<ModKey>([
+  'CS',
+  'DA',
+  'MR',
+  'HD',
+  'FL',
+  'AD',
+  'WU',
+  'WD',
+  'MU',
+  'RN',
+  'BR',
+]);
+
+const DEFAULT_MOD_SETTINGS: ModSettingsConfig = {
+  customSpeed: 1.0,
+  daCS: null,
+  daAR: null,
+  daOD: null,
+  daHP: null,
+  mirrorMode: 'horizontal',
+  hdOnlyFadeApproach: false,
+  showFirstApproachCircle: true,
+  flFollowDelay: 0.12,
+  flSizeMultiplier: 1.0,
+  flComboBasedSize: true,
+  adScale: 3.0,
+  adStyle: 'Gravity',
+  wuInitialRate: 1.0,
+  wuFinalRate: 1.5,
+  wdInitialRate: 1.0,
+  wdFinalRate: 0.75,
+  mutedInverse: false,
+  mutedComboCount: 100,
+  mutedAffectsHitSounds: false,
+  randomSeed: 1337,
+  randomAngleSharpness: 7,
+  brSpinSpeed: 0.5,
+  brDirection: 'cw',
+};
+
+const AD_STYLES: Array<{ value: ApproachDifferentStyle; label: string }> = [
+  { value: 'Gravity', label: 'Gravity (по умолчанию)' },
+  { value: 'Linear', label: 'Linear' },
+  { value: 'InOut1', label: 'InOut1' },
+  { value: 'InOut2', label: 'InOut2' },
+  { value: 'Accelerate1', label: 'Accelerate1' },
+  { value: 'Accelerate2', label: 'Accelerate2' },
+  { value: 'Accelerate3', label: 'Accelerate3' },
+  { value: 'Decelerate1', label: 'Decelerate1' },
+  { value: 'Decelerate2', label: 'Decelerate2' },
+  { value: 'Decelerate3', label: 'Decelerate3' },
+  { value: 'BounceIn', label: 'BounceIn' },
+  { value: 'BounceOut', label: 'BounceOut' },
+  { value: 'BounceInOut', label: 'BounceInOut' },
+];
+
+const MOD_MUTEX_MAP: Partial<Record<ModKey, ModKey[]>> = {
+  EZ: ['HR'],
+  HR: ['EZ', 'MR'],
+  MR: ['HR'],
+  DT: ['HT', 'NC'],
+  NC: ['HT', 'DT'],
+  HT: ['DT', 'NC'],
+  WU: ['WD'],
+  WD: ['WU'],
+  HD: ['TC', 'AD', 'FR'],
+  TC: ['HD'],
+  AD: ['HD', 'FR'],
+  FR: ['HD', 'AD'],
+  NF: ['SD', 'PF', 'AP', 'RX'],
+  SD: ['NF', 'PF', 'AT'],
+  PF: ['NF', 'SD', 'AT'],
+  RX: ['AT', 'NF', 'AP'],
+  AP: ['RX', 'AT', 'NF'],
+  AT: ['RX', 'AP', 'PF', 'SD'],
+};
 
 function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return '0 МБ';
@@ -142,7 +269,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
   const skinInputRef = useRef<HTMLInputElement | null>(null);
   const [failedCovers, setFailedCovers] = useState<Set<number>>(new Set());
   const [showBotPanel, setShowBotPanel] = useState(false);
-  const [botFramework, setBotFramework] = useState<'discord' | 'telegram'>('telegram');
+  const [botFramework, setBotFramework] = useState<'telegram' | 'discord' | 'rest' | 'json'>('telegram');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const copyText = (key: string, text: string) => {
@@ -157,23 +284,18 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
     if (next.has(mod)) {
       next.delete(mod);
     } else {
-      if (mod === 'HR') next.delete('EZ');
-      if (mod === 'EZ') next.delete('HR');
-      if (mod === 'DT') {
-        next.delete('HT');
-        next.delete('NC');
-      }
-      if (mod === 'NC') {
-        next.delete('HT');
-        next.delete('DT');
-      }
-      if (mod === 'HT') {
-        next.delete('DT');
-        next.delete('NC');
+      const conflicts = MOD_MUTEX_MAP[mod];
+      if (conflicts) {
+        for (const c of conflicts) next.delete(c);
       }
       next.add(mod);
     }
     onUpdateSettings({ mods: Array.from(next) });
+  };
+
+  const modCfg = settings.modSettings ?? {};
+  const updateModSettings = (patch: Partial<ModSettingsConfig>) => {
+    onUpdateSettings({ modSettings: { ...modCfg, ...patch } });
   };
 
   const skinCfg = props.activeSkin.config;
@@ -204,13 +326,13 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 className="flex gap-2"
               >
                 <div className="relative flex-1 min-w-0">
-                  <Search className="w-3.5 h-3.5 text-[#7A6771] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="w-3.5 h-3.5 text-[#9A8590] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={props.searchQuery}
                     onChange={(e) => props.onSearchQueryChange(e.target.value)}
                     placeholder="Название, артист, маппер..."
-                    className="w-full h-9 pl-8 pr-3 rounded-md bg-[#000000] border border-[#241B21] text-xs text-[#FAF4F7] placeholder:text-[#7A6771] focus:outline-none focus:border-[#F4A9C4]"
+                    className="w-full h-9 pl-8 pr-3 rounded-md bg-[#000000] border border-[#241B21] text-xs text-[#FAF4F7] placeholder:text-[#9A8590] focus:outline-none focus:border-[#F4A9C4]"
                   />
                 </div>
                 {props.isSearching ? (
@@ -246,7 +368,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         props.searchStatus === item.id
                           ? 'bg-[#26161E] text-[#F4A9C4]'
-                          : 'text-[#7A6771] hover:text-[#FAF4F7]'
+                          : 'text-[#9A8590] hover:text-[#FAF4F7]'
                       }`}
                     >
                       {item.label}
@@ -294,7 +416,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   title="Загрузить встроенную тестовую карту"
                   className="h-9 px-2.5 flex items-center justify-center gap-1.5 rounded-md bg-[#000000] hover:bg-[#120E12] border border-[#241B21] text-xs text-[#B6A3AD] hover:text-[#FAF4F7] transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-[#F4A9C4]" />
+                  <Disc3 className="w-3.5 h-3.5 text-[#F4A9C4]" />
                   <span>Демо</span>
                 </button>
               </div>
@@ -346,7 +468,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         }`}
                       >
                         <div className="font-medium truncate">{diff.version}</div>
-                        <div className="text-[11px] font-mono tabular-nums text-[#7A6771] mt-0.5">
+                        <div className="text-[11px] font-mono tabular-nums text-[#9A8590] mt-0.5">
                           AR {diff.ar.toFixed(1)} · CS {diff.cs.toFixed(1)} · OD {diff.od.toFixed(1)} ·{' '}
                           {diff.hitObjectCount} нот
                         </div>
@@ -377,7 +499,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
               )}
 
               {!props.isSearching && props.searchResults.length === 0 && !props.searchError && (
-                <div className="py-6 text-center text-xs text-[#7A6771]">
+                <div className="py-6 text-center text-xs text-[#9A8590]">
                   Ничего не найдено. Попробуй другой запрос или зеркало.
                 </div>
               )}
@@ -427,7 +549,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         </div>
                       </div>
                     </div>
-                    <div className="px-3 py-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-[#7A6771]">
+                    <div className="px-3 py-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-[#9A8590]">
                       <span>
                         {set.status} · {Math.round(set.bpm)} BPM · {set.beatmaps.length} diff
                       </span>
@@ -462,7 +584,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   value={props.replayLookupInput}
                   onChange={(e) => props.onReplayLookupChange(e.target.value)}
                   placeholder="Score ID или ссылка osudroid.moe"
-                  className="flex-1 min-w-0 h-9 px-3 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] placeholder:text-[#7A6771] placeholder:font-sans focus:outline-none focus:border-[#F4A9C4]"
+                  className="flex-1 min-w-0 h-9 px-3 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] placeholder:text-[#9A8590] placeholder:font-sans focus:outline-none focus:border-[#F4A9C4]"
                 />
                 {props.isFetchingReplay ? (
                   <button
@@ -521,7 +643,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
                       !settings.useReplay || !props.replay
                         ? 'bg-[#26161E] text-[#F4A9C4]'
-                        : 'text-[#7A6771] hover:text-[#FAF4F7]'
+                        : 'text-[#9A8590] hover:text-[#FAF4F7]'
                     }`}
                   >
                     Auto
@@ -533,7 +655,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     className={`px-2.5 py-1 rounded text-[11px] font-medium disabled:opacity-40 cursor-pointer ${
                       settings.useReplay && props.replay
                         ? 'bg-[#F4A9C4] text-[#14090E]'
-                        : 'text-[#7A6771] hover:text-[#FAF4F7]'
+                        : 'text-[#9A8590] hover:text-[#FAF4F7]'
                     }`}
                   >
                     Реплей
@@ -548,7 +670,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       <div className="text-sm font-semibold text-[#FAF4F7] truncate">
                         {props.replay.playerName}
                       </div>
-                      <div className="text-[11px] text-[#7A6771] truncate mt-0.5">
+                      <div className="text-[11px] text-[#9A8590] truncate mt-0.5">
                         {props.replay.format.toUpperCase()} v{props.replay.version} · {props.replay.sourceLabel}
                       </div>
                     </div>
@@ -556,7 +678,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       type="button"
                       onClick={props.onClearReplay}
                       aria-label="Убрать реплей"
-                      className="p-1.5 rounded text-[#7A6771] hover:text-[#F28B9E] hover:bg-[#1A1217] cursor-pointer"
+                      className="p-1.5 rounded text-[#9A8590] hover:text-[#F28B9E] hover:bg-[#1A1217] cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -564,25 +686,25 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
 
                   <div className="grid grid-cols-2 gap-y-2 gap-x-3 text-xs pt-2 border-t border-[#241B21]">
                     <div>
-                      <div className="text-[11px] text-[#7A6771]">Счёт</div>
+                      <div className="text-[11px] text-[#9A8590]">Счёт</div>
                       <div className="font-mono tabular-nums text-[#FAF4F7]">
                         {props.replay.stats.score.toLocaleString('ru-RU')}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-[#7A6771]">Точность</div>
+                      <div className="text-[11px] text-[#9A8590]">Точность</div>
                       <div className="font-mono tabular-nums text-[#F4A9C4]">
                         {(props.replay.stats.accuracy * 100).toFixed(2)}%
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-[#7A6771]">Комбо</div>
+                      <div className="text-[11px] text-[#9A8590]">Комбо</div>
                       <div className="font-mono tabular-nums text-[#FAF4F7]">
                         {props.replay.stats.maxCombo}x
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-[#7A6771]">Кадры / Пальцы</div>
+                      <div className="text-[11px] text-[#9A8590]">Кадры / Пальцы</div>
                       <div className="font-mono tabular-nums text-[#FAF4F7]">
                         {props.replay.frames.length} · {props.replay.pointerCount}
                       </div>
@@ -606,7 +728,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       {props.replay.mapName}
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-mono text-[#7A6771]">
+                      <span className="text-[11px] font-mono text-[#9A8590]">
                         {props.beatmap &&
                         props.replay.beatmapMd5 &&
                         props.beatmap.metadata.md5.toLowerCase() === props.replay.beatmapMd5.toLowerCase()
@@ -627,7 +749,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   </div>
                 </div>
               ) : (
-                <div className="py-5 text-center text-xs text-[#7A6771] border border-dashed border-[#241B21] rounded-md">
+                <div className="py-5 text-center text-xs text-[#9A8590] border border-dashed border-[#241B21] rounded-md">
                   Реплей не загружен — активен Auto-бот.
                 </div>
               )}
@@ -650,7 +772,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       className={`px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
                         props.apiMode === item.id
                           ? 'bg-[#26161E] text-[#F4A9C4]'
-                          : 'text-[#7A6771] hover:text-[#FAF4F7]'
+                          : 'text-[#9A8590] hover:text-[#FAF4F7]'
                       }`}
                     >
                       {item.label}
@@ -672,7 +794,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     value={props.apiQuery}
                     onChange={(e) => props.onApiQueryChange(e.target.value)}
                     placeholder="Ник или UID игрока (напр. 55374)"
-                    className="flex-1 min-w-0 h-8 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs text-[#FAF4F7] placeholder:text-[#7A6771] focus:outline-none focus:border-[#F4A9C4]"
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs text-[#FAF4F7] placeholder:text-[#9A8590] focus:outline-none focus:border-[#F4A9C4]"
                   />
                   <button
                     type="submit"
@@ -742,7 +864,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         #{props.apiProfile.globalRank.toLocaleString('ru-RU')}
                       </span>
                     </div>
-                    <div className="text-[11px] font-mono tabular-nums text-[#7A6771] mt-0.5">
+                    <div className="text-[11px] font-mono tabular-nums text-[#9A8590] mt-0.5">
                       {Math.round(props.apiProfile.overallPp).toLocaleString('ru-RU')} pp ·{' '}
                       {(props.apiProfile.overallAccuracy * 100).toFixed(2)}%
                     </div>
@@ -796,7 +918,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                               {(sc.accuracy * 100).toFixed(2)}%
                             </span>
                           </div>
-                          <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#7A6771] mt-0.5">
+                          <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#9A8590] mt-0.5">
                             <span className="truncate">
                               {sc.mods ? `+${sc.mods} · ` : ''}
                               {sc.combo}x · {sc.score.toLocaleString('ru-RU')}
@@ -835,7 +957,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                           <span className="text-xs font-medium text-[#FAF4F7] truncate">{item.username}</span>
                           <span className="text-[11px] font-mono text-[#F4A9C4] shrink-0">{item.mark}</span>
                         </div>
-                        <div className="text-[11px] text-[#7A6771] truncate">{item.filename}</div>
+                        <div className="text-[11px] text-[#9A8590] truncate">{item.filename}</div>
                       </div>
                     </button>
                   ))}
@@ -884,7 +1006,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   </div>
                 )}
 
-                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[#7A6771] pt-1 border-t border-[#241B21]">
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[#9A8590] pt-1 border-t border-[#241B21]">
                   <span>Курсор: {skinCfg.cursorRotate ? 'вращ.' : 'стат.'}</span>
                   <span>Kiai: {skinCfg.disableKiai ? 'выкл' : 'вкл'}</span>
                   <span>Слайдер: {skinCfg.sliderFollowComboColor === false ? 'свой цвет' : 'комбо'}</span>
@@ -983,7 +1105,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                           className="flex-1 text-left truncate cursor-pointer hover:text-[#FAF4F7]"
                         >
                           <div className="font-medium truncate">{sk.name}</div>
-                          <div className="text-[11px] font-mono text-[#7A6771]">
+                          <div className="text-[11px] font-mono text-[#9A8590]">
                             {sk.fileCount} файлов
                           </div>
                         </button>
@@ -991,7 +1113,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                           type="button"
                           onClick={() => props.onDeleteStoredSkin(sk.id)}
                           aria-label="Удалить скин"
-                          className="p-1.5 text-[#7A6771] hover:text-[#F28B9E] cursor-pointer"
+                          className="p-1.5 text-[#9A8590] hover:text-[#F28B9E] cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1008,28 +1130,548 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
         {activeTab === 'settings' && (
           <>
             <div className="space-y-3">
-              <h2 className="font-display text-sm font-semibold text-[#FAF4F7]">
-                Настройки и моды
-              </h2>
-              <div className="grid grid-cols-4 gap-1.5">
-                {MOD_LIST.map((m) => {
-                  const active = settings.mods.includes(m.key);
-                  return (
-                    <button
-                      key={m.key}
-                      type="button"
-                      onClick={() => toggleMod(m.key)}
-                      className={`h-8 rounded-md font-mono text-xs font-semibold border transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-[#F4A9C4] border-[#F4A9C4] text-[#14090E]'
-                          : 'bg-[#000000] border-[#241B21] text-[#B6A3AD] hover:text-[#FAF4F7] hover:border-[#362731]'
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  );
-                })}
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-sm font-semibold text-[#FAF4F7]">
+                  Настройки и моды
+                </h2>
+                {settings.mods.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ mods: [] })}
+                    className="text-[11px] font-mono text-[#9A8590] hover:text-[#F4A9C4] cursor-pointer"
+                  >
+                    Сбросить ({settings.mods.length})
+                  </button>
+                )}
               </div>
+
+              <div className="space-y-2.5">
+                {MOD_GROUPS.map((grp) => (
+                  <div key={grp.title} className="space-y-1">
+                    <div className="text-[10px] font-medium uppercase tracking-wider text-[#9A8590]">
+                      {grp.title}
+                    </div>
+                    <div className="grid grid-cols-5 gap-1">
+                      {grp.items.map((m) => {
+                        const active = settings.mods.includes(m.key);
+                        const configurable = CONFIGURABLE_MODS.has(m.key);
+                        return (
+                          <button
+                            key={m.key}
+                            type="button"
+                            title={configurable ? `${m.title} · есть настройки` : m.title}
+                            aria-pressed={active}
+                            onClick={() => toggleMod(m.key)}
+                            className={`relative h-7 rounded font-mono text-[11px] font-semibold border transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[#F4A9C4] border-[#F4A9C4] text-[#14090E]'
+                                : 'bg-[#000000] border-[#241B21] text-[#B6A3AD] hover:text-[#FAF4F7] hover:border-[#362731]'
+                            }`}
+                          >
+                            {m.label}
+                            {configurable && (
+                              <span
+                                aria-hidden="true"
+                                className={`absolute top-1 right-1 w-1 h-1 rounded-full ${
+                                  active ? 'bg-[#14090E]/70' : 'bg-[#F4A9C4]/70'
+                                }`}
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {settings.mods.includes('RV6') && (
+                <div className="flex items-center justify-between px-2.5 py-1.5 rounded bg-[#140D12] border border-[#362731] text-[11px] text-[#B6A3AD]">
+                  <span>Replay V6 (классический stacking / CS)</span>
+                  <button
+                    type="button"
+                    onClick={() => toggleMod('RV6')}
+                    className="font-mono text-[#F4A9C4] hover:underline cursor-pointer"
+                  >
+                    RV6 ✕
+                  </button>
+                </div>
+              )}
+
+              {!settings.mods.some((m) => CONFIGURABLE_MODS.has(m)) && (
+                <div className="flex items-center gap-1.5 text-[10px] text-[#9A8590]">
+                  <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#F4A9C4]/70" />
+                  <span>Точка на моде — есть настраиваемые параметры</span>
+                </div>
+              )}
+
+              {settings.mods.some((m) => CONFIGURABLE_MODS.has(m)) && (
+                <div className="rounded-md bg-[#000000] border border-[#241B21] p-3 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[11px] font-medium text-[#F4A9C4]">Параметры активных модов</div>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings({ modSettings: { ...DEFAULT_MOD_SETTINGS } })}
+                      className="text-[10px] font-mono text-[#9A8590] hover:text-[#F4A9C4] cursor-pointer"
+                    >
+                      Сбросить
+                    </button>
+                  </div>
+
+                  {settings.mods.includes('CS') && (
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-[#B6A3AD]">Custom Speed (CS)</span>
+                        <span className="font-mono tabular-nums text-[#F4A9C4]">
+                          {(modCfg.customSpeed ?? 1.0).toFixed(2)}x
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Скорость Custom Speed"
+                        min={0.4}
+                        max={2.5}
+                        step={0.05}
+                        value={modCfg.customSpeed ?? 1.0}
+                        onChange={(e) => updateModSettings({ customSpeed: Number(e.target.value) })}
+                        className="w-full"
+                      />
+                      <div className="flex flex-wrap gap-1">
+                        {[0.75, 1.0, 1.1, 1.25, 1.5, 2.0].map((rate) => {
+                          const isCurrent = Math.abs((modCfg.customSpeed ?? 1.0) - rate) < 0.005;
+                          return (
+                            <button
+                              key={rate}
+                              type="button"
+                              onClick={() => updateModSettings({ customSpeed: rate })}
+                              className={`px-1.5 py-0.5 rounded font-mono text-[10px] border transition-colors cursor-pointer ${
+                                isCurrent
+                                  ? 'bg-[#26161E] border-[#F4A9C4]/50 text-[#F4A9C4]'
+                                  : 'bg-[#0A080A] border-[#241B21] text-[#9A8590] hover:text-[#FAF4F7]'
+                              }`}
+                            >
+                              {rate.toFixed(rate % 0.25 === 0 && rate !== 1.25 && rate !== 0.75 ? 1 : 2)}x
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {settings.mods.includes('DA') && (
+                    <div className="space-y-2 pt-1 border-t border-[#181216]">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[#B6A3AD]">Difficulty Adjust (DA)</span>
+                        <button
+                          type="button"
+                          onClick={() => updateModSettings({ daCS: null, daAR: null, daOD: null, daHP: null })}
+                          className="text-[10px] font-mono text-[#9A8590] hover:text-[#F4A9C4] cursor-pointer"
+                        >
+                          С карты
+                        </button>
+                      </div>
+                      {(
+                        [
+                          { field: 'daCS', label: 'CS', min: 0, max: 15, fallback: props.beatmap?.metadata.cs ?? 4 },
+                          { field: 'daAR', label: 'AR', min: 0, max: 12.5, fallback: props.beatmap?.metadata.ar ?? 9 },
+                          { field: 'daOD', label: 'OD', min: 0, max: 11, fallback: props.beatmap?.metadata.od ?? 8 },
+                          { field: 'daHP', label: 'HP', min: 0, max: 11, fallback: props.beatmap?.metadata.hp ?? 6 },
+                        ] as const
+                      ).map((stat) => {
+                        const val = modCfg[stat.field];
+                        const eff = val ?? stat.fallback;
+                        return (
+                          <div key={stat.field} className="space-y-0.5">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="font-mono text-[#B6A3AD]">DA {stat.label}</span>
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono tabular-nums text-[#F4A9C4]">
+                                  {val != null ? eff.toFixed(1) : `${eff.toFixed(1)} (авто)`}
+                                </span>
+                                {val != null && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Сбросить DA ${stat.label}`}
+                                    onClick={() => updateModSettings({ [stat.field]: null })}
+                                    className="text-[10px] text-[#9A8590] hover:text-[#FAF4F7] cursor-pointer"
+                                  >
+                                    ✕
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <input
+                              type="range"
+                              aria-label={`Difficulty Adjust ${stat.label}`}
+                              min={stat.min}
+                              max={stat.max}
+                              step={0.1}
+                              value={eff}
+                              onChange={(e) => updateModSettings({ [stat.field]: Number(e.target.value) })}
+                              className="w-full"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {settings.mods.includes('MR') && (
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#181216]">
+                      <span className="text-[11px] text-[#B6A3AD]">Mirror (оси)</span>
+                      <div className="flex items-center gap-0.5 bg-[#0A080A] p-0.5 rounded border border-[#241B21]">
+                        {(
+                          [
+                            { id: 'horizontal', label: 'X' },
+                            { id: 'vertical', label: 'Y' },
+                            { id: 'both', label: 'X+Y' },
+                          ] as Array<{ id: MirrorMode; label: string }>
+                        ).map((ax) => (
+                          <button
+                            key={ax.id}
+                            type="button"
+                            onClick={() => updateModSettings({ mirrorMode: ax.id })}
+                            className={`px-2 py-0.5 rounded text-[11px] font-mono cursor-pointer ${
+                              (modCfg.mirrorMode ?? 'horizontal') === ax.id
+                                ? 'bg-[#26161E] text-[#F4A9C4]'
+                                : 'text-[#9A8590] hover:text-[#FAF4F7]'
+                            }`}
+                          >
+                            {ax.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {settings.mods.includes('HD') && (
+                    <div className="space-y-1.5 pt-1 border-t border-[#181216]">
+                      <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
+                        <span>HD: скрывать только круги приближения</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(modCfg.hdOnlyFadeApproach)}
+                          onChange={(e) => updateModSettings({ hdOnlyFadeApproach: e.target.checked })}
+                          className="w-3.5 h-3.5 accent-[#F4A9C4] rounded"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
+                        <span>HD: круг приближения на первой ноте</span>
+                        <input
+                          type="checkbox"
+                          checked={modCfg.showFirstApproachCircle !== false}
+                          onChange={(e) => updateModSettings({ showFirstApproachCircle: e.target.checked })}
+                          className="w-3.5 h-3.5 accent-[#F4A9C4] rounded"
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {settings.mods.includes('FL') && (
+                    <div className="space-y-2 pt-1 border-t border-[#181216]">
+                      <label className="block space-y-0.5">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-[#B6A3AD]">FL: задержка слежения</span>
+                          <span className="font-mono tabular-nums text-[#F4A9C4]">
+                            {(modCfg.flFollowDelay ?? 0.12).toFixed(2)}s
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          aria-label="Задержка слежения Flashlight"
+                          min={0}
+                          max={1.2}
+                          step={0.04}
+                          value={modCfg.flFollowDelay ?? 0.12}
+                          onChange={(e) => updateModSettings({ flFollowDelay: Number(e.target.value) })}
+                          className="w-full"
+                        />
+                      </label>
+                      <label className="block space-y-0.5">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-[#B6A3AD]">FL: размер области</span>
+                          <span className="font-mono tabular-nums text-[#F4A9C4]">
+                            {(modCfg.flSizeMultiplier ?? 1.0).toFixed(2)}x
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          aria-label="Размер области Flashlight"
+                          min={0.5}
+                          max={2.0}
+                          step={0.05}
+                          value={modCfg.flSizeMultiplier ?? 1.0}
+                          onChange={(e) => updateModSettings({ flSizeMultiplier: Number(e.target.value) })}
+                          className="w-full"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
+                        <span>FL: сужение от комбо (100/200)</span>
+                        <input
+                          type="checkbox"
+                          checked={modCfg.flComboBasedSize !== false}
+                          onChange={(e) => updateModSettings({ flComboBasedSize: e.target.checked })}
+                          className="w-3.5 h-3.5 accent-[#F4A9C4] rounded"
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {settings.mods.includes('AD') && (
+                    <div className="space-y-2 pt-1 border-t border-[#181216]">
+                      <label className="block space-y-1">
+                        <span className="text-[11px] text-[#B6A3AD]">AD: стиль анимации</span>
+                        <select
+                          aria-label="Стиль анимации Approach Different"
+                          value={modCfg.adStyle ?? 'Gravity'}
+                          onChange={(e) =>
+                            updateModSettings({ adStyle: e.target.value as ApproachDifferentStyle })
+                          }
+                          className="w-full h-7 px-2 rounded bg-[#0A080A] border border-[#241B21] text-[11px] font-mono text-[#FAF4F7]"
+                        >
+                          {AD_STYLES.map((st) => (
+                            <option key={st.value} value={st.value}>
+                              {st.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="block space-y-0.5">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-[#B6A3AD]">AD: начальный масштаб</span>
+                          <span className="font-mono tabular-nums text-[#F4A9C4]">
+                            {(modCfg.adScale ?? 3.0).toFixed(1)}x
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          aria-label="Начальный масштаб Approach Different"
+                          min={1.5}
+                          max={10.0}
+                          step={0.5}
+                          value={modCfg.adScale ?? 3.0}
+                          onChange={(e) => updateModSettings({ adScale: Number(e.target.value) })}
+                          className="w-full"
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {settings.mods.includes('WU') && (
+                    <div className="space-y-1.5 pt-1 border-t border-[#181216]">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-[#B6A3AD]">Wind Up (WU): скорость</span>
+                        <span className="font-mono tabular-nums text-[#F4A9C4]">
+                          {(modCfg.wuInitialRate ?? 1.0).toFixed(2)}x → {(modCfg.wuFinalRate ?? 1.5).toFixed(2)}x
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="block space-y-0.5">
+                          <span className="text-[10px] text-[#9A8590]">Начало</span>
+                          <input
+                            type="range"
+                            aria-label="Начальная скорость Wind Up"
+                            min={0.5}
+                            max={2.0}
+                            step={0.05}
+                            value={modCfg.wuInitialRate ?? 1.0}
+                            onChange={(e) => updateModSettings({ wuInitialRate: Number(e.target.value) })}
+                            className="w-full"
+                          />
+                        </label>
+                        <label className="block space-y-0.5">
+                          <span className="text-[10px] text-[#9A8590]">Конец</span>
+                          <input
+                            type="range"
+                            aria-label="Конечная скорость Wind Up"
+                            min={0.5}
+                            max={2.0}
+                            step={0.05}
+                            value={modCfg.wuFinalRate ?? 1.5}
+                            onChange={(e) => updateModSettings({ wuFinalRate: Number(e.target.value) })}
+                            className="w-full"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  )}
+
+                  {settings.mods.includes('WD') && (
+                    <div className="space-y-1.5 pt-1 border-t border-[#181216]">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-[#B6A3AD]">Wind Down (WD): скорость</span>
+                        <span className="font-mono tabular-nums text-[#F4A9C4]">
+                          {(modCfg.wdInitialRate ?? 1.0).toFixed(2)}x → {(modCfg.wdFinalRate ?? 0.75).toFixed(2)}x
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="block space-y-0.5">
+                          <span className="text-[10px] text-[#9A8590]">Начало</span>
+                          <input
+                            type="range"
+                            aria-label="Начальная скорость Wind Down"
+                            min={0.5}
+                            max={2.0}
+                            step={0.05}
+                            value={modCfg.wdInitialRate ?? 1.0}
+                            onChange={(e) => updateModSettings({ wdInitialRate: Number(e.target.value) })}
+                            className="w-full"
+                          />
+                        </label>
+                        <label className="block space-y-0.5">
+                          <span className="text-[10px] text-[#9A8590]">Конец</span>
+                          <input
+                            type="range"
+                            aria-label="Конечная скорость Wind Down"
+                            min={0.5}
+                            max={2.0}
+                            step={0.05}
+                            value={modCfg.wdFinalRate ?? 0.75}
+                            onChange={(e) => updateModSettings({ wdFinalRate: Number(e.target.value) })}
+                            className="w-full"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  )}
+
+                  {settings.mods.includes('MU') && (
+                    <div className="space-y-1.5 pt-1 border-t border-[#181216]">
+                      <label className="block space-y-0.5">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-[#B6A3AD]">Muted: комбо полного затухания</span>
+                          <span className="font-mono tabular-nums text-[#F4A9C4]">
+                            {modCfg.mutedComboCount ?? 100}x
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          aria-label="Комбо затухания Muted"
+                          min={10}
+                          max={500}
+                          step={10}
+                          value={modCfg.mutedComboCount ?? 100}
+                          onChange={(e) => updateModSettings({ mutedComboCount: Number(e.target.value) })}
+                          className="w-full"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
+                        <span>MU: инверсия (тихо в начале)</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(modCfg.mutedInverse)}
+                          onChange={(e) => updateModSettings({ mutedInverse: e.target.checked })}
+                          className="w-3.5 h-3.5 accent-[#F4A9C4] rounded"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
+                        <span>MU: заглушать и хитсаунды</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(modCfg.mutedAffectsHitSounds)}
+                          onChange={(e) => updateModSettings({ mutedAffectsHitSounds: e.target.checked })}
+                          className="w-3.5 h-3.5 accent-[#F4A9C4] rounded"
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {settings.mods.includes('RN') && (
+                    <div className="space-y-1.5 pt-1 border-t border-[#181216]">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-[#B6A3AD]">Random: Seed</span>
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            aria-label="Seed генератора Random"
+                            value={modCfg.randomSeed ?? 1337}
+                            onChange={(e) =>
+                              updateModSettings({ randomSeed: Math.trunc(Number(e.target.value) || 0) })
+                            }
+                            className="w-20 h-6 px-2 rounded bg-[#0A080A] border border-[#241B21] font-mono text-[11px] text-[#FAF4F7]"
+                          />
+                          <button
+                            type="button"
+                            title="Случайный seed"
+                            aria-label="Сгенерировать случайный seed"
+                            onClick={() =>
+                              updateModSettings({ randomSeed: Math.floor(Math.random() * 999999) + 1 })
+                            }
+                            className="h-6 w-6 flex items-center justify-center rounded bg-[#0A080A] border border-[#241B21] text-[#B6A3AD] hover:text-[#F4A9C4] hover:border-[#362731] cursor-pointer"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                      <label className="block space-y-0.5">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-[#B6A3AD]">RN: острота углов</span>
+                          <span className="font-mono tabular-nums text-[#F4A9C4]">
+                            {(modCfg.randomAngleSharpness ?? 7).toFixed(1)}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          aria-label="Острота углов Random"
+                          min={1}
+                          max={10}
+                          step={0.5}
+                          value={modCfg.randomAngleSharpness ?? 7}
+                          onChange={(e) => updateModSettings({ randomAngleSharpness: Number(e.target.value) })}
+                          className="w-full"
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {settings.mods.includes('BR') && (
+                    <div className="space-y-2 pt-1 border-t border-[#181216]">
+                      <label className="block space-y-0.5">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-[#B6A3AD]">Barrel Roll: скорость</span>
+                          <span className="font-mono tabular-nums text-[#F4A9C4]">
+                            {(modCfg.brSpinSpeed ?? 0.5).toFixed(1)} об/мин
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          aria-label="Скорость вращения Barrel Roll"
+                          min={0.1}
+                          max={4.0}
+                          step={0.1}
+                          value={modCfg.brSpinSpeed ?? 0.5}
+                          onChange={(e) => updateModSettings({ brSpinSpeed: Number(e.target.value) })}
+                          className="w-full"
+                        />
+                      </label>
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-[#B6A3AD]">BR: направление</span>
+                        <div className="flex items-center gap-0.5 bg-[#0A080A] p-0.5 rounded border border-[#241B21]">
+                          {(
+                            [
+                              { id: 'cw', label: 'По час.' },
+                              { id: 'ccw', label: 'Против' },
+                            ] as const
+                          ).map((dir) => (
+                            <button
+                              key={dir.id}
+                              type="button"
+                              onClick={() => updateModSettings({ brDirection: dir.id })}
+                              className={`px-2 py-0.5 rounded text-[11px] font-mono cursor-pointer ${
+                                (modCfg.brDirection ?? 'cw') === dir.id
+                                  ? 'bg-[#26161E] text-[#F4A9C4]'
+                                  : 'text-[#9A8590] hover:text-[#FAF4F7]'
+                              }`}
+                            >
+                              {dir.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="pt-4 border-t border-[#241B21] space-y-2.5">
@@ -1047,7 +1689,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
                         settings.circleSizeMode === mode.id
                           ? 'bg-[#26161E] text-[#F4A9C4]'
-                          : 'text-[#7A6771] hover:text-[#FAF4F7]'
+                          : 'text-[#9A8590] hover:text-[#FAF4F7]'
                       }`}
                     >
                       {mode.label}
@@ -1070,7 +1712,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
                         (settings.spinnerStyle ?? 'modern') === sp.id
                           ? 'bg-[#26161E] text-[#F4A9C4]'
-                          : 'text-[#7A6771] hover:text-[#FAF4F7]'
+                          : 'text-[#9A8590] hover:text-[#FAF4F7]'
                       }`}
                     >
                       {sp.label}
@@ -1257,9 +1899,9 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     checked: Boolean(settings.showLeaderboard),
                   },
                   {
-                    key: 'showBackButton',
-                    label: 'Кнопка «Назад» (клиент)',
-                    checked: Boolean(settings.showBackButton),
+                    key: 'showStrainOverlay',
+                    label: 'График сложности (Strain)',
+                    checked: settings.showStrainOverlay !== false,
                   },
                   {
                     key: 'showFollowPoints',
@@ -1291,6 +1933,308 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   />
                 </label>
               ))}
+            </div>
+
+            <div className="pt-4 border-t border-[#241B21] space-y-3">
+              <div className="text-xs font-medium text-[#B6A3AD]">Эффекты osu!droid+ & Danser</div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-[#B6A3AD]">Экран паузы (Break)</span>
+                <div className="flex items-center gap-0.5 bg-[#000000] p-0.5 rounded-md border border-[#241B21]">
+                  {[
+                    { id: 'lazer' as const, label: 'osu!lazer' },
+                    { id: 'classic' as const, label: 'Classic' },
+                  ].map((br) => (
+                    <button
+                      key={br.id}
+                      type="button"
+                      onClick={() => onUpdateSettings({ breakOverlayStyle: br.id })}
+                      className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
+                        (settings.breakOverlayStyle ?? 'lazer') === br.id
+                          ? 'bg-[#26161E] text-[#F4A9C4]'
+                          : 'text-[#9A8590] hover:text-[#FAF4F7]'
+                      }`}
+                    >
+                      {br.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] text-[#B6A3AD]">Траектория Autoplay (Danser)</span>
+                <select
+                  value={settings.autoPlayStyle ?? 'linear'}
+                  onChange={(e) =>
+                    onUpdateSettings({ autoPlayStyle: e.target.value as AutoPlayStyle })
+                  }
+                  className="w-full h-8 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] focus:outline-none focus:border-[#F4A9C4]"
+                >
+                  <option value="linear">Linear — классический Auto</option>
+                  <option value="flower">Flower — лепестки Безье</option>
+                  <option value="circular">Circular — плавные дуги</option>
+                  <option value="axis">Axis — угловые сдвиги</option>
+                  <option value="momentum">Momentum — инерция кубиков</option>
+                  <option value="pippi">Pippi — орбиты вокруг кругов</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1.5">
+                <div className="flex justify-between text-xs">
+                  <span className="text-[#B6A3AD]">Калейдоскоп (Mandala)</span>
+                  <span className="font-mono tabular-nums text-[#F4A9C4]">
+                    {(settings.mandalaMirrors ?? 0) >= 2
+                      ? `${settings.mandalaMirrors}x`
+                      : 'Выкл'}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={8}
+                  step={1}
+                  value={settings.mandalaMirrors ?? 0}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    onUpdateSettings({ mandalaMirrors: v === 1 ? 2 : v });
+                  }}
+                  className="w-full"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
+                <span>Размытие фона</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.backgroundBlur)}
+                  onChange={(e) => onUpdateSettings({ backgroundBlur: e.target.checked })}
+                  className="w-4 h-4 accent-[#F4A9C4] rounded"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
+                <span>Параллакс фона по курсору</span>
+                <input
+                  type="checkbox"
+                  checked={settings.parallaxEnabled !== false}
+                  onChange={(e) => onUpdateSettings({ parallaxEnabled: e.target.checked })}
+                  className="w-4 h-4 accent-[#F4A9C4] rounded"
+                />
+              </label>
+              {settings.parallaxEnabled !== false && (
+                <label className="block space-y-1 pl-2 border-l border-[#241B21]">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-[#B6A3AD]">Сила параллакса</span>
+                    <span className="font-mono tabular-nums text-[#F4A9C4]">
+                      {Math.round((settings.parallaxStrength ?? 0.35) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={1.0}
+                    step={0.05}
+                    value={settings.parallaxStrength ?? 0.35}
+                    onChange={(e) =>
+                      onUpdateSettings({ parallaxStrength: Number(e.target.value) })
+                    }
+                    className="w-full"
+                  />
+                </label>
+              )}
+
+              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
+                <span>Треугольники фона (Danser)</span>
+                <input
+                  type="checkbox"
+                  checked={settings.trianglesEnabled !== false}
+                  onChange={(e) => onUpdateSettings({ trianglesEnabled: e.target.checked })}
+                  className="w-4 h-4 accent-[#F4A9C4] rounded"
+                />
+              </label>
+              {settings.trianglesEnabled !== false && (
+                <div className="space-y-2 pl-2 border-l border-[#241B21]">
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-[#B6A3AD]">Плотность треугольников</span>
+                      <span className="font-mono tabular-nums text-[#F4A9C4]">
+                        {(settings.triangleDensity ?? 1.0).toFixed(1)}x
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.3}
+                      max={2.5}
+                      step={0.1}
+                      value={settings.triangleDensity ?? 1.0}
+                      onChange={(e) =>
+                        onUpdateSettings({ triangleDensity: Number(e.target.value) })
+                      }
+                      className="w-full"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-[#B6A3AD]">Размер треугольников</span>
+                      <span className="font-mono tabular-nums text-[#F4A9C4]">
+                        {(settings.triangleScale ?? 1.0).toFixed(1)}x
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.4}
+                      max={2.2}
+                      step={0.1}
+                      value={settings.triangleScale ?? 1.0}
+                      onChange={(e) =>
+                        onUpdateSettings({ triangleScale: Number(e.target.value) })
+                      }
+                      className="w-full"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-[#B6A3AD]">Скорость треугольников</span>
+                      <span className="font-mono tabular-nums text-[#F4A9C4]">
+                        {(settings.triangleSpeed ?? 1.0).toFixed(1)}x
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.3}
+                      max={2.5}
+                      step={0.1}
+                      value={settings.triangleSpeed ?? 1.0}
+                      onChange={(e) =>
+                        onUpdateSettings({ triangleSpeed: Number(e.target.value) })
+                      }
+                      className="w-full"
+                    />
+                  </label>
+                </div>
+              )}
+
+              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
+                <span>Вспышка при Kiai</span>
+                <input
+                  type="checkbox"
+                  checked={settings.kiaiFlash !== false}
+                  onChange={(e) => onUpdateSettings({ kiaiFlash: e.target.checked })}
+                  className="w-4 h-4 accent-[#F4A9C4] rounded"
+                />
+              </label>
+              {settings.kiaiFlash !== false && (
+                <label className="block space-y-1 pl-2 border-l border-[#241B21]">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-[#B6A3AD]">Яркость вспышки Kiai</span>
+                    <span className="font-mono tabular-nums text-[#F4A9C4]">
+                      {Math.round((settings.kiaiFlashBrightness ?? 0.2) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={0.6}
+                    step={0.05}
+                    value={settings.kiaiFlashBrightness ?? 0.2}
+                    onChange={(e) =>
+                      onUpdateSettings({ kiaiFlashBrightness: Number(e.target.value) })
+                    }
+                    className="w-full"
+                  />
+                </label>
+              )}
+
+              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
+                <span>Звёздные искры Kiai</span>
+                <input
+                  type="checkbox"
+                  checked={settings.kiaiParticles !== false}
+                  onChange={(e) => onUpdateSettings({ kiaiParticles: e.target.checked })}
+                  className="w-4 h-4 accent-[#F4A9C4] rounded"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
+                <span>Пульсация кругов под бит Kiai</span>
+                <input
+                  type="checkbox"
+                  checked={settings.hitCirclePulse !== false}
+                  onChange={(e) => onUpdateSettings({ hitCirclePulse: e.target.checked })}
+                  className="w-4 h-4 accent-[#F4A9C4] rounded"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
+                <span>Свечение объектов (Bloom)</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.shaderEffects)}
+                  onChange={(e) => onUpdateSettings({ shaderEffects: e.target.checked })}
+                  className="w-4 h-4 accent-[#F4A9C4] rounded"
+                />
+              </label>
+              {settings.shaderEffects && (
+                <label className="block space-y-1 pl-2 border-l border-[#241B21]">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-[#B6A3AD]">Интенсивность Bloom</span>
+                    <span className="font-mono tabular-nums text-[#F4A9C4]">
+                      {Math.round((settings.bloomIntensity ?? 0.12) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.04}
+                    max={0.35}
+                    step={0.02}
+                    value={settings.bloomIntensity ?? 0.12}
+                    onChange={(e) =>
+                      onUpdateSettings({ bloomIntensity: Number(e.target.value) })
+                    }
+                    className="w-full"
+                  />
+                </label>
+              )}
+
+              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
+                <span>Растяжение курсора по скорости</span>
+                <input
+                  type="checkbox"
+                  checked={settings.cursorSquashStretch !== false}
+                  onChange={(e) => onUpdateSettings({ cursorSquashStretch: e.target.checked })}
+                  className="w-4 h-4 accent-[#F4A9C4] rounded"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
+                <span>Шлейф размытия курсора (Motion Blur)</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.cursorDirectionalBlur)}
+                  onChange={(e) => onUpdateSettings({ cursorDirectionalBlur: e.target.checked })}
+                  className="w-4 h-4 accent-[#F4A9C4] rounded"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
+                <span>Волна клика курсора (кольцо скина)</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.cursorRipple)}
+                  onChange={(e) => onUpdateSettings({ cursorRipple: e.target.checked })}
+                  className="w-4 h-4 accent-[#F4A9C4] rounded"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
+                <span>Авторазмер курсора от CS карты</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.automaticCursorSizing)}
+                  onChange={(e) => onUpdateSettings({ automaticCursorSizing: e.target.checked })}
+                  className="w-4 h-4 accent-[#F4A9C4] rounded"
+                />
+              </label>
             </div>
           </>
         )}
@@ -1551,12 +2495,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   className="w-full"
                 />
                 {props.beatmap && (() => {
-                  const speed =
-                    settings.mods.includes('DT') || settings.mods.includes('NC')
-                      ? 1.5
-                      : settings.mods.includes('HT')
-                        ? 0.75
-                        : 1.0;
+                  const speed = calculateBaseTrackRate(settings.mods, settings.modSettings);
                   const totalSec =
                     (props.beatmap.metadata.duration +
                       (settings.includeIntro ? 2800 : 0) +
@@ -1571,7 +2510,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     ((settings.exportBitrateMbps * 1000 + audioKbps) * totalSec) / 8192,
                   );
                   return (
-                    <div className="flex justify-between text-[11px] font-mono tabular-nums text-[#7A6771]">
+                    <div className="flex justify-between text-[11px] font-mono tabular-nums text-[#9A8590]">
                       <span>Оценка размера</span>
                       <span className={estMb > 49 ? 'text-[#F2D69B]' : 'text-[#B6A3AD]'}>
                         ~{estMb.toFixed(1)} МБ
@@ -1647,7 +2586,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       Прошло {formatTimeMs(props.renderJob.elapsedSec * 1000)} · Осталось ~
                       {formatTimeMs(props.renderJob.etaSec * 1000)}
                     </div>
-                    <div className="text-[#7A6771]">{props.renderJob.codecLabel}</div>
+                    <div className="text-[#9A8590]">{props.renderJob.codecLabel}</div>
                   </div>
 
                   <button
@@ -1723,12 +2662,12 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
               >
                 <span className="flex items-center gap-2">
                   <Bot className="w-3.5 h-3.5 text-[#F4A9C4]" />
-                  <span>Telegram / Discord бот</span>
+                  <span>Автоматизация для ботов (API)</span>
                 </span>
                 {showBotPanel ? (
-                  <ChevronUp className="w-3.5 h-3.5 text-[#7A6771]" />
+                  <ChevronUp className="w-3.5 h-3.5 text-[#9A8590]" />
                 ) : (
-                  <ChevronDown className="w-3.5 h-3.5 text-[#7A6771]" />
+                  <ChevronDown className="w-3.5 h-3.5 text-[#9A8590]" />
                 )}
               </button>
 
@@ -1739,70 +2678,216 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 if (props.activeSetId) p.set('setId', String(props.activeSetId));
                 if (props.activeBeatmapId) p.set('beatmapId', String(props.activeBeatmapId));
                 if (settings.mods.length > 0) p.set('mods', settings.mods.join(','));
+                if (settings.mods.includes('CS') && modCfg.customSpeed) {
+                  p.set('customSpeed', String(modCfg.customSpeed));
+                }
+                if (settings.mods.includes('MR') && modCfg.mirrorMode) {
+                  p.set('mirrorMode', modCfg.mirrorMode);
+                }
+                if (settings.mods.includes('DA')) {
+                  if (typeof modCfg.daCS === 'number') p.set('daCS', String(modCfg.daCS));
+                  if (typeof modCfg.daAR === 'number') p.set('daAR', String(modCfg.daAR));
+                  if (typeof modCfg.daOD === 'number') p.set('daOD', String(modCfg.daOD));
+                  if (typeof modCfg.daHP === 'number') p.set('daHP', String(modCfg.daHP));
+                }
                 if (settings.includeIntro) p.set('intro', '1');
                 if (settings.includeOutro) p.set('outro', '1');
                 if (!settings.showSliderEndCircles) p.set('noEndCircles', '1');
                 if (!settings.showComboNumbers) p.set('noNumbers', '1');
+                if (!settings.showHud) p.set('hud', '0');
+                if (settings.showPpCounter) p.set('pp', '1');
+                if (settings.showLeaderboard) p.set('leaderboard', '1');
+                if (settings.autoPlayStyle && settings.autoPlayStyle !== 'linear') {
+                  p.set('dance', settings.autoPlayStyle);
+                }
+                if ((settings.mandalaMirrors ?? 0) > 0) {
+                  p.set('mandala', String(settings.mandalaMirrors));
+                }
+                if (settings.shaderEffects) p.set('bloom', '1');
+                if (settings.backgroundBlur) p.set('blur', '1');
+                if (settings.circleSizeMode === 'standard') p.set('csMode', 'standard');
                 if (settings.spinnerStyle === 'classic') p.set('spinner', 'classic');
                 if (settings.exportEncoderSpeed === 'quality') p.set('encoder', 'quality');
                 p.set('playfieldSize', settings.playfieldSize.toFixed(2));
+                p.set('dim', settings.backgroundDim.toFixed(2));
                 p.set('fps', String(settings.exportFps));
                 p.set('res', String(settings.exportHeight));
+                p.set('bitrate', String(settings.exportBitrateMbps));
+                p.set('format', settings.exportFormat);
+                if (settings.exportAspect !== '16:9') p.set('aspect', settings.exportAspect);
                 p.set('autorun', '1');
                 p.set('bot', '1');
                 const botDeepLink = `${origin}/?${p.toString()}`;
 
-                const telegramSnippet = `import aiohttp
+                const preparePayload: Record<string, unknown> = {
+                  ...(props.replay?.scoreId ? { scoreId: props.replay.scoreId } : {}),
+                  ...(props.activeSetId ? { setId: props.activeSetId } : {}),
+                  ...(props.activeBeatmapId ? { beatmapId: props.activeBeatmapId } : {}),
+                  preset: settings.exportQualityPreset === 'compact' ? 'telegram' : settings.exportQualityPreset,
+                  mods: settings.mods,
+                  ...(settings.mods.length > 0 ? { modSettings: modCfg } : {}),
+                  includeIntro: settings.includeIntro,
+                  includeOutro: settings.includeOutro,
+                  showSliderEndCircles: settings.showSliderEndCircles,
+                  showComboNumbers: settings.showComboNumbers,
+                  showHud: settings.showHud,
+                  showKeyOverlay: settings.showKeyOverlay,
+                  showHitErrorBar: settings.showHitErrorBar,
+                  showUrCounter: settings.showUrCounter,
+                  showPpCounter: settings.showPpCounter,
+                  showLeaderboard: settings.showLeaderboard,
+                  autoPlayStyle: settings.autoPlayStyle ?? 'linear',
+                  mandalaMirrors: settings.mandalaMirrors ?? 0,
+                  shaderEffects: Boolean(settings.shaderEffects),
+                  backgroundBlur: Boolean(settings.backgroundBlur),
+                  backgroundDim: settings.backgroundDim,
+                  playfieldSize: settings.playfieldSize,
+                  spinnerStyle: settings.spinnerStyle,
+                  exportHeight: settings.exportHeight,
+                  exportFps: settings.exportFps,
+                  exportBitrateMbps: settings.exportBitrateMbps,
+                  exportFormat: settings.exportFormat,
+                  exportAspect: settings.exportAspect,
+                  exportEncoderSpeed: settings.exportEncoderSpeed ?? 'fast',
+                };
+                const jsonSnippet = JSON.stringify(preparePayload, null, 2);
+
+                const telegramSnippet = `import asyncio, os, aiohttp
 from playwright.async_api import async_playwright
 
-async def render_osudroid(score_id: str, out_path: str):
-    async with aiohttp.ClientSession() as s:
-        async with s.post("${origin}/api/bot/prepare", json={
-            "scoreId": score_id,
-            "includeIntro": True,
-            "includeOutro": True,
-            "showSliderEndCircles": ${settings.showSliderEndCircles ? 'True' : 'False'},
-            "showComboNumbers": ${settings.showComboNumbers ? 'True' : 'False'},
-        }) as r:
+API = "${origin}"
+HEADERS = {"Authorization": f"Bearer {os.environ['BOT_API_TOKEN']}"} if os.getenv("BOT_API_TOKEN") else {}
+
+async def stage_file(s: aiohttp.ClientSession, data: bytes, filename: str) -> str:
+    async with s.post(f"{API}/api/bot/upload", data=data, headers={**HEADERS, "X-Filename": filename}) as r:
+        r.raise_for_status()
+        return (await r.json())["token"]
+
+async def render_osudroid(out_path: str, score_id: str | None = None, replay_bytes: bytes | None = None,
+                          replay_name: str = "replay.odr", map_bytes: bytes | None = None,
+                          map_name: str = "map.osz", skin_bytes: bytes | None = None, on_progress=None):
+    async with aiohttp.ClientSession(headers=HEADERS) as s:
+        payload = {
+            "preset": "${settings.exportQualityPreset === 'compact' ? 'telegram' : settings.exportQualityPreset ?? 'balanced'}",
+            "includeIntro": ${settings.includeIntro ? 'True' : 'False'},
+            "includeOutro": ${settings.includeOutro ? 'True' : 'False'},
+            "showPpCounter": ${settings.showPpCounter ? 'True' : 'False'},
+            "exportHeight": ${settings.exportHeight},
+            "exportFps": ${settings.exportFps},
+        }
+        if score_id: payload["scoreId"] = score_id
+        if replay_bytes: payload["replayToken"] = await stage_file(s, replay_bytes, replay_name)
+        if map_bytes: payload["mapToken"] = await stage_file(s, map_bytes, map_name)
+        if skin_bytes: payload["skinToken"] = await stage_file(s, skin_bytes, "skin.osk")
+
+        async with s.post(f"{API}/api/bot/prepare", json=payload) as r:
             prep = await r.json()
-    async with async_playwright() as pw:
-        browser = await pw.chromium.launch()
-        page = await browser.new_page(accept_downloads=True)
-        async with page.expect_download(timeout=180000) as dl:
+        job_id = prep["jobId"]
+
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(args=["--use-gl=angle", "--use-angle=swiftshader"])
+            page = await browser.new_page(viewport={"width": 1280, "height": 720})
             await page.goto(prep["renderUrl"])
-        await (await dl.value).save_as(out_path)
-        await browser.close()`;
+            while True:
+                await asyncio.sleep(1.5)
+                async with s.get(f"{API}/api/bot/job/{job_id}") as jr:
+                    st = await jr.json()
+                if on_progress: await on_progress(st)
+                if st.get("resultAvailable"): break
+                if st.get("status") in ("error", "cancelled"): raise RuntimeError(st.get("error") or st["status"])
+            await browser.close()
+
+        async with s.get(f"{API}/api/bot/job/{job_id}/video") as vr:
+            with open(out_path, "wb") as f: f.write(await vr.read())
+        await s.delete(f"{API}/api/bot/job/{job_id}")`;
 
                 const discordSnippet = `import { chromium } from 'playwright';
 
-export async function renderScoreForDiscord(scoreId) {
-  const prep = await fetch('${origin}/api/bot/prepare', {
+const API = '${origin}';
+const AUTH = process.env.BOT_API_TOKEN ? { Authorization: \`Bearer \${process.env.BOT_API_TOKEN}\` } : {};
+
+export async function stageBotFile(buf, filename) {
+  const res = await fetch(\`\${API}/api/bot/upload\`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      scoreId,
-      includeIntro: true,
-      includeOutro: true,
-      showSliderEndCircles: ${settings.showSliderEndCircles},
-      showComboNumbers: ${settings.showComboNumbers},
-    }),
+    headers: { ...AUTH, 'X-Filename': filename },
+    body: buf,
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return (await res.json()).token;
+}
+
+export async function renderForDiscord({ scoreId, replayBuf, replayName, mapBuf, mapName, onProgress }) {
+  const body = {
+    scoreId,
+    preset: '${settings.exportQualityPreset === 'compact' ? 'telegram' : settings.exportQualityPreset ?? 'balanced'}',
+    includeIntro: ${settings.includeIntro},
+    includeOutro: ${settings.includeOutro},
+    showPpCounter: ${settings.showPpCounter},
+    exportHeight: ${settings.exportHeight},
+    exportFps: ${settings.exportFps},
+  };
+  if (replayBuf) body.replayToken = await stageBotFile(replayBuf, replayName || 'replay.odr');
+  if (mapBuf) body.mapToken = await stageBotFile(mapBuf, mapName || 'map.osz');
+
+  const prep = await fetch(\`\${API}/api/bot/prepare\`, {
+    method: 'POST',
+    headers: { ...AUTH, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
   }).then((r) => r.json());
 
-  const browser = await chromium.launch();
-  const page = await browser.newPage({ acceptDownloads: true });
-  const [download] = await Promise.all([
-    page.waitForEvent('download', { timeout: 180_000 }),
-    page.goto(prep.renderUrl),
-  ]);
-  const path = await download.path();
+  const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader'] });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  await page.goto(prep.renderUrl);
+
+  while (true) {
+    await new Promise((r) => setTimeout(r, 1500));
+    const st = await fetch(\`\${API}/api/bot/job/\${prep.jobId}\`, { headers: AUTH }).then((r) => r.json());
+    if (onProgress) await onProgress(st);
+    if (st.resultAvailable) break;
+    if (st.status === 'error' || st.status === 'cancelled') throw new Error(st.error || st.status);
+  }
   await browser.close();
-  return path;
+
+  const video = Buffer.from(await fetch(\`\${API}/api/bot/job/\${prep.jobId}/video\`, { headers: AUTH }).then((r) => r.arrayBuffer()));
+  await fetch(\`\${API}/api/bot/job/\${prep.jobId}\`, { method: 'DELETE', headers: AUTH });
+  return video;
 }`;
+
+                const restSnippet = `# 1. Проверка возможностей, модов и лимитов
+GET  ${origin}/api/bot/capabilities
+
+# 2. Единый поиск карты, игрока и лидерборда (scoreId / player / md5 / beatmapId / q)
+GET  ${origin}/api/bot/resolve?player=Alekei&scoreId=123456
+
+# 3. Загрузка .odr / .osr / .osz / .osu / .osk (raw binary + X-Filename или JSON base64)
+POST ${origin}/api/bot/upload
+     Headers: X-Filename: replay.odr  (или Authorization: Bearer $BOT_API_TOKEN)
+     -> { "token": "uuid", "kind": "replay|map|skin" }
+
+# 4. Создание задачи рендера (replayToken + mapToken + skinToken или scoreId)
+POST ${origin}/api/bot/prepare
+     -> { "jobId", "statusPath", "videoPath", "renderUrl" }
+
+# 5. Открой renderUrl в Playwright, отслеживай прогресс и забери готовое видео
+GET    ${origin}/api/bot/job/:jobId        # progress, etaSec, resultAvailable
+GET    ${origin}/api/bot/job/:jobId/video  # готовый MP4 / WebM
+DELETE ${origin}/api/bot/job/:jobId        # очистка памяти после отправки`;
+
+                const activeSnippet =
+                  botFramework === 'telegram'
+                    ? telegramSnippet
+                    : botFramework === 'discord'
+                      ? discordSnippet
+                      : botFramework === 'rest'
+                        ? restSnippet
+                        : jsonSnippet;
 
                 return (
                   <div className="mt-2 rounded-md bg-[#000000] border border-[#241B21] p-3 space-y-2.5 text-[11px]">
                     <div className="text-[#B6A3AD] leading-relaxed">
-                      Отправь запрос на <span className="font-mono text-[#F4A9C4]">POST /api/bot/prepare</span> или открой ссылку авто-рендера в Playwright — видео скачается автоматически.
+                      Боты могут загружать <span className="font-mono text-[#F4A9C4]">.odr/.osr/.osz/.osk</span> через{' '}
+                      <span className="font-mono text-[#F4A9C4]">/api/bot/upload</span>, искать карты/лидерборды через{' '}
+                      <span className="font-mono text-[#F4A9C4]">/api/bot/resolve</span>, отслеживать прогресс и забирать MP4 по API.
                     </div>
 
                     <button
@@ -1817,37 +2902,42 @@ export async function renderScoreForDiscord(scoreId) {
                       </span>
                     </button>
 
-                    <div className="flex items-center justify-between gap-2 pt-1">
+                    <div className="flex items-center justify-between gap-1.5 pt-1 flex-wrap">
                       <div className="flex items-center gap-0.5 bg-[#0A080A] p-0.5 rounded border border-[#241B21]">
-                        {(['telegram', 'discord'] as const).map((fw) => (
+                        {(
+                          [
+                            { id: 'telegram', label: 'aiogram' },
+                            { id: 'discord', label: 'discord.js' },
+                            { id: 'rest', label: 'REST API' },
+                            { id: 'json', label: 'JSON' },
+                          ] as const
+                        ).map((fw) => (
                           <button
-                            key={fw}
+                            key={fw.id}
                             type="button"
-                            onClick={() => setBotFramework(fw)}
+                            onClick={() => setBotFramework(fw.id)}
                             className={`px-2 py-0.5 rounded text-[10px] font-mono cursor-pointer ${
-                              botFramework === fw
+                              botFramework === fw.id
                                 ? 'bg-[#26161E] text-[#F4A9C4]'
-                                : 'text-[#7A6771] hover:text-[#FAF4F7]'
+                                : 'text-[#9A8590] hover:text-[#FAF4F7]'
                             }`}
                           >
-                            {fw === 'telegram' ? 'aiogram / py' : 'discord.js'}
+                            {fw.label}
                           </button>
                         ))}
                       </div>
                       <button
                         type="button"
-                        onClick={() =>
-                          copyText('code', botFramework === 'telegram' ? telegramSnippet : discordSnippet)
-                        }
+                        onClick={() => copyText('code', activeSnippet)}
                         className="px-2 py-0.5 flex items-center gap-1 rounded bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-[10px] text-[#FAF4F7] cursor-pointer"
                       >
                         <Copy className="w-3 h-3 text-[#F4A9C4]" />
-                        <span>{copiedKey === 'code' ? 'Готово' : 'Копировать код'}</span>
+                        <span>{copiedKey === 'code' ? 'Готово' : 'Копировать'}</span>
                       </button>
                     </div>
 
-                    <pre className="p-2 rounded bg-[#070507] border border-[#241B21] font-mono text-[10px] text-[#B6A3AD] overflow-x-auto max-h-40 whitespace-pre">
-                      {botFramework === 'telegram' ? telegramSnippet : discordSnippet}
+                    <pre className="p-2 rounded bg-[#070507] border border-[#241B21] font-mono text-[10px] text-[#B6A3AD] overflow-x-auto max-h-48 whitespace-pre">
+                      {activeSnippet}
                     </pre>
                   </div>
                 );
