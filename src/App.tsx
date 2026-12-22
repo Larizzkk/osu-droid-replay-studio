@@ -133,7 +133,7 @@ const DEFAULT_SETTINGS: RenderSettings = {
   kiaiParticles: true,
   hitCirclePulse: true,
   shaderEffects: false,
-  bloomIntensity: 0.12,
+  bloomIntensity: 0.08,
   cursorSquashStretch: true,
   cursorDirectionalBlur: false,
   cursorRipple: false,

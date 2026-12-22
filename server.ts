@@ -1419,8 +1419,8 @@ interface BotJobRecord {
 }
 
 const BOT_TTL_MS = 15 * 60 * 1000;
-const MAX_BOT_STAGED_TOTAL_BYTES = 260 * 1024 * 1024;
-const MAX_BOT_RESULTS_TOTAL_BYTES = 360 * 1024 * 1024;
+const MAX_BOT_STAGED_TOTAL_BYTES = Math.max(32, Number(process.env.BOT_MAX_STAGED_MB) || 120) * 1024 * 1024;
+const MAX_BOT_RESULTS_TOTAL_BYTES = Math.max(64, Number(process.env.BOT_MAX_RESULTS_MB) || 180) * 1024 * 1024;
 const MAX_BOT_SKIN_BYTES = 90 * 1024 * 1024;
 const MAX_BOT_VIDEO_RESULT_BYTES = 160 * 1024 * 1024;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

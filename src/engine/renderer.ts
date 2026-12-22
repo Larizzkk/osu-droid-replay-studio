@@ -16,6 +16,8 @@ import {
   type SampledReplayPointer,
   type SpinnerSampleTrack,
 } from './replayParser';
+import { MOD_ICON_MAP, getBundledModIconImage } from './modIcons';
+import { getBundledClientImage } from './clientAssets';
 import type {
   ActiveGameplayState,
   ApproachDifferentStyle,
@@ -35,8 +37,10 @@ interface PointerMotionState {
   lastTime: number;
   vx: number;
   vy: number;
+  hasVel: boolean;
   stretch: number;
   angle: number;
+  hasAngle: boolean;
   history: Array<{ x: number; y: number; time: number }>;
 }
 
@@ -48,6 +52,8 @@ interface TriangleSeed {
   colorIdx: number;
   alpha: number;
   depth: number;
+  flipped: boolean;
+  shade: number;
 }
 
 interface SliderCacheEntry {
@@ -123,7 +129,12 @@ export function getRenderTimeline(
   };
 }
 
+const HEX_RGBA_CACHE = new Map<string, string>();
+
 function hexToRgba(hex: string, alpha: number): string {
+  const key = `${hex}|${alpha}`;
+  const cached = HEX_RGBA_CACHE.get(key);
+  if (cached !== undefined) return cached;
   const clean = hex.replace('#', '');
   const full =
     clean.length === 3
@@ -133,8 +144,11 @@ function hexToRgba(hex: string, alpha: number): string {
           .join('')
       : clean;
   const num = parseInt(full, 16);
-  if (!Number.isFinite(num)) return `rgba(244,169,196,${alpha})`;
-  return `rgba(${(num >> 16) & 255},${(num >> 8) & 255},${num & 255},${alpha})`;
+  const out = !Number.isFinite(num)
+    ? `rgba(244,169,196,${alpha})`
+    : `rgba(${(num >> 16) & 255},${(num >> 8) & 255},${num & 255},${alpha})`;
+  if (HEX_RGBA_CACHE.size < 512) HEX_RGBA_CACHE.set(key, out);
+  return out;
 }
 
 /**
@@ -158,8 +172,25 @@ export class OsuReplayRenderer {
   private bgCacheBlur = false;
   private bgCacheImg: HTMLImageElement | null = null;
   private bgPalette: string[] = ['#F4A9C4', '#8FD3E8', '#B8B5F5', '#F2D69B'];
+  private bgPaletteRgb: Uint8Array = new Uint8Array(0);
   private bgPaletteImg: HTMLImageElement | null = null;
+  private triangleSpriteCache = new Map<string, HTMLCanvasElement>();
+  private triangleCacheKey = '';
+  private kiaiParticleVx = new Float32Array(2 * 80);
+  private kiaiParticleVy = new Float32Array(2 * 80);
+  private kiaiParticleAx = new Float32Array(2 * 80);
+  private kiaiParticleRot = new Float32Array(2 * 80);
+  private kiaiStarCache: HTMLCanvasElement | null = null;
   private bloomCanvas: HTMLCanvasElement | null = null;
+  private bloomAccumCanvas: HTMLCanvasElement | null = null;
+  private flMaskCache: HTMLCanvasElement | null = null;
+  private flMaskRadius = 0;
+  private marqueeCache: HTMLCanvasElement | null = null;
+  private marqueeCacheKey = '';
+  private marqueeCacheW = 0;
+  private hudLayoutCache: HudElementLayoutConfig[] | null = null;
+  private hudLayoutCacheKey = '';
+  private tintedImageCache = new WeakMap<ImageBitmap | HTMLImageElement, Map<string, HTMLCanvasElement>>();
   private triangleSeeds: TriangleSeed[] = [];
 
   private sliderCache = new Map<number, SliderCacheEntry>();
@@ -240,6 +271,24 @@ export class OsuReplayRenderer {
     this.skin = initialSkin;
     this.refreshSliderBallFrames();
     this.initTriangleSeeds();
+    this.initKiaiParticleSeeds();
+  }
+
+  private initKiaiParticleSeeds(): void {
+    // Precompute deterministic GameScene.java:3777-3873 particle velocities/rotations into flat typed arrays
+    for (let side = 0; side < 2; side++) {
+      const sign = side === 0 ? 1 : -1;
+      for (let i = 0; i < 80; i++) {
+        const idx = side * 80 + i;
+        const h1 = Math.abs(Math.sin((i + 1) * 12.9898 + side * 78.233) * 43758.5453) % 1;
+        const h2 = Math.abs(Math.sin((i + 1) * 39.3468 + side * 11.135) * 24634.6345) % 1;
+        const h3 = Math.abs(Math.sin((i + 1) * 93.9898 + side * 67.345) * 19283.4712) % 1;
+        this.kiaiParticleVx[idx] = sign * (150 + h1 * 280);
+        this.kiaiParticleVy[idx] = -(480 + h2 * 40);
+        this.kiaiParticleAx[idx] = sign * 10;
+        this.kiaiParticleRot[idx] = h3 * Math.PI * 2;
+      }
+    }
   }
 
   private initTriangleSeeds(): void {
@@ -249,16 +298,20 @@ export class OsuReplayRenderer {
       s = (s * 1664525 + 1013904223) >>> 0;
       return s / 4294967296;
     };
-    for (let i = 0; i < 120; i++) {
-      const depth = 0.35 + rand() * 0.65;
+    for (let i = 0; i < 200; i++) {
+      // Exact DanserTriangleBackground.java: MIN_SIZE=60, MAX_SIZE=200, flipped 50%, shade=0..0.2
+      const norm = rand();
+      const depth = 0.2 + norm * 0.8;
       out.push({
         xFrac: rand(),
-        yOffset: rand() * 1.4,
-        size: 0.45 + depth * 1.05,
-        speed: 0.55 + depth * 0.85,
-        colorIdx: i % 4,
-        alpha: 0.08 + depth * 0.14,
+        yOffset: rand(),
+        size: 60 + norm * 140,
+        speed: 0.2 + (1 - norm * 0.8) * 1.4,
+        colorIdx: Math.floor(rand() * 10000),
+        alpha: 1,
         depth,
+        flipped: rand() >= 0.5,
+        shade: rand() * 0.2,
       });
     }
     this.triangleSeeds = out;
@@ -315,6 +368,9 @@ export class OsuReplayRenderer {
       this.lightingSpriteCache.clear();
       this.spinnerGlowCache = null;
       this.spinnerMiddleCache.clear();
+      this.tintedImageCache = new WeakMap();
+      this.hudLayoutCache = null;
+      this.hudLayoutCacheKey = '';
       this.lastSkinId = skin.id;
       this.lastSkinImageCount = skin.loadedImageCount;
       this.onAssetReady?.();
@@ -571,6 +627,23 @@ export class OsuReplayRenderer {
     this.bgCache = null;
     zeroCanvas(this.bloomCanvas);
     this.bloomCanvas = null;
+    zeroCanvas(this.bloomAccumCanvas);
+    this.bloomAccumCanvas = null;
+    zeroCanvas(this.flMaskCache);
+    this.flMaskCache = null;
+    this.flMaskRadius = 0;
+    zeroCanvas(this.marqueeCache);
+    this.marqueeCache = null;
+    this.marqueeCacheKey = '';
+    this.marqueeCacheW = 0;
+    zeroCanvas(this.kiaiStarCache);
+    this.kiaiStarCache = null;
+    for (const c of this.triangleSpriteCache.values()) zeroCanvas(c);
+    this.triangleSpriteCache.clear();
+    this.triangleCacheKey = '';
+    this.hudLayoutCache = null;
+    this.hudLayoutCacheKey = '';
+    this.tintedImageCache = new WeakMap();
     zeroCanvas(this.tintScratchCanvas);
     this.tintScratchCanvas = null;
     zeroCanvas(this.paletteScratchCanvas);
@@ -758,48 +831,78 @@ export class OsuReplayRenderer {
   private ensureBgPalette(): string[] {
     if (this.bgPaletteImg === this.bgImage) return this.bgPalette;
     this.bgPaletteImg = this.bgImage;
-    const defaults = ['#F4A9C4', '#8FD3E8', '#B8B5F5', '#F2D69B'];
+    this.triangleSpriteCache.clear();
+    this.triangleCacheKey = '';
     if (!this.bgImage || this.bgImage.naturalWidth <= 0) {
-      this.bgPalette = defaults;
+      this.bgPalette = [];
+      this.bgPaletteRgb = new Uint8Array(0);
       return this.bgPalette;
     }
     try {
+      // Exact DanserTriangleBackground.java extractPalette():
+      // 3-bit RGB quantization, skip transparent/black, top-10 distinct colors (dr^2+dg^2+db^2 >= 900).
       if (!this.paletteScratchCanvas) {
         this.paletteScratchCanvas = document.createElement('canvas');
-        this.paletteScratchCanvas.width = 16;
-        this.paletteScratchCanvas.height = 16;
+        this.paletteScratchCanvas.width = 64;
+        this.paletteScratchCanvas.height = 64;
       }
       const pctx = this.paletteScratchCanvas.getContext('2d');
-      if (!pctx) return defaults;
-      pctx.drawImage(this.bgImage, 0, 0, 16, 16);
-      const data = pctx.getImageData(0, 0, 16, 16).data;
-      const samples: Array<{ r: number; g: number; b: number; sat: number }> = [];
-      for (let i = 0; i < data.length; i += 16) {
+      if (!pctx) {
+        this.bgPalette = [];
+        this.bgPaletteRgb = new Uint8Array(0);
+        return this.bgPalette;
+      }
+      pctx.clearRect(0, 0, 64, 64);
+      pctx.drawImage(this.bgImage, 0, 0, 64, 64);
+      const data = pctx.getImageData(0, 0, 64, 64).data;
+      const buckets = new Map<number, [number, number, number, number]>();
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 128) continue;
         const r = data[i];
         const g = data[i + 1];
         const b = data[i + 2];
-        const max = Math.max(r, g, b);
-        const min = Math.min(r, g, b);
-        const lum = (r * 0.299 + g * 0.587 + b * 0.114) / 255;
-        if (lum >= 0.16 && lum <= 0.88) {
-          samples.push({ r, g, b, sat: max - min });
+        if (r + g + b === 0) continue;
+        const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+        const bucket = buckets.get(key);
+        if (bucket) {
+          bucket[0] += r;
+          bucket[1] += g;
+          bucket[2] += b;
+          bucket[3]++;
+        } else {
+          buckets.set(key, [r, g, b, 1]);
         }
       }
-      if (samples.length < 4) {
-        this.bgPalette = defaults;
-        return this.bgPalette;
+      const sorted = Array.from(buckets.values()).sort((a, b) => b[3] - a[3]);
+      const rgb: Array<[number, number, number]> = [];
+      for (let i = 0; i < sorted.length && rgb.length < 10; i++) {
+        const [sr, sg, sb, n] = sorted[i];
+        const r = Math.round(sr / n);
+        const g = Math.round(sg / n);
+        const b = Math.round(sb / n);
+        let tooClose = false;
+        for (let j = 0; j < rgb.length; j++) {
+          const dr = r - rgb[j][0];
+          const dg = g - rgb[j][1];
+          const db = b - rgb[j][2];
+          if (dr * dr + dg * dg + db * db < 900) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (!tooClose) rgb.push([r, g, b]);
       }
-      samples.sort((a, b) => b.sat - a.sat);
-      const picked: string[] = [];
-      for (let i = 0; i < samples.length && picked.length < 4; i += Math.max(1, Math.floor(samples.length / 6))) {
-        const c = samples[i];
-        const hex = `#${c.r.toString(16).padStart(2, '0')}${c.g.toString(16).padStart(2, '0')}${c.b.toString(16).padStart(2, '0')}`;
-        if (!picked.includes(hex)) picked.push(hex);
+      this.bgPalette = rgb.map(([r, g, b]) => `${r},${g},${b}`);
+      const flat = new Uint8Array(rgb.length * 3);
+      for (let i = 0; i < rgb.length; i++) {
+        flat[i * 3] = rgb[i][0];
+        flat[i * 3 + 1] = rgb[i][1];
+        flat[i * 3 + 2] = rgb[i][2];
       }
-      while (picked.length < 4) picked.push(defaults[picked.length]);
-      this.bgPalette = picked;
+      this.bgPaletteRgb = flat;
     } catch {
-      this.bgPalette = defaults;
+      this.bgPalette = [];
+      this.bgPaletteRgb = new Uint8Array(0);
     }
     return this.bgPalette;
   }
@@ -1296,19 +1399,15 @@ export class OsuReplayRenderer {
     const useRealReplay =
       settings.useReplay && this.replay !== null && this.replay.frames.length > 0;
 
-    // Optional Intro scene (timeMs < 0)
+    // Optional Intro scene (timeMs < 0) — GameLoaderScene.kt draws unblurred full-bleed BG + dimBox
     if (settings.includeIntro && timeMs < 0) {
-      const bgCanvas = this.ensureBackgroundCache(canvasW, canvasH, settings.backgroundDim, bgBlur, 1);
-      ctx.drawImage(bgCanvas, 0, 0);
       const introProg = Math.max(0, Math.min(1, (timeMs + timeline.introMs) / Math.max(1, timeline.introMs)));
       this.renderIntroScene(ctx, canvasW, canvasH, introProg, settings, useRealReplay);
       return emptyState;
     }
 
-    // Optional Outro ranking scene (timeMs >= mapDurationMs)
+    // Optional Outro ranking scene (timeMs >= mapDurationMs) — ScoringScene.java draws unblurred width-fit BG
     if (settings.includeOutro && timeMs >= timeline.mapDurationMs) {
-      const bgCanvas = this.ensureBackgroundCache(canvasW, canvasH, settings.backgroundDim, bgBlur, 1);
-      ctx.drawImage(bgCanvas, 0, 0);
       const finalIdx = this.judgementEvents.length - 1;
       const finalState = this.buildGameplayState(timeline.mapDurationMs, finalIdx);
       const outroMs = Math.max(1, timeMs - timeline.mapDurationMs);
@@ -1461,19 +1560,17 @@ export class OsuReplayRenderer {
       this.drawDanserTriangles(ctx, canvasW, canvasH, timeMs, kiai, settings, this.parallaxX, this.parallaxY);
     }
 
-    // Kiai Flash & Side Star Spouts (osu!droid+ GameScene.java kiaiFlashOverlay / kiaiParticles)
+    // Kiai Flash & Side Star Spouts (exact osu!droid+ GameScene.java:3777-3949)
     if (kiai.active) {
       if (settings.kiaiFlash !== false) {
-        const sinceKiai = timeMs - kiai.kiaiStartMs;
-        if (sinceKiai >= 0 && sinceKiai < 550) {
-          const env = sinceKiai < 140 ? sinceKiai / 140 : 1 - (sinceKiai - 140) / 410;
-          const flashAlpha = Math.max(0, env) * Math.max(0.02, Math.min(0.6, settings.kiaiFlashBrightness ?? 0.2));
-          if (flashAlpha > 0.004) {
-            ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
+        const sinceKiai = (timeMs - kiai.kiaiStartMs) / 1000;
+        if (sinceKiai >= 0 && sinceKiai < 0.55) {
+          const env = sinceKiai < 0.15 ? sinceKiai / 0.15 : 1 - (sinceKiai - 0.15) / 0.4;
+          const maxAlpha = Math.max(0.01, Math.min(0.6, settings.kiaiFlashBrightness ?? 0.2));
+          const flashAlpha = Math.max(0, env) * maxAlpha;
+          if (flashAlpha > 0.002) {
             ctx.fillStyle = `rgba(255, 255, 255, ${flashAlpha.toFixed(4)})`;
             ctx.fillRect(0, 0, canvasW, canvasH);
-            ctx.restore();
           }
         }
       }
@@ -1516,7 +1613,7 @@ export class OsuReplayRenderer {
 
     const mirrorCountRaw = Math.round(settings.mandalaMirrors ?? 0);
     const mirrorPasses = mirrorCountRaw >= 2 && mirrorCountRaw <= 8 ? mirrorCountRaw : 1;
-    const brRpm = Math.max(0.1, Math.min(4.0, settings.modSettings?.brSpinSpeed ?? 0.5));
+    const brRpm = Math.max(0.02, Math.min(12.0, settings.modSettings?.brSpinSpeed ?? 0.5));
     const brSign = settings.modSettings?.brDirection === 'ccw' ? -1 : 1;
     const barrelAngle = barrelRoll ? ((timeMs / 60000) * brRpm * brSign * Math.PI * 2) : 0;
     const pfCenterX = this.osuToCanvasX(OSU_WIDTH * 0.5);
@@ -1537,8 +1634,8 @@ export class OsuReplayRenderer {
         this.drawFollowPoints(ctx, hitObjects, startIdx, endIdx, timeMs, hardRock);
       }
 
-      // Hidden mod disables hit lighting / burst glow on hit (GameScene.java:3180)
-      if (settings.showHitBursts && !hdFadeBody && lastJudgIdx >= 0) {
+      // GameScene.java:3159-3173 renders combo hit lighting even under Hidden (only circle/slider burst effects are suppressed)
+      if (settings.showHitBursts && lastJudgIdx >= 0) {
         this.drawHitLighting(ctx, timeMs, hardRock, lastJudgIdx, comboColors, synesthesia);
       }
 
@@ -1672,18 +1769,9 @@ export class OsuReplayRenderer {
 
     ctx.restore();
 
-    // Optional osu!droid+ additive Bloom shader post-processing over gameplay scene (BloomEffect.java)
+    // Optional osu!droid+ 4-tap additive Bloom post-effect (exact BloomEffect.java)
     if (settings.shaderEffects) {
-      this.applyBloomPostEffect(ctx, canvasW, canvasH, settings.bloomIntensity ?? 0.12);
-    }
-
-    // Subtle Kiai beat pulse wash (only when Kiai Flash is enabled)
-    if (kiai.active && settings.kiaiFlash !== false) {
-      const kiaiAlpha = Math.max(0, 1 - kiai.beatPhase * 1.8) * 0.045;
-      if (kiaiAlpha > 0.004) {
-        ctx.fillStyle = `rgba(255, 255, 255, ${(kiaiAlpha * 0.65).toFixed(4)})`;
-        ctx.fillRect(0, 0, canvasW, canvasH);
-      }
+      this.applyBloomPostEffect(ctx, canvasW, canvasH, settings.bloomIntensity ?? 0.08);
     }
 
     // Flashlight mask mapped to main cursor with FlashLightEntity followDelay, combo shrink, break expansion & slider dim
@@ -1760,47 +1848,89 @@ export class OsuReplayRenderer {
     parallaxX: number,
     parallaxY: number,
   ): void {
-    const palette = this.ensureBgPalette();
-    const density = Math.max(0.25, Math.min(2.5, settings.triangleDensity ?? 1.0));
-    const scaleMult = Math.max(0.4, Math.min(2.2, settings.triangleScale ?? 1.0));
-    const speedMult = Math.max(0.3, Math.min(2.5, settings.triangleSpeed ?? 1.0));
-    const count = Math.min(this.triangleSeeds.length, Math.max(12, Math.round(52 * density)));
-    const baseSize = Math.min(w, h) * 0.085 * scaleMult;
-    const scrollSec = (timeMs / 1000) * speedMult * (kiai.active ? 1.25 : 1.0);
-    const kiaiGlow = kiai.active ? 1 + kiai.beatFactor * 0.42 : 1;
-    const cos60 = 0.8660254;
+    // Exact port of osu!droid+ DanserTriangleBackground.java (danser-go triangles.go)
+    // Optimized: pre-baked gradient triangle sprites eliminate per-frame createLinearGradient & path fill.
+    this.ensureBgPalette();
+    const brightness = Math.max(0, Math.min(1, 1 - settings.backgroundDim));
+    if (brightness <= 0.002) return;
 
-    ctx.save();
+    const density = Math.max(0.0, Math.min(5.0, settings.triangleDensity ?? 1.0));
+    const scaleMult = Math.max(0.1, Math.min(2.5, settings.triangleScale ?? 1.0));
+    const speedMult = Math.max(0.1, Math.min(3.0, settings.triangleSpeed ?? 1.0));
+    const count = Math.min(this.triangleSeeds.length, Math.max(0, Math.round(40 * density)));
+    if (count === 0) return;
+
+    const heightScale = h / 768;
+    const beatBoost = kiai.active ? kiai.beatFactor * 1.6 : 0;
+    const avgFrames = (timeMs / 16) * (0.5 + beatBoost * 0.35) * speedMult;
+    const pShiftX = -parallaxX * w * 0.025 * Math.max(0, Math.min(1, settings.parallaxStrength ?? 0.35));
+    const pShiftY = -parallaxY * h * 0.025 * Math.max(0, Math.min(1, settings.parallaxStrength ?? 0.35));
+    const aspectTri = 1.1547005; // equilateral width / height (2 / sqrt(3))
+
+    const brightQ = Math.round(brightness * 200);
+    const palCount = Math.floor(this.bgPaletteRgb.length / 3);
+    const spriteKeyPrefix = `${brightQ}|${palCount}`;
+    if (this.triangleCacheKey !== spriteKeyPrefix) {
+      for (const c of this.triangleSpriteCache.values()) { c.width = 0; c.height = 0; }
+      this.triangleSpriteCache.clear();
+      this.triangleCacheKey = spriteKeyPrefix;
+    }
+
+    const bakeTri = (key: string, r: number, g: number, b: number, flipped: boolean): HTMLCanvasElement => {
+      const existing = this.triangleSpriteCache.get(key);
+      if (existing) return existing;
+      const sh = 192;
+      const sw = Math.ceil(sh * aspectTri);
+      const c = document.createElement('canvas');
+      c.width = sw;
+      c.height = sh;
+      const tctx = c.getContext('2d');
+      if (tctx) {
+        tctx.beginPath();
+        if (flipped) {
+          tctx.moveTo(sw * 0.5, sh);
+          tctx.lineTo(sw, 0);
+          tctx.lineTo(0, 0);
+        } else {
+          tctx.moveTo(sw * 0.5, 0);
+          tctx.lineTo(sw, sh);
+          tctx.lineTo(0, sh);
+        }
+        tctx.closePath();
+        const grad = flipped
+          ? tctx.createLinearGradient(0, sh, 0, 0)
+          : tctx.createLinearGradient(0, 0, 0, sh);
+        grad.addColorStop(0, `rgb(${r},${g},${b})`);
+        grad.addColorStop(1, `rgb(${Math.round(r * 0.72)},${Math.round(g * 0.72)},${Math.round(b * 0.72)})`);
+        tctx.fillStyle = grad;
+        tctx.fill();
+      }
+      this.triangleSpriteCache.set(key, c);
+      return c;
+    };
+
     for (let i = 0; i < count; i++) {
       const t = this.triangleSeeds[i];
-      const sz = baseSize * t.size;
-      const travelSpan = h + sz * 2.6;
-      const rawY = ((t.yOffset - (scrollSec * t.speed * 0.14)) % 1.4 + 1.4) % 1.4;
-      const py = rawY / 1.4 * travelSpan - sz * 1.3 - parallaxY * (14 * t.depth);
-      const px = t.xFrac * w - parallaxX * (18 * t.depth);
-      const color = palette[t.colorIdx % palette.length];
-      const alpha = Math.min(0.42, t.alpha * kiaiGlow);
+      const triH = t.size * heightScale * scaleMult;
+      const triW = triH * aspectTri;
+      const travelSpan = h + triH * 2;
+      const rawY = (((t.yOffset * travelSpan - avgFrames * t.speed * heightScale) % travelSpan) + travelSpan) % travelSpan;
+      const cy = rawY - triH + pShiftY;
+      const cx = t.xFrac * w + pShiftX;
 
-      // Subtle dark base shadow for depth separation
-      ctx.globalAlpha = alpha * 0.45;
-      ctx.fillStyle = '#000000';
-      ctx.beginPath();
-      ctx.moveTo(px + 2, py - sz * 0.58 + 3);
-      ctx.lineTo(px + sz * 0.5 + 2, py + sz * cos60 * 0.42 + 3);
-      ctx.lineTo(px - sz * 0.5 + 2, py + sz * cos60 * 0.42 + 3);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.moveTo(px, py - sz * 0.58);
-      ctx.lineTo(px + sz * 0.5, py + sz * cos60 * 0.42);
-      ctx.lineTo(px - sz * 0.5, py + sz * cos60 * 0.42);
-      ctx.closePath();
-      ctx.fill();
+      let sprite: HTMLCanvasElement;
+      if (palCount > 0) {
+        const pIdx = t.colorIdx % palCount;
+        const r = Math.round(this.bgPaletteRgb[pIdx * 3] * brightness);
+        const g = Math.round(this.bgPaletteRgb[pIdx * 3 + 1] * brightness);
+        const b = Math.round(this.bgPaletteRgb[pIdx * 3 + 2] * brightness);
+        sprite = bakeTri(`p${pIdx}:${t.flipped ? 1 : 0}`, r, g, b, t.flipped);
+      } else {
+        const v = Math.round(t.shade * brightness * 255);
+        sprite = bakeTri(`m${v}:${t.flipped ? 1 : 0}`, v, v, v, t.flipped);
+      }
+      ctx.drawImage(sprite, cx - triW * 0.5, cy - triH * 0.5, triW, triH);
     }
-    ctx.restore();
   }
 
   private drawKiaiParticles(
@@ -1810,51 +1940,77 @@ export class OsuReplayRenderer {
     timeMs: number,
     kiaiStartMs: number,
   ): void {
-    const dt = (timeMs - kiaiStartMs) / 1000;
-    if (dt < 0 || dt > 1.45) return;
-    const palette = this.ensureBgPalette();
-    const fade = dt < 0.12 ? dt / 0.12 : Math.max(0, 1 - (dt - 0.12) / 1.33);
-    if (fade <= 0.01) return;
+    // Exact port of osu!droid+ GameScene.java initializeKiaiParticles() (lines 3777-3873):
+    // Optimized: precomputed Float32Array seeds, cached 5-point star sprite, and live-index windowing.
+    const elapsedSec = (timeMs - kiaiStartMs) / 1000;
+    if (elapsedSec < 0 || elapsedSec > 3.0) return;
 
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    const scaleUnit = Math.min(w, h) / 720;
-    const particlesPerSide = 18;
+    const scaleX = w / 1280;
+    const scaleY = h / 720;
+    const scaleUnit = Math.min(scaleX, scaleY);
+    let starImg: ImageBitmap | HTMLImageElement | HTMLCanvasElement | undefined = this.skin.images['sliderscorepoint'];
+    const baseStarSize = starImg
+      ? this.getImageLogicalSize('sliderscorepoint', starImg as ImageBitmap | HTMLImageElement).w * scaleUnit * 0.65
+      : 18 * scaleUnit;
+    if (!starImg) {
+      if (!this.kiaiStarCache) {
+        const sc = document.createElement('canvas');
+        sc.width = 48;
+        sc.height = 48;
+        const sctx = sc.getContext('2d');
+        if (sctx) {
+          const outer = 21.6;
+          const inner = outer * 0.42;
+          sctx.fillStyle = '#FFFFFF';
+          sctx.beginPath();
+          for (let p = 0; p < 10; p++) {
+            const ang = (p * Math.PI) / 5 - Math.PI * 0.5;
+            const rad = p % 2 === 0 ? outer : inner;
+            const px = 24 + Math.cos(ang) * rad;
+            const py = 24 + Math.sin(ang) * rad;
+            if (p === 0) sctx.moveTo(px, py);
+            else sctx.lineTo(px, py);
+          }
+          sctx.closePath();
+          sctx.fill();
+        }
+        this.kiaiStarCache = sc;
+      }
+      starImg = this.kiaiStarCache;
+    }
+
+    const totalSpawned = Math.min(80, Math.floor(Math.min(2.0, elapsedSec) * 40));
+    const startI = Math.max(0, Math.floor((elapsedSec - 1.0) * 40));
+    if (startI >= totalSpawned) return;
+
+    const ay = 30 * scaleY;
     for (let side = 0; side < 2; side++) {
-      const originX = side === 0 ? -12 * scaleUnit : w + 12 * scaleUnit;
-      const originY = h * 0.52;
-      const dir = side === 0 ? 1 : -1;
-      for (let i = 0; i < particlesPerSide; i++) {
-        const seed1 = ((i * 73 + side * 41) % 97) / 97;
-        const seed2 = ((i * 139 + side * 29) % 101) / 101;
-        const vx = dir * (220 + seed1 * 420) * scaleUnit;
-        const vy = (-280 + seed2 * 380) * scaleUnit;
-        const grav = 380 * scaleUnit;
-        const x = originX + vx * dt;
-        const y = originY + vy * dt + 0.5 * grav * dt * dt;
-        const r = (4 + (i % 4) * 2.2) * scaleUnit * (1 - dt * 0.35);
-        const rot = dt * (2.5 + seed2 * 4) * (i % 2 === 0 ? 1 : -1);
+      const originX = side === 0 ? -40 * scaleX : w;
+      const originY = h * 0.75;
+      const baseIdx = side * 80;
 
-        ctx.globalAlpha = fade * (0.45 + 0.4 * seed1);
-        ctx.fillStyle = i % 3 === 0 ? '#FFFFFF' : palette[i % palette.length];
-        const cos = Math.cos(rot);
-        const sin = Math.sin(rot);
-        const outer = r * 1.4;
-        const inner = r * 0.38;
-        ctx.beginPath();
-        ctx.moveTo(x + sin * outer, y - cos * outer);
-        ctx.lineTo(x + cos * inner + sin * inner, y + sin * inner - cos * inner);
-        ctx.lineTo(x + cos * outer, y + sin * outer);
-        ctx.lineTo(x + cos * inner - sin * inner, y + sin * inner + cos * inner);
-        ctx.lineTo(x - sin * outer, y + cos * outer);
-        ctx.lineTo(x - cos * inner - sin * inner, y - sin * inner + cos * inner);
-        ctx.lineTo(x - cos * outer, y - sin * outer);
-        ctx.lineTo(x - cos * inner + sin * inner, y - sin * inner - cos * inner);
-        ctx.closePath();
-        ctx.fill();
+      for (let i = startI; i < totalSpawned; i++) {
+        const age = elapsedSec - i / 40;
+        if (age < 0 || age >= 1.0) continue;
+
+        const idx = baseIdx + i;
+        const vx = this.kiaiParticleVx[idx] * scaleX;
+        const vy = this.kiaiParticleVy[idx] * scaleY;
+        const ax = this.kiaiParticleAx[idx] * scaleX;
+        const rotRad = this.kiaiParticleRot[idx];
+
+        const x = originX + vx * age + 0.5 * ax * age * age;
+        const y = originY + vy * age + 0.5 * ay * age * age;
+        const sz = baseStarSize * (0.5 + 1.5 * age);
+        ctx.globalAlpha = 1 - age;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(rotRad);
+        ctx.drawImage(starImg, -sz * 0.5, -sz * 0.5, sz, sz);
+        ctx.restore();
       }
     }
-    ctx.restore();
+    ctx.globalAlpha = 1;
   }
 
   private applyBloomPostEffect(
@@ -1863,29 +2019,43 @@ export class OsuReplayRenderer {
     h: number,
     intensity: number,
   ): void {
-    const bw = Math.max(160, Math.round(w * 0.25));
-    const bh = Math.max(90, Math.round(h * 0.25));
+    // Exact port of osu!droid+ BloomEffect.java:
+    // Accumulates the 4 diagonal additive taps at half-res (4x less CPU memory bandwidth)
+    // and composites onto the finished frame in a single 'lighter' pass.
+    const bw = Math.max(320, Math.round(w * 0.5));
+    const bh = Math.max(180, Math.round(h * 0.5));
     if (!this.bloomCanvas) this.bloomCanvas = document.createElement('canvas');
     if (this.bloomCanvas.width !== bw) this.bloomCanvas.width = bw;
     if (this.bloomCanvas.height !== bh) this.bloomCanvas.height = bh;
+    if (!this.bloomAccumCanvas) this.bloomAccumCanvas = document.createElement('canvas');
+    if (this.bloomAccumCanvas.width !== bw) this.bloomAccumCanvas.width = bw;
+    if (this.bloomAccumCanvas.height !== bh) this.bloomAccumCanvas.height = bh;
     const bctx = this.bloomCanvas.getContext('2d');
-    if (!bctx) return;
+    const actx = this.bloomAccumCanvas.getContext('2d');
+    if (!bctx || !actx) return;
 
     bctx.imageSmoothingEnabled = true;
-    bctx.imageSmoothingQuality = 'low';
+    bctx.imageSmoothingQuality = 'medium';
     bctx.clearRect(0, 0, bw, bh);
     bctx.drawImage(ctx.canvas, 0, 0, w, h, 0, 0, bw, bh);
 
-    const alpha = Math.max(0.02, Math.min(0.4, intensity));
-    const ox = Math.max(2, w * 0.004);
-    const oy = Math.max(2, h * 0.004);
+    const tapAlpha = Math.max(0.01, Math.min(0.25, intensity));
+    const ox = bw * 0.004;
+    const oy = bh * 0.004;
+    actx.globalCompositeOperation = 'source-over';
+    actx.clearRect(0, 0, bw, bh);
+    actx.globalCompositeOperation = 'lighter';
+    actx.globalAlpha = tapAlpha;
+    actx.drawImage(this.bloomCanvas, ox, oy);
+    actx.drawImage(this.bloomCanvas, -ox, oy);
+    actx.drawImage(this.bloomCanvas, -ox, -oy);
+    actx.drawImage(this.bloomCanvas, ox, -oy);
+    actx.globalAlpha = 1;
+    actx.globalCompositeOperation = 'source-over';
+
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    ctx.globalAlpha = alpha * 0.55;
-    ctx.drawImage(this.bloomCanvas, 0, 0, bw, bh, -ox, -oy, w, h);
-    ctx.drawImage(this.bloomCanvas, 0, 0, bw, bh, ox, -oy, w, h);
-    ctx.drawImage(this.bloomCanvas, 0, 0, bw, bh, -ox, oy, w, h);
-    ctx.drawImage(this.bloomCanvas, 0, 0, bw, bh, ox, oy, w, h);
+    ctx.drawImage(this.bloomAccumCanvas, 0, 0, bw, bh, 0, 0, w, h);
     ctx.restore();
   }
 
@@ -2011,83 +2181,100 @@ export class OsuReplayRenderer {
       const gradeKey = this.computeGradeKey(state, mods);
 
       if (breakStyle === 'lazer') {
-        // Letterbox bars (86.4px at 720p) + BreakOverlayView centered remaining timer, progress bar & rank
-        const fadeInB = Math.min(1, (timeMs - activeBreak.start) / 420);
-        const fadeOutB = Math.min(1, (activeBreak.end - timeMs) / 420);
-        const ovAlpha = Math.max(0, Math.min(fadeInB, fadeOutB));
-        if (ovAlpha > 0.01) {
-          const barH = 86.4 * hudScale;
-          ctx.save();
-          ctx.globalAlpha = ovAlpha * 0.86;
-          ctx.fillStyle = '#000000';
-          ctx.fillRect(0, 0, w, barH);
-          ctx.fillRect(0, h - barH, w, barH);
+        // Exact osu!droid+ GameScene.java updateLetterbox (0.4 alpha for >= 4s breaks)
+        // + BreakOverlayView.kt (325ms fade, OutQuint slide, 30% max bar, Silver SS/S, floored acc)
+        const elapsedMs = Math.max(0, timeMs - activeBreak.start);
+        const remMs = Math.max(0, activeBreak.end - timeMs);
+        const fadeMs = 325;
+        const periodDurMs = Math.max(1, activeBreak.length - fadeMs);
+        let ovAlpha = 1;
+        if (elapsedMs < fadeMs) ovAlpha = elapsedMs / fadeMs;
+        if (elapsedMs > periodDurMs) ovAlpha = 1 - (elapsedMs - periodDurMs) / fadeMs;
+        ovAlpha = Math.max(0, Math.min(1, ovAlpha));
 
-          // Center progress bar + chevrons + remaining seconds + accuracy/grade
-          const remMs = Math.max(0, activeBreak.end - timeMs);
-          const remFrac = Math.max(0, Math.min(1, remMs / Math.max(1, activeBreak.length)));
-          const progW = 360 * hudScale;
-          const progH = Math.max(5, 7 * hudScale);
+        if (activeBreak.length >= 4000) {
+          const lbAlpha = 0.4 * Math.min(Math.min(500, elapsedMs), Math.min(500, remMs)) / 500;
+          if (lbAlpha > 0.002) {
+            const barH = (86.4 * h) / 768;
+            ctx.fillStyle = `rgba(0, 0, 0, ${lbAlpha.toFixed(4)})`;
+            ctx.fillRect(0, 0, w, barH);
+            ctx.fillRect(0, h - barH, w, barH);
+          }
+        }
+
+        if (ovAlpha > 0.01) {
+          const easeOutQuint = (t: number) => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 5);
+          const showT = easeOutQuint(elapsedMs / fadeMs);
+          const hideT = elapsedMs >= periodDurMs ? easeOutQuint((elapsedMs - periodDurMs) / fadeMs) : 0;
+          const slide = 50 * hudScale * (1 - showT);
+          const adjust = elapsedMs >= periodDurMs ? 0 : showT;
+          const remProg = Math.max(0, Math.min(1, (periodDurMs - elapsedMs - fadeMs) / periodDurMs));
+          const progW = w * 0.3 * adjust * remProg;
+          const progH = Math.min(8 * hudScale, Math.max(0, progW));
           const cx = w * 0.5;
           const cy = h * 0.5;
 
+          ctx.save();
           ctx.globalAlpha = ovAlpha;
-          // Countdown seconds
+
+          // Countdown seconds (slides from -50)
           const remSec = Math.ceil(remMs / 1000);
           ctx.fillStyle = '#FFFFFF';
-          ctx.font = `700 ${Math.max(16, Math.round(28 * hudScale))}px "Exo 2", "JetBrains Mono", sans-serif`;
+          ctx.font = `700 ${Math.max(16, Math.round(33 * hudScale))}px "Exo 2", "JetBrains Mono", sans-serif`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'bottom';
-          ctx.fillText(String(remSec), cx, cy - 14 * hudScale);
+          ctx.fillText(String(remSec), cx - slide, cy - 15 * hudScale);
 
-          // Pill track & shrinking bar
-          this.traceRoundedRect(ctx, cx - progW * 0.5, cy - progH * 0.5, progW, progH, progH * 0.5);
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-          ctx.fill();
-
-          const activeW = progW * remFrac;
-          if (activeW > 2) {
-            this.traceRoundedRect(ctx, cx - activeW * 0.5, cy - progH * 0.5, activeW, progH, progH * 0.5);
+          // Shrinking rounded bar (max 30% of screen width)
+          if (progW > 1 && progH > 1) {
+            this.traceRoundedRect(ctx, cx - progW * 0.5, cy - progH * 0.5, progW, progH, progH * 0.5);
             ctx.fillStyle = '#FFFFFF';
             ctx.fill();
           }
 
-          // Sky-blue chevrons flanking the bar (osu!lazer style)
-          ctx.strokeStyle = '#8FD3E8';
-          ctx.lineWidth = Math.max(1.8, 2.6 * hudScale);
+          // BreakArrows: two glowing (0.22->0.60) + two blurred larger chevrons (0.38->0.70)
+          ctx.strokeStyle = '#DDFFFF';
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
-          for (let c = 0; c < 2; c++) {
-            const dx = (progW * 0.5 + 22 * hudScale + c * 10 * hudScale);
-            const sz = 7 * hudScale;
-            ctx.globalAlpha = ovAlpha * (0.9 - c * 0.3);
+          const drawChevron = (px: number, dir: -1 | 1, size: number, alpha: number) => {
+            ctx.globalAlpha = ovAlpha * alpha;
+            ctx.lineWidth = Math.max(2, size * 0.16);
             ctx.beginPath();
-            ctx.moveTo(cx - dx + sz * 0.5, cy - sz);
-            ctx.lineTo(cx - dx - sz * 0.3, cy);
-            ctx.lineTo(cx - dx + sz * 0.5, cy + sz);
+            ctx.moveTo(px - dir * size * 0.25, cy - size * 0.42);
+            ctx.lineTo(px + dir * size * 0.25, cy);
+            ctx.lineTo(px - dir * size * 0.25, cy + size * 0.42);
             ctx.stroke();
+          };
+          const glowOffset = (0.22 + (0.6 - 0.22) * (hideT + (1 - showT))) * w;
+          const blurOffset = (0.38 + (0.7 - 0.38) * (hideT + (1 - showT))) * w;
+          drawChevron(cx - glowOffset, 1, 52 * hudScale, 0.72);
+          drawChevron(cx + glowOffset, -1, 52 * hudScale, 0.72);
+          drawChevron(cx - blurOffset, 1, 92 * hudScale, 0.24);
+          drawChevron(cx + blurOffset, -1, 92 * hudScale, 0.24);
 
-            ctx.beginPath();
-            ctx.moveTo(cx + dx - sz * 0.5, cy - sz);
-            ctx.lineTo(cx + dx + sz * 0.3, cy);
-            ctx.lineTo(cx + dx - sz * 0.5, cy + sz);
-            ctx.stroke();
-          }
-
+          // BreakInfo (slides from +50, yellow #FFCC22 / #FFDD55, floored 2-dec acc, Silver SS/S)
           ctx.globalAlpha = ovAlpha;
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
-          ctx.font = `700 ${Math.max(10, Math.round(12 * hudScale))}px "Exo 2", sans-serif`;
           ctx.textBaseline = 'top';
-          ctx.fillText('CURRENT PROGRESS', cx, cy + 16 * hudScale);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = `700 ${Math.max(10, Math.round(15 * hudScale))}px "Exo 2", sans-serif`;
+          ctx.fillText('CURRENT PROGRESS', cx + slide, cy + 15 * hudScale);
 
-          const gradeDisplay = gradeKey.replace('ranking-', '').replace('-small', '').replace('xh', 'SS').replace('x', 'SS').replace('sh', 'S').toUpperCase();
-          ctx.fillStyle = '#F2D69B';
-          ctx.font = `700 ${Math.max(12, Math.round(17 * hudScale))}px "JetBrains Mono", monospace`;
-          ctx.fillText(
-            `Accuracy ${(state.accuracy * 100).toFixed(2)}%   ·   Rank ${gradeDisplay}`,
-            cx,
-            cy + 34 * hudScale,
-          );
+          const rawMark = gradeKey.replace('ranking-', '').replace('-small', '').toUpperCase();
+          const gradeDisplay =
+            rawMark === 'X' ? 'SS' : rawMark === 'XH' ? 'Silver SS' : rawMark === 'SH' ? 'Silver S' : rawMark || '-';
+          const flooredAcc = (Math.floor(state.accuracy * 10000) / 100).toFixed(2);
+          const line1Y = cy + 36 * hudScale;
+          const line2Y = cy + 56 * hudScale;
+          ctx.font = `600 ${Math.max(11, Math.round(16 * hudScale))}px "Onest", sans-serif`;
+          ctx.textAlign = 'right';
+          ctx.fillStyle = '#FFCC22';
+          ctx.fillText('Accuracy', cx - 4 * hudScale + slide, line1Y);
+          ctx.fillText('Grade', cx - 4 * hudScale + slide, line2Y);
+          ctx.font = `700 ${Math.max(11, Math.round(16 * hudScale))}px "JetBrains Mono", monospace`;
+          ctx.textAlign = 'left';
+          ctx.fillStyle = '#FFDD55';
+          ctx.fillText(`${flooredAcc}%`, cx + 4 * hudScale + slide, line1Y);
+          ctx.fillText(gradeDisplay, cx + 4 * hudScale + slide, line2Y);
           ctx.restore();
         }
       } else if (activeBreak.length > 3000) {
@@ -2196,6 +2383,8 @@ export class OsuReplayRenderer {
     const spacing = 32;
     const fpPreempt = 800;
     const fpImg = this.skin.images['followpoint'];
+    const fpSize = fpImg ? this.getImageSize(fpImg) : null;
+    const fpAspect = fpSize ? fpSize.w / Math.max(1, fpSize.h) : 1;
     const dotR = Math.max(1.8, 2.8 * this.scale);
     ctx.fillStyle = 'rgba(240,244,255,0.68)';
 
@@ -2236,14 +2425,17 @@ export class OsuReplayRenderer {
         ctx.globalAlpha = alpha * 0.72;
 
         if (fpImg) {
-          const { w: iw, h: ih } = this.getImageSize(fpImg);
           const fh = 16 * this.scale * (0.78 + 0.22 * alphaIn);
-          const fw = fh * (iw / Math.max(1, ih));
-          ctx.save();
-          ctx.translate(cx, cy);
-          ctx.rotate(angle);
-          ctx.drawImage(fpImg, -fw * 0.5, -fh * 0.5, fw, fh);
-          ctx.restore();
+          const fw = fh * fpAspect;
+          if (Math.abs(angle) > 0.005) {
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.rotate(angle);
+            ctx.drawImage(fpImg, -fw * 0.5, -fh * 0.5, fw, fh);
+            ctx.restore();
+          } else {
+            ctx.drawImage(fpImg, cx - fw * 0.5, cy - fh * 0.5, fw, fh);
+          }
         } else {
           ctx.beginPath();
           ctx.arc(cx, cy, dotR * (0.7 + 0.3 * alphaIn), 0, Math.PI * 2);
@@ -2541,9 +2733,8 @@ export class OsuReplayRenderer {
     const dt = obj.time - timeMs;
     if (dt > preempt || timeMs > obj.endTime + 240) return;
 
-    // osu!droid Slider Hidden timing:
-    // Slider body fades in over `fadeIn`, then fades out linearly to 0 at `obj.endTime`.
-    // Head circle fades separately (preempt * 0.4 in, 0.6 -> 0.3 preempt out) and ball/follow circle stay opaque.
+    // Exact osudroid/osu-droid GameplaySlider.java:438-448:
+    // Slider body fades in over `fadeIn`, then fades out with Easing.Out ((1 - t)^2) to 0 at `obj.endTime`.
     let alpha = 1;
     if (hidden) {
       const spawnTime = obj.time - preempt;
@@ -2553,7 +2744,8 @@ export class OsuReplayRenderer {
         const fadeOutStart = spawnTime + fadeIn;
         const fadeOutDur = Math.max(1, obj.endTime - fadeOutStart);
         const t = Math.max(0, Math.min(1, (timeMs - fadeOutStart) / fadeOutDur));
-        alpha = 1 - t;
+        // Easing.Out (quad): fadeOut progress = t * (2 - t) => remaining alpha = (1 - t)^2
+        alpha = (1 - t) * (1 - t);
       } else {
         alpha = 0;
       }
@@ -2698,8 +2890,26 @@ export class OsuReplayRenderer {
       obj.totalPathLength &&
       timeMs <= obj.endTime
     ) {
-      // Under Hidden, slider end circle fades in sync with the slider body (matching osu!droid client)
-      const tailAlpha = alpha;
+      // Exact osudroid/osu-droid GameplaySlider.java:339-352 independent tailCirclePiece HD fade:
+      // delay(fadeInDelay) -> fadeTo(finalTailAlpha, headFadeIn - fadeInDelay) -> fadeOut(preempt * 0.3)
+      let tailAlpha = alpha;
+      if (hidden) {
+        const fadeInDelay = snaking ? preempt / 3 : 0;
+        const headFadeIn = Math.max(1, fadeIn);
+        const elapsedSinceSpawn = preempt - dt;
+        const fadeOutDur = Math.max(1, preempt * 0.3);
+        const finalTailAlpha = Math.max(0, (headFadeIn - fadeInDelay) / headFadeIn);
+        if (elapsedSinceSpawn <= fadeInDelay) {
+          tailAlpha = 0;
+        } else if (elapsedSinceSpawn < headFadeIn) {
+          tailAlpha =
+            finalTailAlpha *
+            ((elapsedSinceSpawn - fadeInDelay) / Math.max(1, headFadeIn - fadeInDelay));
+        } else {
+          const outElapsed = elapsedSinceSpawn - headFadeIn;
+          tailAlpha = finalTailAlpha * Math.max(0, 1 - outElapsed / fadeOutDur);
+        }
+      }
       if (tailAlpha > 0.01) {
         const endFrac = (obj.slides ?? 1) % 2 === 1 ? 1 : 0;
         const tailPt = sampleSliderPath(
@@ -2976,28 +3186,38 @@ export class OsuReplayRenderer {
   ): void {
     const tw = Math.max(8, Math.round(w));
     const th = Math.max(8, Math.round(h));
-    if (!this.tintScratchCanvas) {
-      this.tintScratchCanvas = document.createElement('canvas');
+    // Cache tinted offscreen sprites (e.g. Synesthesia 8 colors) to avoid 4-pass CPU compositing every frame
+    let byTint = this.tintedImageCache.get(img);
+    if (!byTint) {
+      byTint = new Map();
+      this.tintedImageCache.set(img, byTint);
     }
-    const scratch = this.tintScratchCanvas;
-    // Grow-only scratch canvas prevents per-frame backing store reallocation on CPU rasterizers
-    if (scratch.width < tw) scratch.width = Math.max(tw, Math.ceil(tw * 1.25));
-    if (scratch.height < th) scratch.height = Math.max(th, Math.ceil(th * 1.25));
-    const tctx = scratch.getContext('2d');
-    if (!tctx) {
-      ctx.drawImage(img, x, y, w, h);
-      return;
+    const cacheKey = `${tintCss}|${tw}x${th}`;
+    let cached = byTint.get(cacheKey);
+    if (!cached) {
+      cached = document.createElement('canvas');
+      cached.width = tw;
+      cached.height = th;
+      const tctx = cached.getContext('2d');
+      if (!tctx) {
+        ctx.drawImage(img, x, y, w, h);
+        return;
+      }
+      tctx.globalCompositeOperation = 'source-over';
+      tctx.drawImage(img, 0, 0, tw, th);
+      tctx.globalCompositeOperation = 'multiply';
+      tctx.fillStyle = tintCss;
+      tctx.fillRect(0, 0, tw, th);
+      tctx.globalCompositeOperation = 'destination-in';
+      tctx.drawImage(img, 0, 0, tw, th);
+      tctx.globalCompositeOperation = 'source-over';
+      if (byTint.size >= 32) {
+        const oldest = byTint.keys().next().value;
+        if (oldest !== undefined) byTint.delete(oldest);
+      }
+      byTint.set(cacheKey, cached);
     }
-    tctx.globalCompositeOperation = 'source-over';
-    tctx.clearRect(0, 0, tw, th);
-    tctx.drawImage(img, 0, 0, tw, th);
-    tctx.globalCompositeOperation = 'multiply';
-    tctx.fillStyle = tintCss;
-    tctx.fillRect(0, 0, tw, th);
-    tctx.globalCompositeOperation = 'destination-in';
-    tctx.drawImage(img, 0, 0, tw, th);
-    tctx.globalCompositeOperation = 'source-over';
-    ctx.drawImage(scratch, 0, 0, tw, th, x, y, w, h);
+    ctx.drawImage(cached, x, y, w, h);
   }
 
   private drawSpinner(
@@ -3443,11 +3663,16 @@ export class OsuReplayRenderer {
         const { w: iw, h: ih } = this.getImageLogicalSize(key, img);
         const drawH = (ev.judgement === 0 ? 44 : 40) * this.scale * popScale;
         const drawW = drawH * (iw / Math.max(1, ih));
-        ctx.save();
-        ctx.translate(px, py + yOffset);
-        if (tilt + counterRotAngle !== 0) ctx.rotate(tilt + counterRotAngle);
-        ctx.drawImage(img, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
-        ctx.restore();
+        const rot = tilt + counterRotAngle;
+        if (rot !== 0) {
+          ctx.save();
+          ctx.translate(px, py + yOffset);
+          ctx.rotate(rot);
+          ctx.drawImage(img, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+          ctx.restore();
+        } else {
+          ctx.drawImage(img, px - drawW * 0.5, py + yOffset - drawH * 0.5, drawW, drawH);
+        }
       } else {
         ctx.save();
         ctx.translate(px, py + yOffset - dt * 0.02);
@@ -3503,13 +3728,40 @@ export class OsuReplayRenderer {
       return;
     }
 
-    const r = Math.min(w, h) * 0.22 * scaleMult;
-    const g = ctx.createRadialGradient(fx, fy, r * 0.5, fx, fy, r * 1.4);
-    g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(0.7, 'rgba(0,0,0,0.82)');
-    g.addColorStop(1, 'rgba(0,0,0,0.98)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, w, h);
+    // Optimized: pre-baked radial mask canvas + 4 solid edge rects eliminate full-screen CPU radial gradient every frame.
+    const r = Math.max(24, Math.round((Math.min(w, h) * 0.22 * scaleMult) / 2) * 2);
+    const outerR = Math.ceil(r * 1.42);
+    const maskSz = outerR * 2;
+    if (!this.flMaskCache || Math.abs(this.flMaskRadius - r) >= 4) {
+      if (!this.flMaskCache) this.flMaskCache = document.createElement('canvas');
+      this.flMaskCache.width = maskSz;
+      this.flMaskCache.height = maskSz;
+      this.flMaskRadius = r;
+      const mctx = this.flMaskCache.getContext('2d');
+      if (mctx) {
+        mctx.clearRect(0, 0, maskSz, maskSz);
+        const g = mctx.createRadialGradient(outerR, outerR, r * 0.5, outerR, outerR, r * 1.4);
+        g.addColorStop(0, 'rgba(0,0,0,0)');
+        g.addColorStop(0.7, 'rgba(0,0,0,0.82)');
+        g.addColorStop(1, 'rgba(0,0,0,0.98)');
+        mctx.fillStyle = g;
+        mctx.fillRect(0, 0, maskSz, maskSz);
+      }
+    }
+    const lx = fx - outerR;
+    const ly = fy - outerR;
+    ctx.drawImage(this.flMaskCache, lx, ly);
+    ctx.fillStyle = 'rgba(0,0,0,0.98)';
+    if (ly > 0) ctx.fillRect(0, 0, w, ly);
+    const by = ly + maskSz;
+    if (by < h) ctx.fillRect(0, by, w, h - by);
+    const topY = Math.max(0, ly);
+    const midH = Math.min(h, by) - topY;
+    if (midH > 0) {
+      if (lx > 0) ctx.fillRect(0, topY, lx, midH);
+      const rx = lx + maskSz;
+      if (rx < w) ctx.fillRect(rx, topY, w - rx, midH);
+    }
   }
 
   private isCursorHoldingSlider(
@@ -3552,9 +3804,11 @@ export class OsuReplayRenderer {
     const maxTrail = Math.max(0, settings.cursorTrailLength);
     const trailDurationMs =
       maxTrail <= 0 ? 0 : 100 + Math.max(0, maxTrail - 18) * 6;
+    // Exact osu!droid+ GameScene.java:3610-3616 getAutomaticCursorScale():
     const circleRadius = this.diff?.circleRadius ?? 32;
+    const effCs = Math.max(1.3, this.diff?.cs ?? 4);
     const autoCursorMult = settings.automaticCursorSizing
-      ? Math.max(0.45, Math.min(1.5, circleRadius / 32))
+      ? Math.max(0.15, 1 - (0.7 * (effCs - 4)) / 5)
       : 1.0;
 
     // 1. Multi-touch CursorTrails
@@ -3727,31 +3981,70 @@ export class OsuReplayRenderer {
           lastTime: timeMs,
           vx: 0,
           vy: 0,
+          hasVel: false,
           stretch: 0,
           angle: 0,
+          hasAngle: false,
           history: [],
         };
         this.pointerMotionMap.set(p.id, mot);
       } else if (!skipMotionUpdate) {
+        // Exact osu!droid+ CursorEntity.java:516-594 updateCursorDeformation()
         const dtMs = timeMs - mot.lastTime;
+        const dtSec = dtMs / 1000;
         const jumpDist = Math.hypot(cx - mot.lastX, cy - mot.lastY);
-        if (dtMs <= 0 || dtMs > 120 || jumpDist > 260 * this.scale) {
+        const refW = Math.max(1, ctx.canvas.width || 1280);
+        if (dtSec <= 0 || dtSec > 0.5 || jumpDist > refW * 0.45) {
           mot.vx = 0;
           mot.vy = 0;
+          mot.hasVel = false;
           mot.stretch = 0;
+          mot.hasAngle = false;
           mot.history.length = 0;
         } else {
-          const instVx = (cx - mot.lastX) / dtMs;
-          const instVy = (cy - mot.lastY) / dtMs;
-          const vLerp = 1 - Math.exp(-frameDt / 22);
-          mot.vx += (instVx - mot.vx) * vLerp;
-          mot.vy += (instVy - mot.vy) * vLerp;
-          const speed = Math.hypot(mot.vx, mot.vy) / Math.max(0.4, this.scale);
-          const targetStretch = Math.min(0.36, speed * 0.13);
-          const sLerp = 1 - Math.exp(-frameDt / 28);
-          mot.stretch += (targetStretch - mot.stretch) * sLerp;
-          if (speed > 0.08) {
-            mot.angle = Math.atan2(mot.vy, mot.vx);
+          const vx = (cx - mot.lastX) / dtSec;
+          const vy = (cy - mot.lastY) / dtSec;
+          const speed = Math.hypot(vx, vy);
+          if (!Number.isFinite(speed) || speed > refW * 40) {
+            mot.vx = 0;
+            mot.vy = 0;
+            mot.hasVel = false;
+            mot.stretch = 0;
+            mot.hasAngle = false;
+          } else {
+            const normSpeed = speed / refW;
+            let targetStretch = Math.min(1, Math.max(0, (normSpeed - 0.12) / 3.2)) * 0.34;
+            if (mot.hasVel && speed > 1) {
+              const ax = (vx - mot.vx) / dtSec;
+              const ay = (vy - mot.vy) / dtSec;
+              const along = (ax * vx + ay * vy) / speed;
+              const normAccel = along / (refW * 12);
+              if (normAccel >= 0) {
+                targetStretch += Math.min(1, normAccel) * 0.14;
+              } else {
+                targetStretch -= Math.min(1, -normAccel) * 0.24;
+              }
+            }
+            if (speed > 1) {
+              const angle = Math.atan2(vy, vx);
+              if (!mot.hasAngle) {
+                mot.angle = angle;
+                mot.hasAngle = true;
+              } else {
+                let delta = angle - mot.angle;
+                while (delta > Math.PI) delta -= Math.PI * 2;
+                while (delta < -Math.PI) delta += Math.PI * 2;
+                mot.angle += delta * (1 - Math.exp(-dtSec * 24));
+              }
+              mot.vx = vx;
+              mot.vy = vy;
+              mot.hasVel = true;
+            } else {
+              mot.hasVel = false;
+            }
+            targetStretch = Math.max(-0.26, Math.min(0.38, targetStretch));
+            mot.stretch += (targetStretch - mot.stretch) * (1 - Math.exp(-dtSec * 22));
+            if (Math.abs(mot.stretch) < 0.001) mot.stretch = 0;
           }
           mot.history.push({ x: cx, y: cy, time: timeMs });
           while (mot.history.length > 0 && (mot.history.length > 6 || timeMs - mot.history[0].time > 34)) {
@@ -3791,14 +4084,14 @@ export class OsuReplayRenderer {
       const visAlpha =
         p.releaseAgeMs > 0 ? Math.max(0.15, 1 - p.releaseAgeMs / 24) : p.id === 0 ? 1 : 0.9;
 
-      // Optional osu!droid+ Cursor Ripple (strictly authentic white/hitcircleoverlay ring, OFF by default)
+      // Exact osu!droid+ CursorEntity.java:53-56, 448-493 Cursor Ripple:
+      // 700ms duration, linear scale 0.2 -> 1.6, linear alpha 0.7 -> 0, uses hitcircleoverlay
       if (useRipple) {
         const dtDown = timeMs - p.lastDownTime;
-        if (dtDown >= 0 && dtDown < 650) {
-          const rp = dtDown / 650;
-          const rEase = 1 - Math.pow(1 - rp, 2.5);
-          const rSize = drawW * (0.28 + 1.38 * rEase);
-          ctx.globalAlpha = visAlpha * 0.58 * (1 - rp);
+        if (dtDown >= 0 && dtDown < 700) {
+          const rp = dtDown / 700;
+          const rSize = drawW * (0.2 + 1.4 * rp);
+          ctx.globalAlpha = visAlpha * 0.7 * (1 - rp);
           if (rippleRingImg) {
             ctx.drawImage(rippleRingImg, cx - rSize * 0.5, cy - rSize * 0.5, rSize, rSize);
           } else {
@@ -3811,33 +4104,33 @@ export class OsuReplayRenderer {
         }
       }
 
-      // Optional osu!droid+ Cursor Motion Blur (interpolated directional echoes)
+      // Optional osu!droid+ Cursor Motion Blur (interpolated directional echoes along real shutter)
       if (useMotionBlur && cursorImg && mot.history.length >= 2) {
-        const blurSamples = 5;
-        const speedPx = Math.hypot(mot.vx * 18, mot.vy * 18);
+        const blurSamples = 6;
+        const speedPx = Math.hypot(mot.vx * 0.018, mot.vy * 0.018);
         if (speedPx > 3 * this.scale) {
-          const backX = -mot.vx * 22;
-          const backY = -mot.vy * 22;
+          const backX = -mot.vx * 0.022;
+          const backY = -mot.vy * 0.022;
           for (let b = blurSamples; b >= 1; b--) {
             const frac = b / (blurSamples + 1);
             const bx = cx + backX * frac;
             const by = cy + backY * frac;
-            ctx.globalAlpha = visAlpha * (1 - frac) * 0.24;
+            ctx.globalAlpha = visAlpha * (1 - frac) * 0.22;
             ctx.drawImage(cursorImg, bx - drawW * 0.5, by - drawH * 0.5, drawW, drawH);
           }
         }
       }
 
-      const stretchAmt = useSquashStretch && mot.stretch > 0.015 ? mot.stretch : 0;
+      const stretchAmt = useSquashStretch && Math.abs(mot.stretch) > 0.001 ? mot.stretch : 0;
       const sx = 1 + stretchAmt;
-      const sy = Math.max(0.72, 1 - stretchAmt * 0.55);
+      const sy = Math.max(0.55, 1 - stretchAmt * 0.55);
 
       if (cursorImg) {
         ctx.globalAlpha = visAlpha;
-        if (rotateCursor || stretchAmt > 0) {
+        if (rotateCursor || stretchAmt !== 0) {
           ctx.save();
           ctx.translate(cx, cy);
-          if (stretchAmt > 0) {
+          if (stretchAmt !== 0) {
             ctx.rotate(mot.angle);
             ctx.scale(sx, sy);
             ctx.rotate(-mot.angle);
@@ -3861,7 +4154,7 @@ export class OsuReplayRenderer {
         ctx.save();
         ctx.globalAlpha = visAlpha;
         ctx.translate(cx, cy);
-        if (stretchAmt > 0) {
+        if (stretchAmt !== 0) {
           ctx.rotate(mot.angle);
           ctx.scale(sx, sy);
         }
@@ -4021,10 +4314,17 @@ export class OsuReplayRenderer {
       const ch = text[i];
       const cellW = this.tmpWidths[i];
       const im = this.tmpImgs[i]!;
-      const { w: iw, h: ih } = this.getImageLogicalSize(
-        ch >= '0' && ch <= '9' ? `${prefix}-${ch}` : 'score-dot',
-        im,
-      );
+      const glyphKey =
+        ch === '.'
+          ? this.skin.images[`${prefix}-dot`] ? `${prefix}-dot` : 'score-dot'
+          : ch === ','
+            ? this.skin.images[`${prefix}-comma`] ? `${prefix}-comma` : 'score-comma'
+            : ch === '%'
+              ? this.skin.images[`${prefix}-percent`] ? `${prefix}-percent` : 'score-percent'
+              : ch === 'x' || ch === 'X'
+                ? this.skin.images[`${prefix}-x`] ? `${prefix}-x` : 'score-x'
+                : this.skin.images[`${prefix}-${ch}`] ? `${prefix}-${ch}` : `score-${ch}`;
+      const { w: iw, h: ih } = this.getImageLogicalSize(glyphKey, im);
       const naturalW = height * (iw / Math.max(1, ih));
       const drawX = curX + (cellW - naturalW) * 0.5;
       ctx.drawImage(im, drawX, y, naturalW, height);
@@ -4090,10 +4390,16 @@ export class OsuReplayRenderer {
       Math.min(11.5, 1.45 * Math.pow(nps, 0.56) * (0.88 + this.diff.cs * 0.03) * (0.9 + this.diff.od * 0.02)),
     );
     const baseMaxPp = Math.pow(Math.max(0.5, 5 * Math.max(1, estimatedSr / 0.0675) - 4), 2.2) / 10000;
+    const flRaw = Math.max(1.02, Math.min(1.2, 1.2 - 0.2 * ((settings.modSettings?.flSizeMultiplier ?? 1.0) - 1)));
+    const flMult = settings.modSettings?.flComboBasedSize === false ? 1 + (flRaw - 1) / 5 : flRaw;
+    const flFinal = settings.mods.includes('FR') ? 1 + (flMult - 1) / 2 : flMult;
+    const hdMult = settings.mods.includes('HD')
+      ? settings.modSettings?.hdOnlyFadeApproach ? 1.03 : 1.06
+      : 1;
     const modBonus =
-      (settings.mods.includes('HD') ? 1.06 : 1) *
+      hdMult *
       (settings.mods.includes('HR') ? 1.04 : 1) *
-      (settings.mods.includes('FL') ? 1.12 : 1);
+      (settings.mods.includes('FL') ? flFinal : 1);
     const accFactor = Math.pow(Math.max(0.1, state.accuracy), 4.2);
     const missPenalty = Math.pow(0.97, state.countMiss);
     const comboFactor = Math.min(1, Math.pow(Math.max(1, state.maxCombo) / Math.max(1, doneObjs), 0.35));
@@ -4168,49 +4474,55 @@ export class OsuReplayRenderer {
         ? this.skin.config.hudLayout.filter((el) => el.type !== 'back_button')
         : DEFAULT_HUD_LAYOUT;
 
-    // Build active layout list cleanly combining skin.json HUD + enabled client & osu!droid+ HUD settings
-    const layout: HudElementLayoutConfig[] = [...skinLayout];
-    const hasType = (t: string) => layout.some((el) => el.type === t);
+    // Cache resolved HUD layout array to avoid per-frame allocations & repeated .some() scans
+    const hudKey = `${this.lastSkinId}:${this.lastSkinImageCount}:${skinLayout.length}:${settings.showUrCounter !== false ? 1 : 0}${settings.showPpCounter ? 1 : 0}${settings.showHitCounters ? 1 : 0}${settings.showSpeedCounters ? 1 : 0}${settings.showColorHitErrorMeter ? 1 : 0}${settings.showAimErrorMeter ? 1 : 0}${settings.showStrainOverlay ? 1 : 0}${settings.showLinearProgress ? 1 : 0}${settings.showLeaderboard ? 1 : 0}`;
+    let layout = this.hudLayoutCache;
+    if (!layout || this.hudLayoutCacheKey !== hudKey) {
+      layout = [...skinLayout];
+      const hasType = (t: string) => layout!.some((el) => el.type === t);
 
-    if (settings.showUrCounter !== false) {
-      if (!hasType('ur_counter')) layout.push({ type: 'ur_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -10, y: -32 });
-      if (!hasType('avg_offset_counter')) layout.push({ type: 'avg_offset_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -10, y: -59 });
-    }
-    if (settings.showPpCounter && !hasType('pp_counter')) {
-      layout.push({ type: 'pp_counter', anchor: 'TopRight', origin: 'TopRight', scale: 0.72, x: -10, y: 120 });
-    }
-    if (settings.showHitCounters) {
-      if (!hasType('great_counter')) layout.push({ type: 'great_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -12, y: -164 });
-      if (!hasType('ok_counter')) layout.push({ type: 'ok_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -12, y: -140 });
-      if (!hasType('meh_counter')) layout.push({ type: 'meh_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -12, y: -116 });
-      if (!hasType('miss_counter')) layout.push({ type: 'miss_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -12, y: -92 });
-    }
-    if (settings.showSpeedCounters) {
-      if (!hasType('bpm_counter')) layout.push({ type: 'bpm_counter', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 14, y: 78 });
-      if (!hasType('notes_per_second_counter')) layout.push({ type: 'notes_per_second_counter', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 14, y: 98 });
-      if (!hasType('taps_per_second_counter')) layout.push({ type: 'taps_per_second_counter', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 14, y: 118 });
-    }
-    if (settings.showColorHitErrorMeter && !hasType('color_hit_error_meter')) {
-      layout.push({ type: 'color_hit_error_meter', anchor: 'BottomCenter', origin: 'BottomCenter', scale: 1, x: 0, y: -30 });
-    }
-    if (settings.showAimErrorMeter && !hasType('aim_error_meter')) {
-      layout.push({ type: 'aim_error_meter', anchor: 'BottomLeft', origin: 'BottomLeft', scale: 1, x: 14, y: -88 });
-    }
-    if (settings.showStrainOverlay && !hasType('strain_graph')) {
-      layout.push({
-        type: 'strain_graph',
-        anchor: 'BottomLeft',
-        origin: 'BottomLeft',
-        scale: 1,
-        x: 14,
-        y: settings.showAimErrorMeter ? -224 : -82,
-      });
-    }
-    if (settings.showLinearProgress && !hasType('linear_song_progress')) {
-      layout.push({ type: 'linear_song_progress', anchor: 'BottomLeft', origin: 'BottomLeft', scale: 1, x: 0, y: 0 });
-    }
-    if (settings.showLeaderboard && !hasType('leaderboard')) {
-      layout.push({ type: 'leaderboard', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 0, y: 83 });
+      if (settings.showUrCounter !== false) {
+        if (!hasType('ur_counter')) layout.push({ type: 'ur_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -10, y: -32 });
+        if (!hasType('avg_offset_counter')) layout.push({ type: 'avg_offset_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -10, y: -59 });
+      }
+      if (settings.showPpCounter && !hasType('pp_counter')) {
+        layout.push({ type: 'pp_counter', anchor: 'TopRight', origin: 'TopRight', scale: 0.72, x: -10, y: 120 });
+      }
+      if (settings.showHitCounters) {
+        if (!hasType('great_counter')) layout.push({ type: 'great_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -12, y: -164 });
+        if (!hasType('ok_counter')) layout.push({ type: 'ok_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -12, y: -140 });
+        if (!hasType('meh_counter')) layout.push({ type: 'meh_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -12, y: -116 });
+        if (!hasType('miss_counter')) layout.push({ type: 'miss_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -12, y: -92 });
+      }
+      if (settings.showSpeedCounters) {
+        if (!hasType('bpm_counter')) layout.push({ type: 'bpm_counter', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 14, y: 78 });
+        if (!hasType('notes_per_second_counter')) layout.push({ type: 'notes_per_second_counter', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 14, y: 98 });
+        if (!hasType('taps_per_second_counter')) layout.push({ type: 'taps_per_second_counter', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 14, y: 118 });
+      }
+      if (settings.showColorHitErrorMeter && !hasType('color_hit_error_meter')) {
+        layout.push({ type: 'color_hit_error_meter', anchor: 'BottomCenter', origin: 'BottomCenter', scale: 1, x: 0, y: -30 });
+      }
+      if (settings.showAimErrorMeter && !hasType('aim_error_meter')) {
+        layout.push({ type: 'aim_error_meter', anchor: 'BottomLeft', origin: 'BottomLeft', scale: 1, x: 14, y: -88 });
+      }
+      if (settings.showStrainOverlay && !hasType('strain_graph')) {
+        layout.push({
+          type: 'strain_graph',
+          anchor: 'BottomLeft',
+          origin: 'BottomLeft',
+          scale: 1,
+          x: 14,
+          y: settings.showAimErrorMeter ? -224 : -82,
+        });
+      }
+      if (settings.showLinearProgress && !hasType('linear_song_progress')) {
+        layout.push({ type: 'linear_song_progress', anchor: 'BottomLeft', origin: 'BottomLeft', scale: 1, x: 0, y: 0 });
+      }
+      if (settings.showLeaderboard && !hasType('leaderboard')) {
+        layout.push({ type: 'leaderboard', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 0, y: 83 });
+      }
+      this.hudLayoutCache = layout;
+      this.hudLayoutCacheKey = hudKey;
     }
 
     const firstObjTime = this.map?.hitObjects[0]?.time ?? 0;
@@ -4843,41 +5155,13 @@ export class OsuReplayRenderer {
 
     // Authentic GameScene.java ModIcon intro (enters at RES_W - 130 - i*25, y=130, 68x66, holds ~2s then scales 1.5x & fades)
     if (settings.mods.length > 0) {
-      const modAssetMap: Record<string, string> = {
-        HD: 'selection-mod-hidden',
-        HR: 'selection-mod-hardrock',
-        DT: 'selection-mod-doubletime',
-        NC: 'selection-mod-nightcore',
-        EZ: 'selection-mod-easy',
-        HT: 'selection-mod-halftime',
-        FL: 'selection-mod-flashlight',
-        NF: 'selection-mod-nofail',
-        AT: 'selection-mod-autoplay',
-        PR: 'selection-mod-precise',
-        SD: 'selection-mod-suddendeath',
-        PF: 'selection-mod-perfect',
-        RX: 'selection-mod-relax',
-        AP: 'selection-mod-relax2',
-        SC: 'selection-mod-smallcircle',
-        RE: 'selection-mod-reallyeasy',
-        DA: 'selection-mod-difficultyadjust',
-        CS: 'selection-mod-customspeed',
-        MR: 'selection-mod-mirror',
-        V2: 'selection-mod-scorev2',
-        FR: 'selection-mod-freezeframe',
-        RN: 'selection-mod-random',
-        MU: 'selection-mod-muted',
-        WU: 'selection-mod-windup',
-        WD: 'selection-mod-winddown',
-        SY: 'selection-mod-synesthesia',
-        TC: 'selection-mod-traceable',
-        AD: 'selection-mod-approachdifferent',
-      };
       const elapsedFromFirst = state.time - firstObjTime;
       for (let i = 0; i < settings.mods.length; i++) {
         const modKey = settings.mods[i];
-        const imgKey = modAssetMap[modKey] ?? '';
-        const modImg = imgKey ? this.skin.images[imgKey] : undefined;
+        const imgKey = MOD_ICON_MAP[modKey] ?? '';
+        const modImg = imgKey
+          ? this.skin.images[imgKey] ?? getBundledModIconImage(imgKey, this.onAssetReady)
+          : undefined;
         const holdEnd = Math.max(400, 2000 - i * 250);
         if (elapsedFromFirst > holdEnd + 500) continue;
 
@@ -4942,22 +5226,37 @@ export class OsuReplayRenderer {
       }
     }
 
-    // Authentic GameScene.java:1362 scrolling replay marquee (y=140 at 720p, alpha=0.7, 40s cycle)
+    // Authentic GameScene.java:1362 scrolling replay marquee (pre-baked to offscreen canvas for zero per-frame text shaping)
     if (this.map && useRealReplay && this.replay) {
       const marqueeText = `Watching ${this.replay.playerName} play ${this.map.metadata.artist} - ${this.map.metadata.title} [${this.map.metadata.version}]`;
       const cycle = 40_000;
       const fontSize = Math.max(11, Math.round(20 * hudScale));
-      ctx.save();
-      ctx.font = `600 ${fontSize}px "Onest", "Exo 2", sans-serif`;
-      const tw = ctx.measureText(marqueeText).width;
-      const mp = ((state.time % cycle) + cycle) % cycle / cycle;
-      const marqueeX = w - mp * (w + tw);
-      ctx.globalAlpha = 0.7;
-      ctx.fillStyle = '#FFFFFF';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'top';
-      ctx.fillText(marqueeText, marqueeX, 140 * hudScale);
-      ctx.restore();
+      const mKey = `${fontSize}|${marqueeText}`;
+      if (this.marqueeCacheKey !== mKey || !this.marqueeCache) {
+        this.marqueeCacheKey = mKey;
+        if (!this.marqueeCache) this.marqueeCache = document.createElement('canvas');
+        const mctx = this.marqueeCache.getContext('2d');
+        if (mctx) {
+          mctx.font = `600 ${fontSize}px "Onest", "Exo 2", sans-serif`;
+          const tw = Math.ceil(mctx.measureText(marqueeText).width) + 4;
+          const th = Math.ceil(fontSize * 1.45);
+          this.marqueeCache.width = tw;
+          this.marqueeCache.height = th;
+          this.marqueeCacheW = tw;
+          mctx.font = `600 ${fontSize}px "Onest", "Exo 2", sans-serif`;
+          mctx.fillStyle = '#FFFFFF';
+          mctx.textAlign = 'left';
+          mctx.textBaseline = 'top';
+          mctx.fillText(marqueeText, 2, 0);
+        }
+      }
+      if (this.marqueeCache && this.marqueeCacheW > 0) {
+        const mp = (((state.time % cycle) + cycle) % cycle) / cycle;
+        const marqueeX = w - mp * (w + this.marqueeCacheW);
+        ctx.globalAlpha = 0.7;
+        ctx.drawImage(this.marqueeCache, marqueeX, 140 * hudScale);
+        ctx.globalAlpha = 1;
+      }
     }
   }
 
@@ -5024,279 +5323,149 @@ export class OsuReplayRenderer {
     h: number,
     prog: number,
     settings: RenderSettings,
-    useRealReplay: boolean,
+    _useRealReplay: boolean,
   ): void {
     if (!this.map || !this.diff) return;
-    const easeOut = (t: number) => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
-    const fadeIn = easeOut(prog / 0.18);
-    const fadeOut = prog > 0.84 ? Math.max(0, (1 - prog) / 0.16) : 1;
-    const alpha = Math.min(fadeIn, fadeOut);
-    const enterT = easeOut(prog / 0.26);
-    const scale = 0.965 + 0.035 * enterT;
-    const slideY = (1 - enterT) * 16;
 
-    ctx.save();
-    ctx.globalAlpha = alpha;
-
-    // Subtle atmospheric radial spotlight
-    const bgGlow = ctx.createRadialGradient(w * 0.5, h * 0.5, 0, w * 0.5, h * 0.5, Math.max(w, h) * 0.65);
-    bgGlow.addColorStop(0, 'rgba(244, 169, 196, 0.11)');
-    bgGlow.addColorStop(0.5, 'rgba(0, 0, 0, 0.45)');
-    bgGlow.addColorStop(1, 'rgba(0, 0, 0, 0.82)');
-    ctx.fillStyle = bgGlow;
-    ctx.fillRect(0, 0, w, h);
-
-    const cardW = Math.min(w * 0.84, 820);
-    const cardH = Math.min(h * 0.64, 372);
-    const cardR = Math.max(12, Math.round(cardH * 0.05));
-    const cardX = (w - cardW) * 0.5;
-    const cardY = (h - cardH) * 0.5 + slideY;
-
-    ctx.save();
-    ctx.translate(w * 0.5, cardY + cardH * 0.5);
-    ctx.scale(scale, scale);
-    ctx.translate(-w * 0.5, -(cardY + cardH * 0.5));
-
-    // Zero-blur layered drop shadow (avoids expensive CPU shadowBlur on Oracle Free Tier VMs)
-    const drawSoftShadow = (x: number, y: number, sw: number, sh: number, r: number, yOff: number) => {
-      for (let s = 3; s >= 1; s--) {
-        const padS = s * 6;
-        this.traceRoundedRect(ctx, x - padS, y - padS * 0.4 + yOff, sw + padS * 2, sh + padS * 1.4, r + padS * 0.5);
-        ctx.fillStyle = s === 3 ? 'rgba(0, 0, 0, 0.14)' : s === 2 ? 'rgba(0, 0, 0, 0.20)' : 'rgba(0, 0, 0, 0.28)';
-        ctx.fill();
-      }
+    // Exact osudroid/osu-droid GameLoaderScene.kt timing mapped onto introMs (2800ms)
+    const totalMs = 2800;
+    const elapsedMs = Math.max(0, Math.min(totalMs, prog * totalMs));
+    const easeOutCubic = (t: number) => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
+    const easeOutExpo = (t: number) => {
+      const x = Math.max(0, Math.min(1, t));
+      return x >= 1 ? 1 : 1 - Math.pow(2, -10 * x);
     };
 
-    drawSoftShadow(cardX, cardY, cardW, cardH, cardR, 12);
-    this.traceRoundedRect(ctx, cardX, cardY, cardW, cardH, cardR);
-    ctx.fillStyle = 'rgba(9, 7, 10, 0.90)';
-    ctx.fill();
-
-    // Clipped internal card layers (artwork wash + diagonal sheen + top accent line)
-    ctx.save();
-    this.traceRoundedRect(ctx, cardX, cardY, cardW, cardH, cardR);
-    ctx.clip();
-
+    // 1. Background sprite (ScaleType.Crop, unblurred, fallback solid black)
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, w, h);
     if (this.bgImage && this.bgImage.naturalWidth > 0) {
       const iw = this.bgImage.naturalWidth;
       const ih = this.bgImage.naturalHeight;
-      const ratio = Math.max(cardW / iw, cardH / ih) * 1.05;
+      const ratio = Math.max(w / iw, h / ih);
       const dw = iw * ratio;
       const dh = ih * ratio;
-      ctx.save();
-      ctx.globalAlpha = alpha * 0.16;
-      ctx.drawImage(this.bgImage, cardX + (cardW - dw) * 0.5, cardY + (cardH - dh) * 0.5, dw, dh);
-      ctx.restore();
-
-      const mask = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + cardH);
-      mask.addColorStop(0, 'rgba(9, 7, 10, 0.76)');
-      mask.addColorStop(0.55, 'rgba(9, 7, 10, 0.88)');
-      mask.addColorStop(1, 'rgba(6, 5, 8, 0.96)');
-      ctx.fillStyle = mask;
-      ctx.fillRect(cardX, cardY, cardW, cardH);
+      ctx.drawImage(this.bgImage, (w - dw) * 0.5, (h - dh) * 0.5, dw, dh);
     }
 
-    // Diagonal light sweep across card
-    const sweepPos = -0.35 + prog * 1.7;
-    const sweepGrad = ctx.createLinearGradient(
-      cardX + cardW * (sweepPos - 0.18),
-      cardY,
-      cardX + cardW * (sweepPos + 0.18),
-      cardY + cardH,
-    );
-    sweepGrad.addColorStop(0, 'rgba(244, 169, 196, 0)');
-    sweepGrad.addColorStop(0.5, 'rgba(244, 169, 196, 0.065)');
-    sweepGrad.addColorStop(1, 'rgba(244, 169, 196, 0)');
-    ctx.fillStyle = sweepGrad;
-    ctx.fillRect(cardX, cardY, cardW, cardH);
+    // 2. dimBox: alpha 0.7 during loader, fading over last 200ms to settings.backgroundDim
+    const exitStartDimMs = totalMs - 200;
+    const targetDim = Math.max(0, Math.min(1, settings.backgroundDim));
+    const dimAlpha =
+      elapsedMs >= exitStartDimMs
+        ? 0.7 + (targetDim - 0.7) * Math.min(1, (elapsedMs - exitStartDimMs) / 200)
+        : 0.7;
+    ctx.fillStyle = `rgba(0, 0, 0, ${dimAlpha.toFixed(4)})`;
+    ctx.fillRect(0, 0, w, h);
 
-    // Animated pink top progress bar
-    const barGrad = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY);
-    barGrad.addColorStop(0, '#F4A9C4');
-    barGrad.addColorStop(0.6, '#F9C1D5');
-    barGrad.addColorStop(1, 'rgba(244, 169, 196, 0.4)');
-    ctx.fillStyle = 'rgba(244, 169, 196, 0.12)';
-    ctx.fillRect(cardX, cardY, cardW, 3);
-    ctx.fillStyle = barGrad;
-    ctx.fillRect(cardX, cardY, cardW * Math.min(1, prog / 0.88), 3);
-    ctx.restore();
+    // 3. mainContainer animation:
+    // onLoadComplete: fadeIn(0.2s, OutCubic) & scaleTo(0.9 -> 1.0, 0.2s, OutCubic)
+    // exit: fadeOut(0.1s, OutExpo) over final 100ms
+    const enterT = easeOutCubic(elapsedMs / 200);
+    const exitT = elapsedMs >= totalMs - 100 ? easeOutExpo((elapsedMs - (totalMs - 100)) / 100) : 0;
+    const containerAlpha = enterT * (1 - exitT);
+    const containerScale = 0.9 + 0.1 * enterT;
 
-    // Gradient hairline border
-    const borderGrad = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + cardH);
-    borderGrad.addColorStop(0, 'rgba(244, 169, 196, 0.52)');
-    borderGrad.addColorStop(0.5, 'rgba(244, 169, 196, 0.18)');
-    borderGrad.addColorStop(1, 'rgba(255, 255, 255, 0.10)');
-    this.traceRoundedRect(ctx, cardX, cardY, cardW, cardH, cardR);
-    ctx.strokeStyle = borderGrad;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+    if (containerAlpha <= 0.002) return;
 
-    const pad = Math.round(cardW * 0.048);
-    const thumbSize = Math.min(cardH - pad * 2, Math.round(cardW * 0.31));
-    const thumbR = Math.max(8, Math.round(thumbSize * 0.065));
-    const thumbX = cardX + pad;
-    const thumbY = cardY + (cardH - thumbSize) * 0.5;
-
-    // Beatmap thumbnail (soft layered shadow, zero shadowBlur)
-    drawSoftShadow(thumbX, thumbY, thumbSize, thumbSize, thumbR, 6);
-    this.traceRoundedRect(ctx, thumbX, thumbY, thumbSize, thumbSize, thumbR);
-    ctx.fillStyle = '#120D12';
-    ctx.fill();
+    // 1280x720 virtual coordinate system matching Config.RES_WIDTH / RES_HEIGHT
+    const s = Math.min(w / 1280, h / 720);
+    const ox = (w - 1280 * s) * 0.5;
+    const oy = (h - 720 * s) * 0.5;
+    const accent = '#F4A9C4';
+    const accentSub = 'rgba(244, 169, 196, 0.9)';
 
     ctx.save();
-    this.traceRoundedRect(ctx, thumbX, thumbY, thumbSize, thumbSize, thumbR);
-    ctx.clip();
-    if (this.bgImage && this.bgImage.naturalWidth > 0) {
-      const iw = this.bgImage.naturalWidth;
-      const ih = this.bgImage.naturalHeight;
-      const kenBurns = 1.07 - 0.07 * Math.min(1, prog / 0.85);
-      const ratio = Math.max(thumbSize / iw, thumbSize / ih) * kenBurns;
-      const dw = iw * ratio;
-      const dh = ih * ratio;
-      ctx.drawImage(this.bgImage, thumbX + (thumbSize - dw) * 0.5, thumbY + (thumbSize - dh) * 0.5, dw, dh);
-    } else {
-      const cx = thumbX + thumbSize * 0.5;
-      const cy = thumbY + thumbSize * 0.5;
-      const discGrad = ctx.createRadialGradient(cx, cy, thumbSize * 0.06, cx, cy, thumbSize * 0.45);
-      discGrad.addColorStop(0, 'rgba(244, 169, 196, 0.25)');
-      discGrad.addColorStop(1, 'rgba(20, 14, 18, 0.95)');
-      ctx.fillStyle = discGrad;
-      ctx.fillRect(thumbX, thumbY, thumbSize, thumbSize);
-      ctx.strokeStyle = 'rgba(244, 169, 196, 0.35)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(cx, cy, thumbSize * 0.28, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(cx, cy, thumbSize * 0.11, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.restore();
+    ctx.globalAlpha = containerAlpha;
+    ctx.translate(w * 0.5, h * 0.5);
+    ctx.scale(containerScale, containerScale);
+    ctx.translate(-w * 0.5, -h * 0.5);
 
-    this.traceRoundedRect(ctx, thumbX, thumbY, thumbSize, thumbSize, thumbR);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
+    // Left-aligned vertical stack (anchor=CenterLeft, origin=CenterLeft, x=60, spacing=10, width=700)
+    // Font sizes from ResourceManager.java: bigFont=36, middleFont=24
+    const bigPx = Math.round(36 * s);
+    const midPx = Math.round(24 * s);
+    const spacing = 10 * s;
+    const maxTextW = 700 * s;
+    const leftX = ox + 60 * s;
 
-    const textX = thumbX + thumbSize + Math.round(pad * 0.78);
-    const availW = cardX + cardW - pad - textX;
-    const kickerPx = Math.max(11, Math.round(cardH * 0.038));
-    const titlePx = Math.max(19, Math.round(cardH * 0.082));
-    const subPx = Math.max(12, Math.round(cardH * 0.046));
-    const statLblPx = Math.max(9, Math.round(cardH * 0.029));
-    const statValPx = Math.max(12, Math.round(cardH * 0.046));
-
-    const tArtist = easeOut((prog - 0.03) / 0.22);
-    const tTitle = easeOut((prog - 0.06) / 0.24);
-    const tStats = easeOut((prog - 0.10) / 0.24);
-    const tFoot = easeOut((prog - 0.14) / 0.24);
+    const visibleMods = settings.mods.filter((m) => Boolean(MOD_ICON_MAP[m]));
+    const modIconSize = 42 * s; // ModsIndicator.kt iconSize = 42f
+    const modRowH = visibleMods.length > 0 ? modIconSize : 0;
+    const totalStackH =
+      bigPx + spacing + midPx + spacing + midPx + (modRowH > 0 ? spacing + modRowH : 0);
+    let curY = oy + (720 * s - totalStackH) * 0.5;
 
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
 
-    // Artist kicker
-    ctx.save();
-    ctx.globalAlpha = alpha * tArtist;
-    const artistY = cardY + pad + (1 - tArtist) * 8;
-    ctx.fillStyle = '#F4A9C4';
-    ctx.font = `700 ${kickerPx}px "Exo 2", "Onest", sans-serif`;
-    this.drawTruncatedText(ctx, this.map.metadata.artist.toUpperCase(), textX, artistY, availW);
-    ctx.restore();
+    // Title (bigFont, accentColor)
+    ctx.fillStyle = accent;
+    ctx.font = `700 ${bigPx}px "Exo 2", "Onest", sans-serif`;
+    this.drawTruncatedText(ctx, this.map.metadata.title, leftX, curY, maxTextW);
+    curY += bigPx + spacing;
 
-    // Title
-    ctx.save();
-    ctx.globalAlpha = alpha * tTitle;
-    const titleY = cardY + pad + kickerPx + 7 + (1 - tTitle) * 10;
-    ctx.fillStyle = '#FAF4F7';
-    ctx.font = `800 ${titlePx}px "Exo 2", "Onest", sans-serif`;
-    this.drawTruncatedText(ctx, this.map.metadata.title, textX, titleY, availW);
+    // Difficulty version (middleFont, accentColor)
+    ctx.fillStyle = accent;
+    ctx.font = `600 ${midPx}px "Exo 2", "Onest", sans-serif`;
+    this.drawTruncatedText(ctx, this.map.metadata.version, leftX, curY, maxTextW);
+    curY += midPx + spacing;
 
-    // Difficulty & Mapper
-    ctx.fillStyle = '#C9B7C1';
-    ctx.font = `500 ${subPx}px "Onest", "Exo 2", sans-serif`;
-    this.drawTruncatedText(
-      ctx,
-      `[${this.map.metadata.version}]  ·  Mapped by ${this.map.metadata.creator}`,
-      textX,
-      titleY + titlePx + 7,
-      availW,
-    );
-    ctx.restore();
+    // Artist: "by <artist>" (middleFont, accentColor * 0.9)
+    ctx.fillStyle = accentSub;
+    ctx.font = `500 ${midPx}px "Onest", "Exo 2", sans-serif`;
+    this.drawTruncatedText(ctx, `by ${this.map.metadata.artist}`, leftX, curY, maxTextW);
+    curY += midPx + spacing;
 
-    // Telemetry strip (AR / CS / OD / HP / BPM / LENGTH)
-    ctx.save();
-    ctx.globalAlpha = alpha * tStats;
-    const statsY = cardY + pad + kickerPx + titlePx + subPx + 34 + (1 - tStats) * 8;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-    ctx.fillRect(textX, statsY - 12, availW, 1);
-
-    const bpm = Math.round(this.map.metadata.bpmMain * this.diff.speedMultiplier);
-    const statItems = [
-      { l: 'AR', v: this.diff.ar.toFixed(1), accent: false },
-      { l: 'CS', v: this.diff.cs.toFixed(1), accent: false },
-      { l: 'OD', v: this.diff.od.toFixed(1), accent: false },
-      { l: 'HP', v: this.diff.hp.toFixed(1), accent: false },
-      { l: 'BPM', v: String(bpm), accent: true },
-      { l: 'LEN', v: this.formatMmSs(this.map.metadata.duration / this.diff.speedMultiplier), accent: false },
-    ];
-    const colStep = availW / statItems.length;
-    for (let i = 0; i < statItems.length; i++) {
-      const sx = textX + i * colStep;
-      const item = statItems[i];
-      ctx.fillStyle = '#9A8590';
-      ctx.font = `600 ${statLblPx}px "JetBrains Mono", monospace`;
-      ctx.fillText(item.l, sx, statsY);
-      ctx.fillStyle = item.accent ? '#F4A9C4' : '#FAF4F7';
-      ctx.font = `700 ${statValPx}px "JetBrains Mono", monospace`;
-      ctx.fillText(item.v, sx, statsY + statLblPx + 4);
-    }
-    ctx.restore();
-
-    // Player & Mods footer
-    ctx.save();
-    ctx.globalAlpha = alpha * tFoot;
-    const avatarSz = Math.max(32, Math.round(cardH * 0.125));
-    const footerY = cardY + cardH - pad - avatarSz + (1 - tFoot) * 8;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-    ctx.fillRect(textX, footerY - 13, availW, 1);
-
-    let playerTextX = textX;
-    if (this.playerAvatarImg && this.playerAvatarImg.naturalWidth > 0) {
-      ctx.save();
-      this.traceRoundedRect(ctx, textX, footerY, avatarSz, avatarSz, avatarSz * 0.24);
-      ctx.clip();
-      ctx.drawImage(this.playerAvatarImg, textX, footerY, avatarSz, avatarSz);
-      ctx.restore();
-      this.traceRoundedRect(ctx, textX, footerY, avatarSz, avatarSz, avatarSz * 0.24);
-      ctx.strokeStyle = 'rgba(244, 169, 196, 0.55)';
-      ctx.lineWidth = 1.25;
-      ctx.stroke();
-      playerTextX += avatarSz + 12;
+    // ModsIndicator horizontal row (official mod icons)
+    if (visibleMods.length > 0) {
+      const modGap = 6 * s;
+      let mx = leftX;
+      for (let i = 0; i < visibleMods.length; i++) {
+        const mod = visibleMods[i];
+        const imgKey = MOD_ICON_MAP[mod];
+        const modImg = imgKey
+          ? this.skin.images[imgKey] ?? getBundledModIconImage(imgKey, this.onAssetReady)
+          : undefined;
+        if (modImg) {
+          ctx.drawImage(modImg, mx, curY, modIconSize, modIconSize);
+        } else {
+          ctx.fillStyle = 'rgba(244, 169, 196, 0.22)';
+          ctx.fillRect(mx, curY, modIconSize, modIconSize);
+          ctx.fillStyle = accent;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = `700 ${Math.max(10, Math.round(13 * s))}px "JetBrains Mono", monospace`;
+          ctx.fillText(mod, mx + modIconSize * 0.5, curY + modIconSize * 0.5);
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+        }
+        mx += modIconSize + modGap;
+      }
     }
 
-    const playerLabel = useRealReplay && this.replay ? this.replay.playerName : 'Autoplay';
-    ctx.fillStyle = '#9A8590';
-    ctx.font = `600 ${statLblPx}px "JetBrains Mono", monospace`;
-    ctx.fillText('PLAYED BY', playerTextX, footerY + 1);
+    // Bottom-left CircularProgressBar (32x32 at anchor=BottomLeft, x=60, y=-30)
+    // reco1l CircularProgressBar.kt: track lineWidth=4f alpha=0.3, rotating 90deg arc at 360deg/s
+    const spinnerSize = 32 * s;
+    const spCx = ox + 60 * s + spinnerSize * 0.5;
+    const spCy = oy + (720 - 30) * s - spinnerSize * 0.5;
+    const trackR = spinnerSize * 0.5 - 2 * s;
+    const rotRad = (elapsedMs / 1000) * Math.PI * 2;
 
-    const modsText = settings.mods.length > 0 ? `+${settings.mods.join('')}` : 'NoMod';
-    const csModeLabel = settings.circleSizeMode === 'droid' ? 'osu!droid CS' : 'osu!std CS';
+    ctx.save();
+    ctx.strokeStyle = 'rgba(244, 169, 196, 0.3)';
+    ctx.lineWidth = Math.max(1.5, 4 * s);
+    ctx.beginPath();
+    ctx.arc(spCx, spCy, trackR, 0, Math.PI * 2);
+    ctx.stroke();
 
-    ctx.font = `600 ${statLblPx + 1}px "JetBrains Mono", monospace`;
-    const metaRight = `${modsText} · ${csModeLabel}`;
-    const metaRightW = ctx.measureText(metaRight).width;
-
-    ctx.fillStyle = '#FAF4F7';
-    ctx.font = `700 ${subPx + 2}px "Exo 2", "Onest", sans-serif`;
-    this.drawTruncatedText(ctx, playerLabel, playerTextX, footerY + statLblPx + 4, Math.max(60, cardX + cardW - pad - playerTextX - metaRightW - 14));
-
-    ctx.textAlign = 'right';
-    ctx.fillStyle = settings.mods.length > 0 ? '#F4A9C4' : '#B6A3AD';
-    ctx.font = `600 ${statLblPx + 1}px "JetBrains Mono", monospace`;
-    ctx.fillText(metaRight, cardX + cardW - pad, footerY + avatarSz * 0.5 - statLblPx * 0.5);
+    ctx.strokeStyle = accent;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(spCx, spCy, trackR * 0.85, rotRad, rotRad + Math.PI * 0.5);
+    ctx.stroke();
     ctx.restore();
 
-    ctx.restore();
     ctx.restore();
   }
 
@@ -5309,17 +5478,37 @@ export class OsuReplayRenderer {
     settings: RenderSettings,
     useRealReplay: boolean,
   ): void {
-    if (!this.map) return;
-    const easeOut = (t: number) => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
-    const fadeIn = easeOut(prog / 0.14);
-    const fadeOut = prog > 0.9 ? Math.max(0, (1 - prog) / 0.1) : 1;
-    const alpha = Math.min(fadeIn, fadeOut);
-    const enterT = easeOut(prog / 0.22);
-    const cardScale = 0.965 + 0.035 * enterT;
-    const slideY = (1 - enterT) * 14;
+    if (!this.map || !this.diff) return;
 
+    // Exact osudroid/osu-droid ScoringScene.java timing (mark animates over 2.0s)
+    const totalOutroMs = 4200;
+    const elapsedMs = Math.max(0, Math.min(totalOutroMs, prog * totalOutroMs));
+    const markT = Math.min(1, elapsedMs / 2000);
+
+    // 1. Background sprite (ScoringScene.java lines 101-105: width-fit, vertically centered, unblurred)
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, w, h);
+    if (this.bgImage && this.bgImage.naturalWidth > 0) {
+      const iw = this.bgImage.naturalWidth;
+      const ih = this.bgImage.naturalHeight;
+      const drawH = ih * (w / Math.max(1, iw));
+      ctx.drawImage(this.bgImage, 0, (h - drawH) * 0.5, w, drawH);
+    }
+
+    // 1280x720 virtual coordinate space matching Config.RES_WIDTH / RES_HEIGHT
+    const s = Math.min(w / 1280, h / 720);
+    const ox = (w - 1280 * s) * 0.5;
+    const oy = (h - 720 * s) * 0.5;
+
+    // 2. Top dark bar bgTopRect: (0, 0, RES_WIDTH, 100), rgba(0, 0, 0, 0.8)
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+    ctx.fillRect(0, 0, w, oy + 100 * s);
+
+    // Gather final replay / gameplay stats
     const rStats = useRealReplay && this.replay ? this.replay.stats : null;
-    const hasReplayHits = Boolean(rStats && (rStats.count300 + rStats.count100 + rStats.count50 + rStats.countMiss) > 0);
+    const hasReplayHits = Boolean(
+      rStats && rStats.count300 + rStats.count100 + rStats.count50 + rStats.countMiss > 0,
+    );
     const finalScore = rStats && rStats.score > 0 ? rStats.score : state.score;
     const finalCombo = rStats && rStats.maxCombo > 0 ? rStats.maxCombo : state.maxCombo;
     const finalC300 = hasReplayHits && rStats ? rStats.count300 : state.count300;
@@ -5327,7 +5516,43 @@ export class OsuReplayRenderer {
     const finalC50 = hasReplayHits && rStats ? rStats.count50 : state.count50;
     const finalMiss = hasReplayHits && rStats ? rStats.countMiss : state.countMiss;
     const finalAcc = rStats ? rStats.accuracy : state.accuracy;
-    const finalUr = rStats?.unstableRate ?? 0;
+
+    // Compute hit300k/geki and hit100k/katu from replay stats or judgementEvents
+    let ev300k = 0;
+    let ev100k = 0;
+    let negSum = 0;
+    let negCount = 0;
+    let posSum = 0;
+    let posCount = 0;
+    let offSum = 0;
+    let offSqSum = 0;
+    let offCount = 0;
+    for (let i = 0; i < this.judgementEvents.length; i++) {
+      const ev = this.judgementEvents[i];
+      if (ev.burstKey === 'hit300g' || ev.burstKey === 'hit300k') ev300k++;
+      else if (ev.burstKey === 'hit100k') ev100k++;
+      if (ev.judgement !== 0 && Number.isFinite(ev.offset)) {
+        if (ev.offset < 0) {
+          negSum += ev.offset;
+          negCount++;
+        } else if (ev.offset > 0) {
+          posSum += ev.offset;
+          posCount++;
+        }
+        offSum += ev.offset;
+        offSqSum += ev.offset * ev.offset;
+        offCount++;
+      }
+    }
+    const final300k = rStats && rStats.countGeki > 0 ? rStats.countGeki : ev300k;
+    const final100k = rStats && rStats.countKatu > 0 ? rStats.countKatu : ev100k;
+    const negHitErr = negCount > 0 ? negSum / negCount : 0;
+    const posHitErr = posCount > 0 ? posSum / posCount : 0;
+    const computedUr =
+      offCount > 1
+        ? 10 * Math.sqrt(Math.max(0, offSqSum / offCount - Math.pow(offSum / offCount, 2)))
+        : 0;
+    const finalUr = rStats && rStats.unstableRate > 0 ? rStats.unstableRate : computedUr;
 
     const outroState: ActiveGameplayState = {
       ...state,
@@ -5341,281 +5566,350 @@ export class OsuReplayRenderer {
     };
 
     const smallGrade = this.computeGradeKey(outroState, settings.mods);
-    const fullGradeKey = smallGrade.replace('-small', '');
-    const gradeLetter = fullGradeKey.replace('ranking-', '').toUpperCase();
-    const gradeGlowColor =
-      gradeLetter.startsWith('X') || gradeLetter.startsWith('S')
-        ? '#F4A9C4'
-        : gradeLetter === 'A'
-          ? '#9EE2BD'
-          : gradeLetter === 'B'
-            ? '#8FD3E8'
-            : '#F2D69B';
+    const gradeLetter = smallGrade.replace('ranking-', '').replace('-small', '').toUpperCase();
+    const clientGradeKey = `ranking-${gradeLetter}`;
+    const isPerfect =
+      finalC300 + finalC100 + finalC50 + finalMiss > 0 && Math.abs(finalAcc - 1) < 1e-6;
 
-    // Animated telemetry count-up during initial 38% of outro
-    const countT = easeOut(prog / 0.36);
-    const dispScore = Math.round(finalScore * countT);
-    const dispAcc = finalAcc * countT;
-    const dispCombo = Math.round(finalCombo * countT);
-    const disp300 = Math.round(finalC300 * countT);
-    const disp100 = Math.round(finalC100 * countT);
-    const disp50 = Math.round(finalC50 * countT);
-    const dispMiss = Math.round(finalMiss * countT);
+    const getClientTex = (key: string): ImageBitmap | HTMLImageElement | undefined =>
+      this.skin.images[key] ??
+      this.skin.images[key.toLowerCase()] ??
+      getBundledClientImage(key, this.onAssetReady);
 
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.62)';
-    ctx.fillRect(0, 0, w, h);
+    const drawScoreNum = (
+      text: string,
+      vx: number,
+      vy: number,
+      heightPx: number,
+      fixedCell: boolean,
+    ): { bottomY: number; height: number } => {
+      const dx = ox + vx * s;
+      const dy = oy + vy * s;
+      const dh = heightPx * s;
+      const res = this.drawScoreSpriteText(ctx, text, dx, dy, dh, 'left', 'score', fixedCell);
+      if (!res.drawn) {
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `700 ${Math.round(dh * 0.92)}px "JetBrains Mono", monospace`;
+        ctx.fillText(text, dx, dy);
+      }
+      return { bottomY: vy + heightPx, height: heightPx };
+    };
 
-    const cardW = Math.min(w * 0.88, 860);
-    const cardH = Math.min(h * 0.74, 448);
-    const cardR = Math.max(14, Math.round(cardH * 0.045));
-    const cardX = (w - cardW) * 0.5;
-    const cardY = (h - cardH) * 0.5 + slideY;
-
-    ctx.save();
-    ctx.translate(w * 0.5, cardY + cardH * 0.5);
-    ctx.scale(cardScale, cardScale);
-    ctx.translate(-w * 0.5, -(cardY + cardH * 0.5));
-
-    // Zero-blur layered card shadow (fast on software renderers)
-    for (let s = 3; s >= 1; s--) {
-      const padS = s * 6;
-      this.traceRoundedRect(ctx, cardX - padS, cardY - padS * 0.4 + 14, cardW + padS * 2, cardH + padS * 1.4, cardR + padS * 0.5);
-      ctx.fillStyle = s === 3 ? 'rgba(0, 0, 0, 0.14)' : s === 2 ? 'rgba(0, 0, 0, 0.22)' : 'rgba(0, 0, 0, 0.30)';
-      ctx.fill();
-    }
-    this.traceRoundedRect(ctx, cardX, cardY, cardW, cardH, cardR);
-    ctx.fillStyle = 'rgba(9, 7, 10, 0.93)';
-    ctx.fill();
-
-    // Clipped internal washes & radial rank ambient aura
-    ctx.save();
-    this.traceRoundedRect(ctx, cardX, cardY, cardW, cardH, cardR);
-    ctx.clip();
-
-    if (this.bgImage && this.bgImage.naturalWidth > 0) {
-      const iw = this.bgImage.naturalWidth;
-      const ih = this.bgImage.naturalHeight;
-      const ratio = Math.max(cardW / iw, cardH / ih);
-      const dw = iw * ratio;
-      const dh = ih * ratio;
-      ctx.save();
-      ctx.globalAlpha = alpha * 0.14;
-      ctx.drawImage(this.bgImage, cardX + (cardW - dw) * 0.5, cardY + (cardH - dh) * 0.5, dw, dh);
-      ctx.restore();
-      const mask = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + cardH);
-      mask.addColorStop(0, 'rgba(9, 7, 10, 0.94)');
-      mask.addColorStop(1, 'rgba(7, 5, 8, 0.86)');
-      ctx.fillStyle = mask;
-      ctx.fillRect(cardX, cardY, cardW, cardH);
-    }
-
-    const gradeAreaW = cardW * 0.34;
-    const gradeCenterX = cardX + cardW - Math.round(cardW * 0.045) - gradeAreaW * 0.5;
-    const gradeCenterY = cardY + cardH * 0.56;
-    const aura = ctx.createRadialGradient(
-      gradeCenterX,
-      gradeCenterY,
-      0,
-      gradeCenterX,
-      gradeCenterY,
-      gradeAreaW * 0.85,
-    );
-    aura.addColorStop(0, hexToRgba(gradeGlowColor, 0.22));
-    aura.addColorStop(0.55, hexToRgba(gradeGlowColor, 0.05));
-    aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = aura;
-    ctx.fillRect(cardX, cardY, cardW, cardH);
-
-    // Top accent rule
-    ctx.fillStyle = gradeGlowColor;
-    ctx.fillRect(cardX, cardY, cardW, 3);
-    ctx.restore();
-
-    // Gradient hairline border
-    const borderGrad = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + cardH);
-    borderGrad.addColorStop(0, hexToRgba(gradeGlowColor, 0.45));
-    borderGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.12)');
-    borderGrad.addColorStop(1, hexToRgba(gradeGlowColor, 0.25));
-    this.traceRoundedRect(ctx, cardX, cardY, cardW, cardH, cardR);
-    ctx.strokeStyle = borderGrad;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    const pad = Math.round(cardW * 0.045);
-    const headerPx = Math.max(15, Math.round(cardH * 0.056));
-    const subPx = Math.max(11, Math.round(cardH * 0.036));
-    const miniThumb = Math.round(headerPx + subPx + 10);
-
-    let headX = cardX + pad;
-    if (this.bgImage && this.bgImage.naturalWidth > 0) {
-      ctx.save();
-      this.traceRoundedRect(ctx, headX, cardY + pad, miniThumb, miniThumb, 8);
-      ctx.clip();
-      const iw = this.bgImage.naturalWidth;
-      const ih = this.bgImage.naturalHeight;
-      const ratio = Math.max(miniThumb / iw, miniThumb / ih);
-      const dw = iw * ratio;
-      const dh = ih * ratio;
-      ctx.drawImage(this.bgImage, headX + (miniThumb - dw) * 0.5, cardY + pad + (miniThumb - dh) * 0.5, dw, dh);
-      ctx.restore();
-      this.traceRoundedRect(ctx, headX, cardY + pad, miniThumb, miniThumb, 8);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      headX += miniThumb + 14;
-    }
-
-    const headAvailW = cardX + cardW - pad - headX;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillStyle = '#FAF4F7';
-    ctx.font = `800 ${headerPx}px "Exo 2", "Onest", sans-serif`;
-    this.drawTruncatedText(
-      ctx,
-      `${this.map.metadata.artist} — ${this.map.metadata.title}`,
-      headX,
-      cardY + pad,
-      headAvailW,
-    );
-
-    const playerName = useRealReplay && this.replay ? this.replay.playerName : 'Autoplay';
-    const modsText = settings.mods.length ? ` · +${settings.mods.join('')}` : '';
-    const fcTag = finalMiss === 0 ? ' · FULL COMBO' : '';
-    ctx.fillStyle = '#B6A3AD';
-    ctx.font = `500 ${subPx}px "Onest", "Exo 2", sans-serif`;
-    this.drawTruncatedText(
-      ctx,
-      `[${this.map.metadata.version}]  ·  Played by ${playerName}${modsText}${fcTag}`,
-      headX,
-      cardY + pad + headerPx + 5,
-      headAvailW,
-    );
-
-    const dividerY = cardY + pad + miniThumb + 16;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-    ctx.fillRect(cardX + pad, dividerY, cardW - pad * 2, 1);
-
-    // Right column: Rank grade showcase with subtle concentric ring & elastic settle
-    const gradeImg = this.skin.images[fullGradeKey] ?? this.skin.images[smallGrade];
-    const ringRadius = Math.min(cardH * 0.25, gradeAreaW * 0.42);
-    const ringExpand = easeOut(prog / 0.35);
-    ctx.save();
-    ctx.strokeStyle = hexToRgba(gradeGlowColor, 0.22 * ringExpand);
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(gradeCenterX, gradeCenterY, ringRadius * (0.85 + 0.15 * ringExpand), 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.strokeStyle = hexToRgba(gradeGlowColor, 0.1);
-    ctx.beginPath();
-    ctx.arc(gradeCenterX, gradeCenterY, ringRadius * 1.18 * (0.9 + 0.1 * ringExpand), 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-
-    const stampT = Math.min(1, prog / 0.28);
-    const popScale =
-      stampT < 0.72
-        ? 1.42 - 0.46 * easeOut(stampT / 0.72)
-        : 0.96 + 0.04 * easeOut((stampT - 0.72) / 0.28);
-
-    if (gradeImg) {
-      const gKey = this.skin.images[fullGradeKey] ? fullGradeKey : smallGrade;
-      const { w: gw, h: gh } = this.getImageLogicalSize(gKey, gradeImg);
-      const drawH = Math.min(cardH * 0.44, 196) * popScale;
-      const drawW = drawH * (gw / Math.max(1, gh));
-      ctx.drawImage(gradeImg, gradeCenterX - drawW * 0.5, gradeCenterY - drawH * 0.5, drawW, drawH);
+    // 3. Left scaledContainer at (0, 100)
+    const cY = 100;
+    const panelImg = getClientTex('ranking-panel');
+    if (panelImg) {
+      const pw = (panelImg instanceof HTMLImageElement ? panelImg.naturalWidth : panelImg.width) || 622;
+      const ph = (panelImg instanceof HTMLImageElement ? panelImg.naturalHeight : panelImg.height) || 505;
+      // ScoringScene.java lines 130-131: panelr.getWidth() * 0.9f, panelr.getHeight() * 0.9f
+      ctx.drawImage(panelImg, ox, oy + cY * s, pw * 0.9 * s, ph * 0.9 * s);
     } else {
-      ctx.fillStyle = gradeGlowColor;
-      ctx.font = `800 ${Math.round(cardH * 0.34 * popScale)}px "Exo 2", "Onest", sans-serif`;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
+      ctx.fillRect(ox, oy + cY * s, 622 * 0.9 * s, 505 * 0.9 * s);
+    }
+
+    // Score digits: 8-digit zero-padded at (220, 18) inside scaledContainer
+    const scoreStr = String(Math.max(0, Math.round(finalScore))).padStart(8, '0');
+    drawScoreNum(scoreStr, 220, cY + 18, 42, true);
+
+    // 2x3 hit judgement grid (ScoringScene.java lines 134-207)
+    const drawHitIcon = (
+      primaryKey: string,
+      fallbackKey: string,
+      fallbackLabel: string,
+      fallbackColor: string,
+      cx: number,
+      cy: number,
+    ) => {
+      const tex = this.skin.images[primaryKey] ?? this.skin.images[fallbackKey];
+      if (tex) {
+        const useKey = this.skin.images[primaryKey] ? primaryKey : fallbackKey;
+        const { w: iw, h: ih } = this.getImageLogicalSize(useKey, tex);
+        // Cap max height to prevent oversized custom HD skin sprites from overlapping maxcombo/accuracy
+        const maxIconH = 74;
+        const scaleFit = Math.min(1, maxIconH / Math.max(1, ih));
+        const dw = iw * scaleFit * s;
+        const dh = ih * scaleFit * s;
+        ctx.drawImage(tex, ox + cx * s - dw * 0.5, oy + (cY + cy) * s - dh * 0.5, dw, dh);
+      } else {
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = fallbackColor;
+        ctx.font = `800 ${Math.round(32 * s)}px "Exo 2", "Onest", sans-serif`;
+        ctx.fillText(fallbackLabel, ox + cx * s, oy + (cY + cy) * s);
+      }
+    };
+
+    // Left column icons (x=70, y=130 / 222 / 314)
+    drawHitIcon('hit300', 'hit300', '300', '#8FD3E8', 70, 130);
+    drawHitIcon('hit100', 'hit100', '100', '#9EE2BD', 70, 130 + 92);
+    drawHitIcon('hit50', 'hit50', '50', '#F2D69B', 70, 130 + 92 * 2);
+
+    // Right column icons (x=340, y=130 / 222 / 314)
+    drawHitIcon('hit300g', 'hit300', '300g', '#F2D69B', 340, 130);
+    drawHitIcon('hit100k', 'hit100', '100k', '#9EE2BD', 340, 130 + 92);
+    drawHitIcon('hit0', 'hit0', 'X', '#F28B9E', 340, 130 + 92 * 2);
+
+    // Left column numbers (x=138, y=110 / 195 / 280)
+    drawScoreNum(`${finalC300}x`, 138, cY + 110, 36, false);
+    drawScoreNum(`${finalC100}x`, 138, cY + 110 + 85, 36, false);
+    drawScoreNum(`${finalC50}x`, 138, cY + 110 + 85 * 2, 36, false);
+
+    // Right column numbers (x=400, y=110 / 195 / 280)
+    drawScoreNum(`${final300k}x`, 400, cY + 110, 36, false);
+    drawScoreNum(`${final100k}x`, 400, cY + 110 + 85, 36, false);
+    drawScoreNum(`${finalMiss}x`, 400, cY + 110 + 85 * 2, 36, false);
+
+    // ranking-maxcombo at (20, 332) & value at (20, 370)
+    const maxComboTex = getClientTex('ranking-maxcombo');
+    if (maxComboTex) {
+      const mw = (maxComboTex instanceof HTMLImageElement ? maxComboTex.naturalWidth : maxComboTex.width) || 162;
+      const mh = (maxComboTex instanceof HTMLImageElement ? maxComboTex.naturalHeight : maxComboTex.height) || 50;
+      const { w: lw, h: lh } = this.skin.images['ranking-maxcombo']
+        ? this.getImageLogicalSize('ranking-maxcombo', maxComboTex)
+        : { w: mw, h: mh };
+      ctx.drawImage(maxComboTex, ox + 20 * s, oy + (cY + 332) * s, lw * s, lh * s);
+    } else {
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `700 ${Math.round(20 * s)}px "Exo 2", sans-serif`;
+      ctx.fillText('MAX COMBO', ox + 20 * s, oy + (cY + 340) * s);
+    }
+    drawScoreNum(`${finalCombo}x`, 20, cY + 370, 38, false);
+
+    // ranking-accuracy at (260, 332) & value at (260, 370)
+    const accTex = getClientTex('ranking-accuracy');
+    if (accTex) {
+      const aw = (accTex instanceof HTMLImageElement ? accTex.naturalWidth : accTex.width) || 192;
+      const ah = (accTex instanceof HTMLImageElement ? accTex.naturalHeight : accTex.height) || 58;
+      const { w: lw, h: lh } = this.skin.images['ranking-accuracy']
+        ? this.getImageLogicalSize('ranking-accuracy', accTex)
+        : { w: aw, h: ah };
+      ctx.drawImage(accTex, ox + 260 * s, oy + (cY + 332) * s, lw * s, lh * s);
+    } else {
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `700 ${Math.round(20 * s)}px "Exo 2", sans-serif`;
+      ctx.fillText('ACCURACY', ox + 260 * s, oy + (cY + 340) * s);
+    }
+    const accRes = drawScoreNum(`${(finalAcc * 100).toFixed(2)}%`, 260, cY + 370, 38, false);
+
+    // ranking-perfect when StatisticV2.isPerfect() (accuracy == 1.0)
+    if (isPerfect) {
+      const perfTex = getClientTex('ranking-perfect');
+      if (perfTex) {
+        const pw = (perfTex instanceof HTMLImageElement ? perfTex.naturalWidth : perfTex.width) || 478;
+        const ph = (perfTex instanceof HTMLImageElement ? perfTex.naturalHeight : perfTex.height) || 150;
+        const { w: lw, h: lh } = this.skin.images['ranking-perfect']
+          ? this.getImageLogicalSize('ranking-perfect', perfTex)
+          : { w: pw, h: ph };
+        ctx.drawImage(perfTex, ox, oy + (accRes.bottomY + 10) * s, lw * s, lh * s);
+      }
+    }
+
+    // 4. Top-right ranking-title centered at x = 1280 * 5 / 6, y = 0
+    const titleTex = getClientTex('ranking-title');
+    if (titleTex) {
+      const tw = (titleTex instanceof HTMLImageElement ? titleTex.naturalWidth : titleTex.width) || 269;
+      const th = (titleTex instanceof HTMLImageElement ? titleTex.naturalHeight : titleTex.height) || 90;
+      const { w: lw, h: lh } = this.skin.images['ranking-title']
+        ? this.getImageLogicalSize('ranking-title', titleTex)
+        : { w: tw, h: th };
+      const tx = ox + ((1280 * 5) / 6 - lw * 0.5) * s;
+      ctx.drawImage(titleTex, tx, oy, lw * s, lh * s);
+    }
+
+    // 5. Right grade mark centered at x = 1280 * 5 / 6, y = 80
+    // ScoringScene.java lines 229-235: ParallelEntityModifier(FadeInModifier(2), ScaleModifier(2, 2, 1))
+    const markTex = getClientTex(clientGradeKey) ?? this.skin.images[smallGrade];
+    const markWLogical = markTex
+      ? this.skin.images[clientGradeKey]
+        ? this.getImageLogicalSize(clientGradeKey, markTex).w
+        : this.skin.images[smallGrade]
+          ? this.getImageLogicalSize(smallGrade, markTex).w
+          : (markTex instanceof HTMLImageElement ? markTex.naturalWidth : markTex.width) || 341
+      : 341;
+    const markHLogical = markTex
+      ? this.skin.images[clientGradeKey]
+        ? this.getImageLogicalSize(clientGradeKey, markTex).h
+        : this.skin.images[smallGrade]
+          ? this.getImageLogicalSize(smallGrade, markTex).h
+          : (markTex instanceof HTMLImageElement ? markTex.naturalHeight : markTex.height) || 418
+      : 418;
+    const markX = (1280 * 5) / 6 - markWLogical * 0.5;
+    const markY = 80;
+    const markScale = 2 - markT;
+    const markAlpha = markT;
+
+    ctx.save();
+    ctx.globalAlpha = markAlpha;
+    const mCx = ox + (markX + markWLogical * 0.5) * s;
+    const mCy = oy + (markY + markHLogical * 0.5) * s;
+    ctx.translate(mCx, mCy);
+    ctx.scale(markScale, markScale);
+    if (markTex) {
+      ctx.drawImage(markTex, -markWLogical * 0.5 * s, -markHLogical * 0.5 * s, markWLogical * s, markHLogical * s);
+    } else {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(gradeLetter, gradeCenterX, gradeCenterY);
-    }
-
-    // Left column: Score, Primary Telemetry, Hit Distribution Bar & Counts
-    const leftX = cardX + pad;
-    const leftW = cardW - pad * 2 - gradeAreaW - 18;
-    const scoreY = dividerY + 20;
-    const scoreH = Math.round(cardH * 0.115);
-    const scoreStr = String(dispScore).padStart(8, '0');
-    const scoreRes = this.drawScoreSpriteText(ctx, scoreStr, leftX, scoreY, scoreH, 'left', 'score', true);
-    if (!scoreRes.drawn) {
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'top';
-      ctx.fillStyle = '#FAF4F7';
-      ctx.font = `700 ${Math.round(cardH * 0.11)}px "JetBrains Mono", monospace`;
-      ctx.fillText(scoreStr, leftX, scoreY);
-    }
-
-    const rowY = scoreY + scoreH + 20;
-    const valPx = Math.max(14, Math.round(cardH * 0.064));
-    const lblPx = Math.max(10, Math.round(cardH * 0.031));
-    const cols = [
-      { label: 'ACCURACY', value: `${(dispAcc * 100).toFixed(2)}%`, color: '#F4A9C4' },
-      { label: 'MAX COMBO', value: `${dispCombo}x`, color: '#FAF4F7' },
-      ...(finalUr > 0 ? [{ label: 'UNSTABLE RATE', value: (finalUr * countT).toFixed(1), color: '#8FD3E8' }] : []),
-    ];
-    const colGap = Math.round(leftW / Math.max(3, cols.length));
-    cols.forEach((c, idx) => {
-      const cx = leftX + idx * colGap;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'top';
-      ctx.fillStyle = '#9A8590';
-      ctx.font = `600 ${lblPx}px "JetBrains Mono", monospace`;
-      ctx.fillText(c.label, cx, rowY);
-      ctx.fillStyle = c.color;
-      ctx.font = `700 ${valPx}px "JetBrains Mono", monospace`;
-      ctx.fillText(c.value, cx, rowY + lblPx + 5);
-    });
-
-    // Hit distribution bar
-    const barY = rowY + lblPx + valPx + 22;
-    const barH = 4;
-    const totalHits = Math.max(1, finalC300 + finalC100 + finalC50 + finalMiss);
-    const barSegments = [
-      { count: finalC300, color: '#8FD3E8' },
-      { count: finalC100, color: '#9EE2BD' },
-      { count: finalC50, color: '#F2D69B' },
-      { count: finalMiss, color: '#F28B9E' },
-    ];
-    ctx.save();
-    this.traceRoundedRect(ctx, leftX, barY, leftW, barH, 2);
-    ctx.clip();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-    ctx.fillRect(leftX, barY, leftW, barH);
-    let segX = leftX;
-    for (const seg of barSegments) {
-      if (seg.count <= 0) continue;
-      const segW = leftW * (seg.count / totalHits) * countT;
-      ctx.fillStyle = seg.color;
-      ctx.fillRect(segX, barY, segW, barH);
-      segX += segW;
+      ctx.fillStyle = gradeLetter.startsWith('X') || gradeLetter.startsWith('S') ? '#F4A9C4' : '#FFFFFF';
+      ctx.font = `800 ${Math.round(240 * s)}px "Exo 2", sans-serif`;
+      ctx.fillText(gradeLetter, 0, 0);
     }
     ctx.restore();
 
-    const hitsY = barY + barH + 16;
-    const hits = [
-      { label: '300', value: disp300, color: '#8FD3E8' },
-      { label: '100', value: disp100, color: '#9EE2BD' },
-      { label: '50', value: disp50, color: '#F2D69B' },
-      { label: 'MISS', value: dispMiss, color: '#F28B9E' },
-    ];
-    const hitStep = Math.round(leftW / 4);
-    hits.forEach((item, idx) => {
-      const hx = leftX + idx * hitStep;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'top';
-      ctx.fillStyle = item.color;
-      ctx.font = `700 ${lblPx}px "JetBrains Mono", monospace`;
-      ctx.fillText(item.label, hx, hitsY);
-      ctx.fillStyle = '#FAF4F7';
-      ctx.font = `700 ${valPx}px "JetBrains Mono", monospace`;
-      ctx.fillText(String(item.value), hx, hitsY + lblPx + 4);
-    });
+    // 6. Active mod icons row (ScoringScene.java lines 341-353)
+    // modX = mark.getX() - 30, modY = mark.getY() + mark.getHeight() * 2 / 3, size 68x66, step -30
+    const visibleMods = settings.mods.filter((m) => Boolean(MOD_ICON_MAP[m]));
+    if (visibleMods.length > 0) {
+      let modX = markX - 30;
+      const modY = markY + (markHLogical * 2) / 3;
+      const modW = 68 * s;
+      const modH = 66 * s;
+      for (let i = 0; i < visibleMods.length; i++) {
+        const mod = visibleMods[i];
+        const imgKey = MOD_ICON_MAP[mod];
+        const modImg = imgKey
+          ? this.skin.images[imgKey] ?? getBundledModIconImage(imgKey, this.onAssetReady)
+          : undefined;
+        if (modImg) {
+          ctx.drawImage(modImg, ox + modX * s, oy + modY * s, modW, modH);
+        } else {
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+          ctx.fillRect(ox + modX * s, oy + modY * s, modW, modH);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = `700 ${Math.round(18 * s)}px "JetBrains Mono", monospace`;
+          ctx.fillText(mod, ox + modX * s + modW * 0.5, oy + modY * s + modH * 0.5);
+        }
+        modX -= 30;
+      }
+    }
 
-    ctx.restore();
-    ctx.restore();
+    // 7. Top-left 3 metadata lines (ScoringScene.java lines 355-414)
+    // Fonts from ResourceManager.java: font=28, smallFont=21
+    const fontPx = Math.round(28 * s);
+    const smallPx = Math.round(21 * s);
+    const infoStr = `${this.map.metadata.artist} - ${this.map.metadata.title} [${this.map.metadata.version}]`;
+
+    let mapperStr = `Beatmap by ${this.map.metadata.creator}`;
+    const customParts: string[] = [];
+    const ms = settings.modSettings;
+    if (settings.mods.includes('CS') && ms?.customSpeed && Math.abs(ms.customSpeed - 1) > 0.001) {
+      customParts.push(`${ms.customSpeed.toFixed(2)}x`);
+    }
+    if (settings.mods.includes('DA')) {
+      if (ms?.daAR != null) customParts.push(`AR${ms.daAR.toFixed(1)}`);
+      if (ms?.daOD != null) customParts.push(`OD${ms.daOD.toFixed(1)}`);
+      if (ms?.daCS != null) customParts.push(`CS${ms.daCS.toFixed(1)}`);
+      if (ms?.daHP != null) customParts.push(`HP${ms.daHP.toFixed(1)}`);
+    }
+    if (settings.mods.includes('FL')) {
+      if (ms?.flFollowDelay != null && Math.abs(ms.flFollowDelay - 0.12) > 0.001) {
+        customParts.push(`FLD${ms.flFollowDelay.toFixed(2)}`);
+      }
+      if (ms?.flSizeMultiplier != null && Math.abs(ms.flSizeMultiplier - 1.0) > 0.001) {
+        customParts.push(`${ms.flSizeMultiplier.toFixed(2)}x`);
+      }
+    }
+    if (customParts.length > 0) {
+      mapperStr += ` [${customParts.join(',')}]`;
+    }
+
+    const playerName = useRealReplay && this.replay ? this.replay.playerName : 'Autoplay';
+    const ts = useRealReplay && this.replay && this.replay.timestamp > 0 ? this.replay.timestamp : Date.now();
+    const d = new Date(ts);
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const dateStr = `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+    const playerStr = `Played by ${playerName} on ${dateStr}`;
+
+    const topMaxW = Math.max(200, ((1280 * 5) / 6 - 150) * s);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#FFFFFF';
+
+    let topY = oy + 2 * s;
+    ctx.font = `600 ${fontPx}px "Onest", "Exo 2", sans-serif`;
+    this.drawTruncatedText(ctx, infoStr, ox + 4 * s, topY, topMaxW);
+    topY += fontPx + 4 * s;
+
+    ctx.font = `400 ${smallPx}px "Onest", "Exo 2", sans-serif`;
+    this.drawTruncatedText(ctx, mapperStr, ox + 4 * s, topY, topMaxW);
+    topY += smallPx + 4 * s;
+
+    this.drawTruncatedText(ctx, playerStr, ox + 4 * s, topY, topMaxW);
+
+    // 8. Bottom statistics box (ScoringScene.java lines 516-540)
+    // Positioned at x=240, y=720 - boxH - 4, rgba(0, 0, 0, 0.5)
+    const totalObjs = Math.max(1, this.map.hitObjects.length);
+    const drainSec = Math.max(
+      10,
+      ((this.map.hitObjects[totalObjs - 1]?.endTime ?? this.map.metadata.duration) -
+        (this.map.hitObjects[0]?.time ?? 0)) /
+        1000 /
+        this.diff.speedMultiplier,
+    );
+    const nps = totalObjs / drainSec;
+    const estSr = Math.max(
+      1.2,
+      Math.min(11.5, 1.45 * Math.pow(nps, 0.56) * (0.88 + this.diff.cs * 0.03) * (0.9 + this.diff.od * 0.02)),
+    );
+    const flRaw = Math.max(1.02, Math.min(1.2, 1.2 - 0.2 * ((ms?.flSizeMultiplier ?? 1.0) - 1)));
+    const flMult = ms?.flComboBasedSize === false ? 1 + (flRaw - 1) / 5 : flRaw;
+    const flFinal = settings.mods.includes('FR') ? 1 + (flMult - 1) / 2 : flMult;
+    const hdMult = settings.mods.includes('HD') ? (ms?.hdOnlyFadeApproach ? 1.03 : 1.06) : 1;
+    const modBonus = hdMult * (settings.mods.includes('HR') ? 1.04 : 1) * (settings.mods.includes('FL') ? flFinal : 1);
+    const maxPpEst = (Math.pow(Math.max(0.5, 5 * Math.max(1, estSr / 0.0675) - 4), 2.2) / 10000) * modBonus;
+    const replayTargetPp =
+      useRealReplay && this.replay && this.replay.scoreId
+        ? this.leaderboardScores.find((sc) => sc.scoreId === this.replay?.scoreId)?.pp
+        : undefined;
+    const curPpEst =
+      replayTargetPp && replayTargetPp > 0
+        ? replayTargetPp
+        : Math.max(
+            0,
+            maxPpEst *
+              Math.pow(Math.max(0.1, finalAcc), 4.2) *
+              Math.pow(0.97, finalMiss) *
+              Math.min(1, Math.pow(Math.max(1, finalCombo) / Math.max(1, totalObjs), 0.35)),
+          );
+    const ppUnit = settings.circleSizeMode === 'droid' ? 'dpp' : 'pp';
+
+    const statLines: string[] = [
+      `${estSr.toFixed(2)}★ | ${curPpEst.toFixed(2)}/${Math.max(maxPpEst, curPpEst).toFixed(2)}${ppUnit}`,
+    ];
+    if (finalUr > 0) {
+      statLines.push(`Error: ${negHitErr.toFixed(2)}ms - ${posHitErr.toFixed(2)}ms avg`);
+      statLines.push(`Unstable Rate: ${finalUr.toFixed(2)}`);
+    }
+
+    ctx.font = `400 ${smallPx}px "Onest", "JetBrains Mono", sans-serif`;
+    let maxStatW = 0;
+    for (const line of statLines) {
+      const mw = ctx.measureText(line).width;
+      if (mw > maxStatW) maxStatW = mw;
+    }
+    const lineH = Math.round(smallPx * 1.24);
+    const textBlockH = statLines.length * lineH;
+    const boxW = maxStatW + 12 * s;
+    const boxH = textBlockH + 4 * s;
+    const boxX = ox + 240 * s;
+    const boxY = oy + 720 * s - boxH - 4 * s;
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    for (let i = 0; i < statLines.length; i++) {
+      ctx.fillText(statLines[i], boxX + 4 * s, boxY + 2 * s + i * lineH);
+    }
   }
 
   private drawKeyOverlay(

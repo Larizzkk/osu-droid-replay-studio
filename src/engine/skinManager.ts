@@ -159,6 +159,7 @@ export const SKIN_IMAGE_KEYS = [
   'selection-mod-synesthesia',
   'selection-mod-traceable',
   'selection-mod-approachdifferent',
+  'selection-mod-barrelroll',
   'default-0',
   'default-1',
   'default-2',

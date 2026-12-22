@@ -236,7 +236,7 @@ export interface ModSettingsConfig {
   randomSeed?: number | null; // ModRandom
   randomAngleSharpness?: number;
   showFirstApproachCircle?: boolean; // Config.isShowFirstApproachCircle
-  brSpinSpeed?: number; // Barrel Roll RPM (0.1..4.0)
+  brSpinSpeed?: number; // Barrel Roll RPM (0.02..12.0, default 0.5)
   brDirection?: 'cw' | 'ccw'; // Barrel Roll direction
 }
 
@@ -424,7 +424,7 @@ export interface RenderSettings {
   kiaiParticles?: boolean;
   hitCirclePulse?: boolean;
   shaderEffects?: boolean;
-  bloomIntensity?: number; // 0.04..0.35 (default 0.12)
+  bloomIntensity?: number; // 0.02..0.25 (default 0.08 per BloomEffect.TAP_INTENSITY)
   cursorSquashStretch?: boolean;
   cursorDirectionalBlur?: boolean;
   cursorRipple?: boolean;

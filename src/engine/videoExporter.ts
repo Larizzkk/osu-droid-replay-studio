@@ -91,7 +91,7 @@ async function detectWebCodecsSupport(
   const hwOrder: Array<HardwareAcceleration | undefined> =
     encoderSpeed === 'fast' ? ['prefer-hardware', undefined] : [undefined];
   const latencyOrder: Array<LatencyMode | undefined> =
-    encoderSpeed === 'quality' ? ['quality', undefined, 'realtime'] : [undefined, 'realtime'];
+    encoderSpeed === 'quality' ? ['quality', undefined, 'realtime'] : ['realtime', undefined];
   const brModeOrder: Array<VideoEncoderBitrateMode | undefined> = [bitrateMode, undefined];
 
   for (const hw of hwOrder) {
@@ -456,10 +456,16 @@ async function exportWithWebCodecsMp4(
     ? `MP4 (${profileLabel} + ${audioLabel} · ${fps} FPS)`
     : `MP4 (${profileLabel} · без звука · ${fps} FPS)`;
 
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+  const canvas: HTMLCanvasElement | OffscreenCanvas =
+    typeof OffscreenCanvas !== 'undefined'
+      ? new OffscreenCanvas(width, height)
+      : (() => {
+          const c = document.createElement('canvas');
+          c.width = width;
+          c.height = height;
+          return c;
+        })();
+  const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true }) as CanvasRenderingContext2D | null;
   if (!ctx) {
     throw new Error('Не удалось создать контекст холста для экспорта.');
   }

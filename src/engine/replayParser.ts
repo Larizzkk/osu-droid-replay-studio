@@ -2372,8 +2372,17 @@ export function computeScoreModMultiplier(
   if (mods.includes('RE')) mult *= 0.3;
   if (mods.includes('HR')) mult *= 1.04;
   if (mods.includes('PR')) {
-    const od = modSettings?.daOD != null && mods.includes('DA') ? modSettings.daOD : (metadata?.od ?? 5);
-    mult *= 1.02 + 0.08 * (od / 10) ** 2;
+    if (!metadata && !(modSettings?.daOD != null && mods.includes('DA'))) {
+      mult *= 1.06;
+    } else {
+      let appliedOd = metadata?.od ?? 5;
+      if (mods.includes('EZ')) appliedOd *= 0.5;
+      if (mods.includes('HR')) appliedOd = Math.min(10, appliedOd * 1.4);
+      const daOD = mods.includes('DA') && modSettings?.daOD != null ? modSettings.daOD : null;
+      if (daOD != null) appliedOd = daOD;
+      if (mods.includes('RE') && daOD == null) appliedOd *= 0.5;
+      mult *= 1.02 + 0.08 * (appliedOd / 10) ** 2;
+    }
   }
   if (mods.includes('HD')) {
     mult *= modSettings?.hdOnlyFadeApproach ? 1.03 : 1.06;

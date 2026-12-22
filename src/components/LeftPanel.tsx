@@ -38,6 +38,7 @@ import type {
   StoredSkinMeta,
 } from '../types/osu';
 import { calculateBaseTrackRate } from '../engine/osuParser';
+import { getModIconUrl } from '../engine/modIcons';
 import { formatTimeMs } from './TimelineBar';
 
 export interface OsuDroidActivityItem {
@@ -1151,29 +1152,48 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     <div className="text-[10px] font-medium uppercase tracking-wider text-[#9A8590]">
                       {grp.title}
                     </div>
-                    <div className="grid grid-cols-5 gap-1">
+                    <div className="grid grid-cols-5 gap-1.5">
                       {grp.items.map((m) => {
                         const active = settings.mods.includes(m.key);
                         const configurable = CONFIGURABLE_MODS.has(m.key);
+                        const iconUrl = getModIconUrl(m.key);
                         return (
                           <button
                             key={m.key}
                             type="button"
                             title={configurable ? `${m.title} · есть настройки` : m.title}
+                            aria-label={m.title}
                             aria-pressed={active}
                             onClick={() => toggleMod(m.key)}
-                            className={`relative h-7 rounded font-mono text-[11px] font-semibold border transition-colors cursor-pointer ${
+                            className={`relative h-10 rounded-md flex items-center justify-center border transition-colors cursor-pointer ${
                               active
-                                ? 'bg-[#F4A9C4] border-[#F4A9C4] text-[#14090E]'
-                                : 'bg-[#000000] border-[#241B21] text-[#B6A3AD] hover:text-[#FAF4F7] hover:border-[#362731]'
+                                ? 'bg-[#F4A9C4]/18 border-[#F4A9C4] ring-1 ring-[#F4A9C4]/60'
+                                : 'bg-[#000000] border-[#241B21] hover:border-[#362731] opacity-75 hover:opacity-100'
                             }`}
                           >
-                            {m.label}
+                            {iconUrl ? (
+                              <img
+                                src={iconUrl}
+                                alt={m.label}
+                                draggable={false}
+                                className={`w-8 h-8 object-contain select-none transition-transform ${
+                                  active ? 'scale-105' : 'grayscale-[25%]'
+                                }`}
+                              />
+                            ) : (
+                              <span
+                                className={`font-mono text-[11px] font-bold ${
+                                  active ? 'text-[#F4A9C4]' : 'text-[#B6A3AD]'
+                                }`}
+                              >
+                                {m.label}
+                              </span>
+                            )}
                             {configurable && (
                               <span
                                 aria-hidden="true"
-                                className={`absolute top-1 right-1 w-1 h-1 rounded-full ${
-                                  active ? 'bg-[#14090E]/70' : 'bg-[#F4A9C4]/70'
+                                className={`absolute top-1 right-1 w-1.5 h-1.5 rounded-full ${
+                                  active ? 'bg-[#F4A9C4]' : 'bg-[#F4A9C4]/60'
                                 }`}
                               />
                             )}
@@ -1630,15 +1650,15 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         <div className="flex justify-between text-[11px]">
                           <span className="text-[#B6A3AD]">Barrel Roll: скорость</span>
                           <span className="font-mono tabular-nums text-[#F4A9C4]">
-                            {(modCfg.brSpinSpeed ?? 0.5).toFixed(1)} об/мин
+                            {(modCfg.brSpinSpeed ?? 0.5).toFixed(2)} об/мин
                           </span>
                         </div>
                         <input
                           type="range"
                           aria-label="Скорость вращения Barrel Roll"
-                          min={0.1}
-                          max={4.0}
-                          step={0.1}
+                          min={0.02}
+                          max={12.0}
+                          step={0.02}
                           value={modCfg.brSpinSpeed ?? 0.5}
                           onChange={(e) => updateModSettings({ brSpinSpeed: Number(e.target.value) })}
                           className="w-full"
@@ -2179,15 +2199,16 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   <div className="flex justify-between text-[11px]">
                     <span className="text-[#B6A3AD]">Интенсивность Bloom</span>
                     <span className="font-mono tabular-nums text-[#F4A9C4]">
-                      {Math.round((settings.bloomIntensity ?? 0.12) * 100)}%
+                      {Math.round((settings.bloomIntensity ?? 0.08) * 100)}%
                     </span>
                   </div>
                   <input
                     type="range"
-                    min={0.04}
-                    max={0.35}
-                    step={0.02}
-                    value={settings.bloomIntensity ?? 0.12}
+                    aria-label="Интенсивность Bloom"
+                    min={0.02}
+                    max={0.25}
+                    step={0.01}
+                    value={settings.bloomIntensity ?? 0.08}
                     onChange={(e) =>
                       onUpdateSettings({ bloomIntensity: Number(e.target.value) })
                     }
