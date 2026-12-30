@@ -808,7 +808,7 @@ async function decodeSkinFromFiles(
   let iniConfig: SkinJsonConfig = {};
   let jsonConfig: SkinJsonConfig = {};
 
-  // Parse skin.ini first, then overlay osu!droid skin.json on top (matches osu!droid priority!)
+  // Parse skin.ini first, then overlay osu!droid skin.json on top (matches osu!droid priority)
   for (const [rawKey, bytes] of Object.entries(files)) {
     const base = (rawKey.replace(/\\/g, '/').split('/').pop() ?? '').toLowerCase();
     if (base === 'skin.ini') {
@@ -855,7 +855,7 @@ async function decodeSkinFromFiles(
     if (is2x) base = base.slice(0, -3);
 
     if (ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.webp') {
-      // Map custom font prefixes from skin.ini / skin.json into standard engine keys!
+      // Map custom font prefixes from skin.ini / skin.json into standard engine keys
       const mappedDefault = matchesPrefixKey(base, config.hitCirclePrefix, 'default');
       const mappedScore = matchesPrefixKey(base, config.scorePrefix, 'score');
       const mappedCombo = matchesPrefixKey(base, config.comboPrefix, 'combo');

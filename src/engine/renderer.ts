@@ -1380,7 +1380,7 @@ export class OsuReplayRenderer {
     canvasH = safeH;
     timeMs = safeTimeMs;
 
-    // Handle seek jump cleanly
+    // Reset transient state when the playhead jumps (seek or first frame)
     const didSeek =
       this.lastRenderTimeMs === -1 ||
       timeMs < this.lastRenderTimeMs - 120 ||
@@ -1442,14 +1442,14 @@ export class OsuReplayRenderer {
     const useRealReplay =
       settings.useReplay && this.replay !== null && this.replay.frames.length > 0;
 
-    // Optional Intro scene (timeMs < 0) — GameLoaderScene.kt draws unblurred full-bleed BG + dimBox
+    // Optional Intro scene (timeMs < 0): GameLoaderScene.kt draws unblurred full-bleed BG + dimBox
     if (settings.includeIntro && timeMs < 0) {
       const introProg = Math.max(0, Math.min(1, (timeMs + timeline.introMs) / Math.max(1, timeline.introMs)));
       this.renderIntroScene(ctx, canvasW, canvasH, introProg, settings, useRealReplay);
       return emptyState;
     }
 
-    // Optional Outro ranking scene (timeMs >= mapDurationMs) — ScoringScene.java draws unblurred width-fit BG
+    // Optional Outro ranking scene (timeMs >= mapDurationMs): ScoringScene.java draws unblurred width-fit BG
     if (settings.includeOutro && timeMs >= timeline.mapDurationMs) {
       const finalIdx = this.judgementEvents.length - 1;
       const finalState = this.buildGameplayState(timeline.mapDurationMs, finalIdx);
@@ -1503,7 +1503,7 @@ export class OsuReplayRenderer {
       if (Math.abs(state.score - this.displayScore) < 1) this.displayScore = state.score;
     }
 
-    // 4. Sample active pointers / Auto cursor (supporting Danser dance movers!) + tap stats
+    // 4. Sample active pointers / Auto cursor (including Danser dance movers) + tap stats
     const speedMult = this.diff.speedMultiplier || 1;
     let pointers: SampledReplayPointer[];
     if (useRealReplay && this.replay) {
@@ -2197,7 +2197,7 @@ export class OsuReplayRenderer {
     canvasH: number,
     backgroundDim: number,
   ): void {
-    // GameScene.java sceneBorder around zoomed camera viewport when playfieldSize < 1.0 (no extra 512x384 inner box!)
+    // GameScene.java sceneBorder around zoomed camera viewport when playfieldSize < 1.0 (no extra 512x384 inner box)
     if (this.camZoom < 0.995) {
       const brightness = Math.max(0, Math.min(1, 1 - backgroundDim));
       const borderAlpha = 0.2 + (0.8 - 0.2) * brightness;
@@ -3118,7 +3118,7 @@ export class OsuReplayRenderer {
     }
     } // end showBodyLayer
 
-    // 5. Slider head circle (fades out cleanly before hit when Hidden is active; hidden on Traceable)
+    // 5. Slider head circle (fades out before hit when Hidden is active; hidden on Traceable)
     if (!(traceable && !isFirstAdj) && dt >= (hidden ? preempt * 0.3 : -10)) {
       let headAlpha = hidden
         ? Math.min(1, (preempt - dt) / Math.max(1, preempt * 0.4))
@@ -5361,7 +5361,7 @@ export class OsuReplayRenderer {
         }
         ctx.restore();
       } else if (el.type === 'strain_graph') {
-        // HUDStrainGraph.kt: pre-baked inactive/active canvases blitted cleanly with zero per-frame clipping/gradients
+        // HUDStrainGraph.kt: pre-baked inactive/active canvases blitted with zero per-frame clipping/gradients
         const pts = this.map?.strainPoints;
         if (!pts || pts.length < 2) continue;
         const graphW = Math.round(146 * hudScale * elScale);

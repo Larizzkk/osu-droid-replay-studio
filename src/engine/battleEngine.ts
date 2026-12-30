@@ -736,7 +736,7 @@ export class DanserBattleEngine {
           p.k1Pressed = ptrs.some((pt) => pt.down && pt.id % 2 === 0);
           p.k2Pressed = ptrs.some((pt) => pt.down && pt.id % 2 === 1);
         } else {
-          // Finger is lifted (tap player between notes) — do NOT stay stuck down or drag-connect
+          // Finger is lifted (tap between notes); do not leave the cursor stuck down or drag-connect
           p.cursorDown = false;
           p.k1Pressed = false;
           p.k2Pressed = false;

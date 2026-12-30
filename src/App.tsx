@@ -1460,7 +1460,7 @@ export default function App() {
     if (!canvas || !wrap) return;
 
     const updateSize = () => {
-      // Cap preview canvas to 1x CSS pixels for silky 60fps software/ANGLE rendering; export uses full native res.
+      // Cap preview canvas to 1x CSS pixels so software/ANGLE rendering holds 60fps; export uses full native resolution.
       const dpr = Math.min(1.0, window.devicePixelRatio || 1);
       const rect = wrap.getBoundingClientRect();
       const w = Math.max(320, Math.round(rect.width * dpr));
@@ -2488,7 +2488,7 @@ export default function App() {
       }}
       onDrop={handleDrop}
     >
-      {/* Clean 3-zone AMOLED Top Bar */}
+      {/* 3-zone AMOLED top bar */}
       <header className="h-12 shrink-0 px-5 flex items-center justify-between gap-8 border-b border-[#241B21] bg-[#000000]">
         <div className="font-display text-sm font-semibold tracking-tight text-[#FAF4F7] whitespace-nowrap shrink-0">
           osu!droid Studio
@@ -2647,13 +2647,13 @@ export default function App() {
 
         {/* Center Preview Viewport + Action Bar + Timeline */}
         <main className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#000000]">
-          {/* Dedicated Action Button Block + Quiet Map Metadata */}
+          {/* Action buttons + map metadata */}
           <div className="shrink-0 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b border-[#241B21] bg-[#0A080A]">
             <div className="min-w-0 flex items-center gap-2 text-xs">
               {beatmap && computedDiff ? (
                 <>
                   <span className="font-semibold text-[#FAF4F7] truncate max-w-[300px]">
-                    {beatmap.metadata.artist} — {beatmap.metadata.title}
+                    {beatmap.metadata.artist} - {beatmap.metadata.title}
                   </span>
                   <span className="text-[#9A8590] hidden md:inline">·</span>
                   <span className="text-[#B6A3AD] hidden md:inline truncate max-w-[160px]">
@@ -2673,7 +2673,7 @@ export default function App() {
               )}
             </div>
 
-            {/* Clear Quick Action Buttons Block */}
+            {/* Quick action buttons */}
             <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"

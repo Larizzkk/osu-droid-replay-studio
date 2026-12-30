@@ -1152,11 +1152,11 @@ export function parseOsuBeatmap(rawText: string, fallbackFilename?: string): Bea
   const lastObj = hitObjects[hitObjects.length - 1];
   metadata.duration = lastObj ? Math.max(5000, lastObj.endTime + 2500) : 10_000;
 
-  // Resolve missing metadata cleanly from Unicode fields or .osu filename (never emit "Unknown")
+  // Resolve missing metadata from Unicode fields or the .osu filename (never emit "Unknown")
   const fnMeta = parseMetadataFromOsuFilename(fallbackFilename);
   metadata.title = metadata.title || metadata.titleUnicode || fnMeta.title || 'Без названия';
   metadata.artist = metadata.artist || metadata.artistUnicode || fnMeta.artist || 'Неизвестный автор';
-  metadata.creator = metadata.creator || fnMeta.creator || '—';
+  metadata.creator = metadata.creator || fnMeta.creator || '-';
   metadata.version = metadata.version || fnMeta.version || 'Normal';
 
   // Apply base stacking (recomputed when mods change)

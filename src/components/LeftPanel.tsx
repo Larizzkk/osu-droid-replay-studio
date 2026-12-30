@@ -1692,7 +1692,6 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
               )}
             </div>
 
-            {/* Core clean controls — calm & focused */}
             <div className="pt-4 border-t border-[#241B21] space-y-3.5">
               <label className="block space-y-1.5">
                 <div className="flex justify-between text-xs">

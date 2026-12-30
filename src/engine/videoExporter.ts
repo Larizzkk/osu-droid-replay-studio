@@ -129,7 +129,7 @@ async function detectWebCodecsSupport(
     if (videoCodec) break;
   }
 
-  // Try AAC first (broadest MP4 player compatibility), then Opus (supported by Firefox & Linux Chrome!).
+  // Try AAC first (broadest MP4 player compatibility), then Opus (supported by Firefox and Chrome on Linux).
   let audioCodec: 'mp4a.40.2' | 'opus' | '' = '';
   let muxerAudioCodec: 'aac' | 'opus' | '' = '';
   if (wantAudio && typeof AudioEncoder !== 'undefined' && typeof AudioData !== 'undefined') {
@@ -309,7 +309,7 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
   const startTs = performance.now();
 
   // In 'auto' mode, if user wants audio and WebCodecs cannot encode AAC or Opus,
-  // prefer WebM (MediaRecorder + Opus) over silently exporting a mute MP4!
+  // prefer WebM (MediaRecorder + Opus) over silently exporting a muted MP4.
   const webmHasAudioFallback =
     settings.exportFormat === 'auto' &&
     settings.exportIncludeAudio &&
@@ -920,7 +920,7 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
     renderer.setLeaderboard(leaderboardScores);
   }
 
-  // Ensure AudioContext is awake before grabbing the MediaStream track (suspended context records silence!)
+  // Ensure AudioContext is awake before grabbing the MediaStream track (a suspended context records silence)
   if (settings.exportIncludeAudio) {
     await audioEngine.resume();
   }

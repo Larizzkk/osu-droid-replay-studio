@@ -44,7 +44,7 @@ export function extractSoundEvents(map: BeatmapData): SoundEvent[] {
 /**
  * Sample-accurate Web Audio engine handling:
  * - music playback with speed/pitch adjustment (DT / NC / HT)
- * - skin hitsound decoding + crisp procedural fallback hitsounds
+ * - skin hitsound decoding + procedural fallback hitsounds
  * - live capture stream for MediaRecorder video export
  * - offline audio mixdown for WebCodecs MP4 export
  */
@@ -307,7 +307,7 @@ export class AudioEngine {
       return;
     }
 
-    // Crisp procedural fallback hitsound so audio is rich even without downloaded .wav files
+    // Procedural fallback hitsound used when no .wav sample is available
     this.scheduleSynthHitsound(ctx, dest, ev.kind, ev.sampleSet, ev.volume, when);
   }
 

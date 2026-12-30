@@ -248,8 +248,8 @@ function normalizeMirrorSet(raw: Record<string, unknown>, mirrorName: string): N
   return {
     id,
     title: pickCleanStr(raw.title, raw.Title, raw.title_unicode, raw.name) || `Карта #${id}`,
-    artist: pickCleanStr(raw.artist, raw.Artist, raw.artist_unicode) || '—',
-    creator: pickCleanStr(raw.creator, raw.Creator, raw.creator_name, raw.author, userObj?.username) || '—',
+    artist: pickCleanStr(raw.artist, raw.Artist, raw.artist_unicode) || '-',
+    creator: pickCleanStr(raw.creator, raw.Creator, raw.creator_name, raw.author, userObj?.username) || '-',
     status,
     bpm: finiteNum(raw.bpm ?? beatmaps[0]?.bpm, 0),
     source: mirrorName,
@@ -548,8 +548,8 @@ async function lookupBeatmapInternal(params: {
               beatmapset: fullSet ?? {
                 id: setId,
                 title: pickCleanStr(setObj?.title, obj.title) || `Карта #${setId}`,
-                artist: pickCleanStr(setObj?.artist, obj.artist) || '—',
-                creator: pickCleanStr(setObj?.creator, obj.creator) || '—',
+                artist: pickCleanStr(setObj?.artist, obj.artist) || '-',
+                creator: pickCleanStr(setObj?.creator, obj.creator) || '-',
                 status: pickCleanStr(setObj?.status, obj.status) || 'pending',
                 bpm: finiteNum(obj.bpm ?? setObj?.bpm, 0),
                 source: c.mirror,
@@ -608,8 +608,8 @@ async function lookupBeatmapInternal(params: {
               beatmapset: fullSet ?? {
                 id: setId,
                 title: pickCleanStr(setObj?.title, obj.title) || `Карта #${setId}`,
-                artist: pickCleanStr(setObj?.artist, obj.artist) || '—',
-                creator: pickCleanStr(setObj?.creator, obj.creator) || '—',
+                artist: pickCleanStr(setObj?.artist, obj.artist) || '-',
+                creator: pickCleanStr(setObj?.creator, obj.creator) || '-',
                 status: pickCleanStr(setObj?.status, obj.status) || 'pending',
                 bpm: finiteNum(obj.bpm ?? setObj?.bpm, 0),
                 source: c.mirror,
