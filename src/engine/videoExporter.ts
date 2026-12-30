@@ -3,6 +3,7 @@ import { AudioEngine } from './audioEngine';
 import { calculateBaseTrackRate, computeMutedModScale } from './osuParser';
 import { OsuReplayRenderer, getRenderTimeline } from './renderer';
 import type {
+  BattlePlayerEntry,
   BeatmapData,
   OsuDroidApiScore,
   RenderJobState,
@@ -234,6 +235,7 @@ export interface ExportOptions {
   audioEngine: AudioEngine;
   playerAvatarUrl?: string;
   leaderboardScores?: OsuDroidApiScore[];
+  battlePlayers?: BattlePlayerEntry[];
   signal: AbortSignal;
   onProgress: (state: RenderJobState) => void;
 }
@@ -243,7 +245,7 @@ export interface ExportOptions {
  * or WebM (MediaRecorder real-time fallback) video with mixed audio & hitsounds.
  */
 export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobState> {
-  const { map, replay, skin, settings, audioEngine, playerAvatarUrl, leaderboardScores, signal, onProgress } = opts;
+  const { map, replay, skin, settings, audioEngine, playerAvatarUrl, leaderboardScores, battlePlayers, signal, onProgress } = opts;
   const { width, height } = getExportDimensions(settings);
   const fps = settings.exportFps;
   const bitrateBps = Math.max(2_000_000, Math.min(60_000_000, settings.exportBitrateMbps * 1_000_000));
@@ -328,6 +330,7 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
       audioEngine,
       playerAvatarUrl,
       leaderboardScores,
+      battlePlayers,
       width,
       height,
       fps,
@@ -361,6 +364,7 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
     audioEngine,
     playerAvatarUrl,
     leaderboardScores,
+    battlePlayers,
     width,
     height,
     fps,
@@ -386,6 +390,7 @@ interface InternalExportArgs {
   audioEngine: AudioEngine;
   playerAvatarUrl?: string;
   leaderboardScores?: OsuDroidApiScore[];
+  battlePlayers?: BattlePlayerEntry[];
   width: number;
   height: number;
   fps: number;
@@ -422,6 +427,7 @@ async function exportWithWebCodecsMp4(
     audioEngine,
     playerAvatarUrl,
     leaderboardScores,
+    battlePlayers,
     width,
     height,
     fps,
@@ -475,6 +481,9 @@ async function exportWithWebCodecsMp4(
   const renderer = new OsuReplayRenderer(skin);
   renderer.setBeatmap(map, settings);
   renderer.setReplay(replay, settings);
+  if (battlePlayers?.length || settings.battle?.enabled) {
+    renderer.setBattlePlayers(battlePlayers ?? [], settings.battle, settings);
+  }
   if (playerAvatarUrl) {
     renderer.setPlayerAvatarUrl(playerAvatarUrl);
   }
@@ -870,6 +879,7 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
     audioEngine,
     playerAvatarUrl,
     leaderboardScores,
+    battlePlayers,
     width,
     height,
     fps,
@@ -900,6 +910,9 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
   const renderer = new OsuReplayRenderer(skin);
   renderer.setBeatmap(map, settings);
   renderer.setReplay(replay, settings);
+  if (battlePlayers?.length || settings.battle?.enabled) {
+    renderer.setBattlePlayers(battlePlayers ?? [], settings.battle, settings);
+  }
   if (playerAvatarUrl) {
     renderer.setPlayerAvatarUrl(playerAvatarUrl);
   }

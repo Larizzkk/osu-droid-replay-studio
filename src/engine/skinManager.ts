@@ -129,6 +129,8 @@ export const SKIN_IMAGE_KEYS = [
   'ranking-panel',
   'ranking-title',
   'ranking-perfect',
+  'ranking-maxcombo',
+  'ranking-accuracy',
   'defaultapproachcircle',
   'selection-mod-hidden',
   'selection-mod-hardrock',

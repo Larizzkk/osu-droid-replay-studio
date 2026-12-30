@@ -38,11 +38,14 @@ import {
 import { exportReplayVideo } from './engine/videoExporter';
 import { ActivityBar } from './components/ActivityBar';
 import { LeftPanel, type OsuDroidActivityItem } from './components/LeftPanel';
+import { BattlePanel } from './components/BattlePanel';
+import { DEFAULT_BATTLE_SETTINGS } from './engine/battleEngine';
 import { TimelineBar, formatTimeMs } from './components/TimelineBar';
 import type {
   ActiveSidebarTab,
   ActivityTask,
   AutoPlayStyle,
+  BattlePlayerEntry,
   BeatmapData,
   BeatmapDiffOption,
   MirrorBeatmapSet,
@@ -106,6 +109,9 @@ const DEFAULT_SETTINGS: RenderSettings = {
   includeOutro: false,
   cursorSize: 1.0,
   cursorTrailLength: 22,
+  longTrailEnabled: false,
+  longTrailLength: 2048,
+  longTrailDensity: 1.0,
   showHud: true,
   showKeyOverlay: true,
   showHitErrorBar: true,
@@ -138,7 +144,7 @@ const DEFAULT_SETTINGS: RenderSettings = {
   cursorDirectionalBlur: false,
   cursorRipple: false,
   automaticCursorSizing: false,
-  autoPlayStyle: 'linear',
+  autoPlayStyle: 'spline',
   mandalaMirrors: 0,
   breakOverlayStyle: 'lazer',
   musicVolume: 0.65,
@@ -179,13 +185,19 @@ const DEFAULT_SETTINGS: RenderSettings = {
   exportAspect: '16:9',
   exportFormat: 'auto',
   exportIncludeAudio: true,
+  battle: DEFAULT_BATTLE_SETTINGS,
 };
 
 function loadInitialSettings(): RenderSettings {
   try {
     const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
     if (!raw) return DEFAULT_SETTINGS;
-    return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<RenderSettings>) };
+    const parsed = JSON.parse(raw) as Partial<RenderSettings>;
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      battle: { ...DEFAULT_BATTLE_SETTINGS, ...(parsed.battle ?? {}) },
+    };
   } catch {
     return DEFAULT_SETTINGS;
   }
@@ -256,7 +268,14 @@ export default function App() {
   const [activeSetId, setActiveSetId] = useState<number | null>(null);
   const [activeBeatmapId, setActiveBeatmapId] = useState<number | null>(null);
   const [replay, setReplay] = useState<ReplayData | null>(null);
+  const [battlePlayers, setBattlePlayers] = useState<BattlePlayerEntry[]>([]);
+  const battlePlayersRef = useRef<BattlePlayerEntry[]>([]);
   const [playerAvatarUrl, setPlayerAvatarUrl] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    battlePlayersRef.current = battlePlayers;
+    rendererRef.current?.setBattlePlayers(battlePlayers, settings.battle, settings);
+  }, [battlePlayers, settings, beatmap]);
 
   // Search & download state
   const [searchQuery, setSearchQuery] = useState('');
@@ -1361,6 +1380,7 @@ export default function App() {
         audioEngine: audio,
         playerAvatarUrl: playerAvatarUrlRef.current,
         leaderboardScores: apiScoresRef.current,
+        battlePlayers: battlePlayersRef.current,
         signal: controller.signal,
         onProgress: (state) => setRenderJob(state),
       });
@@ -1888,6 +1908,7 @@ export default function App() {
         ['snaking', 'snakingSliders'],
         ['parallax', 'parallaxEnabled'],
         ['triangles', 'trianglesEnabled'],
+        ['longTrail', 'longTrailEnabled'],
         ['bloom', 'shaderEffects'],
         ['blur', 'backgroundBlur'],
         ['useReplay', 'useReplay'],
@@ -1987,11 +2008,15 @@ export default function App() {
 
       const danceParam = params.get('dance') as AutoPlayStyle | null;
       if (
-        danceParam === 'linear' ||
+        danceParam === 'spline' ||
         danceParam === 'flower' ||
-        danceParam === 'circular' ||
-        danceParam === 'axis' ||
         danceParam === 'momentum' ||
+        danceParam === 'bezier' ||
+        danceParam === 'circular' ||
+        danceParam === 'linear' ||
+        danceParam === 'axis' ||
+        danceParam === 'aggressive' ||
+        danceParam === 'exgon' ||
         danceParam === 'pippi'
       ) {
         patch.autoPlayStyle = danceParam;
@@ -1999,6 +2024,14 @@ export default function App() {
       const mandalaParam = Number(params.get('mandala'));
       if (Number.isFinite(mandalaParam) && mandalaParam >= 0 && mandalaParam <= 8) {
         patch.mandalaMirrors = mandalaParam === 1 ? 2 : Math.round(mandalaParam);
+      }
+      const ltLen = Number(params.get('longTrailLength'));
+      if (Number.isFinite(ltLen) && ltLen >= 256 && ltLen <= 8192) {
+        patch.longTrailLength = Math.round(ltLen);
+      }
+      const ltDens = Number(params.get('longTrailDensity'));
+      if (Number.isFinite(ltDens) && ltDens >= 0.2 && ltDens <= 3.0) {
+        patch.longTrailDensity = ltDens;
       }
       const breakParam = params.get('break');
       if (breakParam === 'lazer' || breakParam === 'classic') patch.breakOverlayStyle = breakParam;
@@ -2465,6 +2498,7 @@ export default function App() {
           {[
             { id: 'maps' as const, label: 'Карты' },
             { id: 'replay' as const, label: 'Реплей' },
+            { id: 'battle' as const, label: 'Баттл' },
             { id: 'skins' as const, label: 'Скины' },
             { id: 'settings' as const, label: 'Настройки' },
           ].map((tab) => {
@@ -2503,9 +2537,10 @@ export default function App() {
         {[
           { id: 'maps' as const, label: 'Карты' },
           { id: 'replay' as const, label: 'Реплей' },
+          { id: 'battle' as const, label: 'Баттл' },
           { id: 'skins' as const, label: 'Скины' },
           { id: 'settings' as const, label: 'Настройки' },
-          { id: 'export' as const, label: 'Экспорт' },
+          { id: 'export' as const, label: 'Рендер' },
         ].map((tab) => (
           <button
             key={tab.id}
@@ -2514,7 +2549,7 @@ export default function App() {
             className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 ${
               activeTab === tab.id
                 ? 'bg-[#F4A9C4] text-[#14090E] font-semibold'
-                : 'text-[#B6A3AD] bg-[#000000] border border-[#241B21]'
+                : 'text-[#B6A3AD] bg-[#120E11]'
             }`}
           >
             {tab.label}
@@ -2528,7 +2563,19 @@ export default function App() {
       {/* Main Studio Split */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
         {/* Left Workbench Panel */}
-        <div className="w-full lg:w-[340px] shrink-0 min-h-[240px] lg:min-h-0 max-h-[42vh] lg:max-h-none overflow-hidden">
+        <div className="w-full lg:w-[336px] shrink-0 min-h-[240px] lg:min-h-0 max-h-[42vh] lg:max-h-none overflow-hidden border-b lg:border-b-0 lg:border-r border-[#241B21] bg-[#0A080A]">
+          {activeTab === 'battle' ? (
+            <BattlePanel
+              beatmap={beatmap}
+              battle={settings.battle ?? DEFAULT_BATTLE_SETTINGS}
+              players={battlePlayers}
+              leaderboardScores={apiScores}
+              leaderboardLoading={isLoadingApi && apiMode === 'leaderboard'}
+              onFetchLeaderboard={() => void handleLoadApiLeaderboard()}
+              onChangeBattle={(next) => updateSettings({ battle: next })}
+              onChangePlayers={setBattlePlayers}
+            />
+          ) : (
           <LeftPanel
             activeTab={activeTab}
             beatmap={beatmap}
@@ -2595,6 +2642,7 @@ export default function App() {
             onStartExport={onStartExportCb}
             onCancelExport={handleCancelExport}
           />
+          )}
         </div>
 
         {/* Center Preview Viewport + Action Bar + Timeline */}

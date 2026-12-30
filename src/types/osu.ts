@@ -240,7 +240,17 @@ export interface ModSettingsConfig {
   brDirection?: 'cw' | 'ccw'; // Barrel Roll direction
 }
 
-export type AutoPlayStyle = 'linear' | 'flower' | 'circular' | 'axis' | 'momentum' | 'pippi';
+export type AutoPlayStyle =
+  | 'spline'
+  | 'flower'
+  | 'momentum'
+  | 'bezier'
+  | 'circular'
+  | 'linear'
+  | 'axis'
+  | 'aggressive'
+  | 'exgon'
+  | 'pippi';
 
 export interface ReplayCursorFrame {
   time: number; // ms
@@ -396,6 +406,9 @@ export interface RenderSettings {
   includeOutro: boolean; // optional post-gameplay ranking screen outro
   cursorSize: number; // 0.5..2.0
   cursorTrailLength: number; // 0..40 points
+  longTrailEnabled?: boolean; // danser-go ForceLongTrail (additive dense trail)
+  longTrailLength?: number; // danser-go LongTrailLength (256..8192, default 2048)
+  longTrailDensity?: number; // danser-go LongTrailDensity (0.2..3.0, default 1.0)
   showHud: boolean;
   showKeyOverlay: boolean;
   showHitErrorBar: boolean;
@@ -451,6 +464,41 @@ export interface RenderSettings {
   exportAspect: '16:9' | '4:3' | '9:16';
   exportFormat: 'auto' | 'mp4' | 'webm';
   exportIncludeAudio: boolean;
+  battle?: BattleSettings;
+}
+
+export type BattleMode = 'combo_break' | 'max_combo' | 'x_replays' | 'vs' | 'ss_or_quit';
+export type BattleSortBy = 'score' | 'pp' | 'accuracy';
+
+export interface BattleSettings {
+  enabled: boolean;
+  mode: BattleMode;
+  sortBy: BattleSortBy;
+  liveSort: boolean;
+  graceEndTimeSec: number; // default -10 (matches danser-go knockout.go)
+  minPlayers: number; // minimum alive players (default 1)
+  bubbleMinimumCombo: number; // default 200 (used in x_replays)
+  revivePlayersAtEnd: boolean; // default false
+  hideOverlayOnBreaks: boolean; // default false
+  addDanser: boolean; // include an auto cursor named "danser"
+  minCursorSize: number; // danser-go default 3.0
+  maxCursorSize: number; // danser-go default 7.0
+}
+
+export interface BattlePlayerEntry {
+  id: string;
+  name: string;
+  color?: string;
+  source: 'leaderboard' | 'manual' | 'file' | 'auto';
+  scoreId?: string;
+  replay?: ReplayData;
+  mods: ModKey[];
+  maxCombo?: number;
+  targetScore?: number;
+  targetPp?: number;
+  targetAcc?: number;
+  status: 'loading' | 'ready' | 'error';
+  error?: string;
 }
 
 export interface OsuDroidApiScore {
@@ -504,7 +552,7 @@ export interface RenderJobState {
   error?: string;
 }
 
-export type ActiveSidebarTab = 'maps' | 'replay' | 'skins' | 'settings' | 'export';
+export type ActiveSidebarTab = 'maps' | 'replay' | 'battle' | 'skins' | 'settings' | 'export';
 
 export interface ActiveGameplayState {
   time: number;

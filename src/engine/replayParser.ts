@@ -1,6 +1,7 @@
 import { safeUnzipSync, safeUnzlibOrInflate } from './zipUtils';
 import { getSliderBallPosition } from './curveMath';
 import { calculateBaseTrackRate } from './osuParser';
+import { sampleDanserAutoCursor, type DanceConfigOptions } from './danserMovers';
 import type {
   ApproachDifferentStyle,
   AutoPlayStyle,
@@ -1675,197 +1676,16 @@ export function extractReplayMapHints(replay: ReplayData): {
 }
 
 /**
- * Smooth cubic-eased Auto cursor & Danser-go dance movers (osu-droid-plus MoverFactory).
+ * 1:1 Wieku/danser-go auto cursor movers (delegated to danserMovers.ts with WeakMap caching).
  */
 export function sampleAutoCursor(
   hitObjects: HitObject[],
   timeMs: number,
   hardRock: boolean,
-  style: AutoPlayStyle = 'linear',
+  style: AutoPlayStyle = 'spline',
+  opts?: DanceConfigOptions,
 ): { x: number; y: number; down: boolean; k1: boolean; k2: boolean; tapIndex: number } {
-  if (hitObjects.length === 0) {
-    return { x: 256, y: 192, down: false, k1: false, k2: false, tapIndex: 0 };
-  }
-
-  let lo = 0;
-  let hi = hitObjects.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (hitObjects[mid].endTime < timeMs) lo = mid + 1;
-    else hi = mid;
-  }
-
-  const getStartPos = (obj: HitObject): Vec2 => ({
-    x: obj.stackedX,
-    y: hardRock ? 384 - obj.stackedY : obj.stackedY,
-  });
-
-  const getEndPos = (obj: HitObject): Vec2 => {
-    if (obj.type === 'slider') return getSliderBallPosition(obj, obj.endTime, hardRock);
-    if (obj.type === 'spinner') return { x: 256, y: 192 };
-    return getStartPos(obj);
-  };
-
-  if (lo >= hitObjects.length) {
-    const last = getEndPos(hitObjects[hitObjects.length - 1]);
-    return { x: last.x, y: last.y, down: false, k1: false, k2: false, tapIndex: hitObjects.length };
-  }
-
-  const cur = hitObjects[lo];
-  if (timeMs >= cur.time && timeMs <= cur.endTime) {
-    if (cur.type === 'spinner') {
-      const elapsed = timeMs - cur.time;
-      const angle = elapsed * 0.042;
-      return {
-        x: 256 + Math.cos(angle) * 58,
-        y: 192 + Math.sin(angle) * 58,
-        down: true,
-        k1: lo % 2 === 0,
-        k2: lo % 2 === 1,
-        tapIndex: lo,
-      };
-    }
-    if (cur.type === 'slider') {
-      const pos = getSliderBallPosition(cur, timeMs, hardRock);
-      return {
-        x: pos.x,
-        y: pos.y,
-        down: true,
-        k1: lo % 2 === 0,
-        k2: lo % 2 === 1,
-        tapIndex: lo,
-      };
-    }
-  }
-
-  const targetPos = cur.type === 'spinner' ? { x: 314, y: 192 } : getStartPos(cur);
-  if (lo === 0) {
-    const startLead = Math.max(250, cur.time - 800);
-    const t = Math.max(0, Math.min(1, (timeMs - startLead) / Math.max(1, cur.time - startLead)));
-    const ease = 1 - (1 - t) ** 3;
-    const isHitFlash = Math.abs(timeMs - cur.time) < 55;
-    return {
-      x: 256 + (targetPos.x - 256) * ease,
-      y: 192 + (targetPos.y - 192) * ease,
-      down: isHitFlash,
-      k1: isHitFlash,
-      k2: false,
-      tapIndex: 0,
-    };
-  }
-
-  const prev = hitObjects[lo - 1];
-  const prevPos = getEndPos(prev);
-  const gap = Math.max(1, cur.time - prev.endTime);
-  const rawT = Math.max(0, Math.min(1, (timeMs - prev.endTime) / gap));
-  const ease = rawT < 0.5 ? 2 * rawT * rawT : 1 - (-2 * rawT + 2) ** 2 / 2;
-  const dx = targetPos.x - prevPos.x;
-  const dy = targetPos.y - prevPos.y;
-  const dist = Math.hypot(dx, dy);
-
-  let cx = prevPos.x + dx * ease;
-  let cy = prevPos.y + dy * ease;
-
-  if (style === 'circular') {
-    if (dist > 6) {
-      const mx = (prevPos.x + targetPos.x) * 0.5;
-      const my = (prevPos.y + targetPos.y) * 0.5;
-      const startAng = Math.atan2(prevPos.y - my, prevPos.x - mx);
-      const dir = lo % 2 === 0 ? 1 : -1;
-      const ang = startAng + dir * Math.PI * ease;
-      const r = dist * 0.5;
-      cx = mx + Math.cos(ang) * r;
-      cy = my + Math.sin(ang) * r;
-    }
-  } else if (style === 'flower') {
-    if (dist > 6) {
-      const nx = -dy / dist;
-      const ny = dx / dist;
-      const sign = lo % 2 === 0 ? 1 : -1;
-      const amp = Math.min(125, dist * 0.48 + (gap > 260 ? 28 : 10));
-      const swing = Math.sin(rawT * Math.PI) * amp * sign;
-      cx = prevPos.x + dx * ease + nx * swing;
-      cy = prevPos.y + dy * ease + ny * swing;
-    }
-  } else if (style === 'axis') {
-    const horizFirst = (lo % 2 === 0) !== (Math.abs(dx) < Math.abs(dy));
-    if (rawT < 0.5) {
-      const p = rawT * 2;
-      const e = p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2;
-      cx = horizFirst ? prevPos.x + dx * e : prevPos.x;
-      cy = horizFirst ? prevPos.y : prevPos.y + dy * e;
-    } else {
-      const p = (rawT - 0.5) * 2;
-      const e = p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2;
-      cx = horizFirst ? targetPos.x : prevPos.x + dx * e;
-      cy = horizFirst ? prevPos.y + dy * e : targetPos.y;
-    }
-  } else if (style === 'momentum') {
-    let dirInX = dx;
-    let dirInY = dy;
-    if (prev.type === 'slider') {
-      const pBefore = getSliderBallPosition(prev, Math.max(prev.time, prev.endTime - 16), hardRock);
-      dirInX = prevPos.x - pBefore.x;
-      dirInY = prevPos.y - pBefore.y;
-    } else if (lo >= 2) {
-      const older = getEndPos(hitObjects[lo - 2]);
-      dirInX = prevPos.x - older.x;
-      dirInY = prevPos.y - older.y;
-    }
-    const inLen = Math.hypot(dirInX, dirInY) || 1;
-    let dirOutX = dx;
-    let dirOutY = dy;
-    if (cur.type === 'slider') {
-      const pAfter = getSliderBallPosition(cur, Math.min(cur.endTime, cur.time + 16), hardRock);
-      dirOutX = pAfter.x - targetPos.x;
-      dirOutY = pAfter.y - targetPos.y;
-    } else if (lo + 1 < hitObjects.length) {
-      const nxt = getStartPos(hitObjects[lo + 1]);
-      dirOutX = nxt.x - targetPos.x;
-      dirOutY = nxt.y - targetPos.y;
-    }
-    const outLen = Math.hypot(dirOutX, dirOutY) || 1;
-    const handle = Math.min(110, Math.max(24, dist * 0.45));
-    const c1x = prevPos.x + (dirInX / inLen) * handle;
-    const c1y = prevPos.y + (dirInY / inLen) * handle;
-    const c2x = targetPos.x - (dirOutX / outLen) * handle;
-    const c2y = targetPos.y - (dirOutY / outLen) * handle;
-    const u = 1 - rawT;
-    const u2 = u * u;
-    const t2 = rawT * rawT;
-    cx = u2 * u * prevPos.x + 3 * u2 * rawT * c1x + 3 * u * t2 * c2x + t2 * rawT * targetPos.x;
-    cy = u2 * u * prevPos.y + 3 * u2 * rawT * c1y + 3 * u * t2 * c2y + t2 * rawT * targetPos.y;
-  } else if (style === 'pippi') {
-    const orbitR = gap > 140 ? Math.min(28, dist * 0.25 + 14) : 14;
-    const orbitAng = timeMs * 0.014;
-    const envelope = Math.sin(rawT * Math.PI);
-    cx = prevPos.x + dx * ease + Math.cos(orbitAng) * orbitR * envelope;
-    cy = prevPos.y + dy * ease + Math.sin(orbitAng) * orbitR * envelope;
-  } else if (dist > 140 && gap > 180) {
-    const nx = -dy / dist;
-    const ny = dx / dist;
-    const arc = Math.sin(rawT * Math.PI) * Math.min(36, dist * 0.14) * (lo % 2 === 0 ? 1 : -1);
-    cx += nx * arc;
-    cy += ny * arc;
-  }
-
-  cx = Math.max(-40, Math.min(552, cx));
-  cy = Math.max(-40, Math.min(424, cy));
-
-  const pressWindow = Math.min(75, gap * 0.45);
-  const pressingPrev = timeMs - prev.endTime < pressWindow;
-  const pressingCur = cur.time - timeMs < 18;
-  const down = pressingPrev || pressingCur;
-  const tapIdx = pressingPrev ? lo - 1 : lo;
-
-  return {
-    x: cx,
-    y: cy,
-    down,
-    k1: down && tapIdx % 2 === 0,
-    k2: down && tapIdx % 2 === 1,
-    tapIndex: lo,
-  };
+  return sampleDanserAutoCursor(hitObjects, timeMs, hardRock, style, opts);
 }
 
 const pointerTracksCache = new WeakMap<ReplayData, ReplayCursorFrame[][]>();

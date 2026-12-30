@@ -18,10 +18,13 @@ import {
 } from './replayParser';
 import { MOD_ICON_MAP, getBundledModIconImage } from './modIcons';
 import { getBundledClientImage } from './clientAssets';
+import { DanserBattleEngine } from './battleEngine';
 import type {
   ActiveGameplayState,
   ApproachDifferentStyle,
   AutoPlayStyle,
+  BattlePlayerEntry,
+  BattleSettings,
   BeatmapData,
   HitObject,
   HudElementLayoutConfig,
@@ -163,6 +166,9 @@ export class OsuReplayRenderer {
   private bgImage: HTMLImageElement | null = null;
   private diff: ComputedDifficulty | null = null;
   private judgementEvents: JudgementEvent[] = [];
+  private battleEngine = new DanserBattleEngine();
+  private battlePlayers: BattlePlayerEntry[] = [];
+  private battleConfigSig = '';
 
   // Offscreen caches
   private bgCache: HTMLCanvasElement | null = null;
@@ -192,6 +198,12 @@ export class OsuReplayRenderer {
   private hudLayoutCacheKey = '';
   private tintedImageCache = new WeakMap<ImageBitmap | HTMLImageElement, Map<string, HTMLCanvasElement>>();
   private triangleSeeds: TriangleSeed[] = [];
+  private trianglePosX = new Float32Array(200);
+  private trianglePosY = new Float32Array(200);
+  private triangleLastTimeMs = -1;
+  private triangleVelocity = 0;
+  private triangleRespawnCounter = 1;
+  private longTrailFallbackCanvas: HTMLCanvasElement | null = null;
 
   private sliderCache = new Map<number, SliderCacheEntry>();
   private sliderCacheBytes = 0;
@@ -314,7 +326,16 @@ export class OsuReplayRenderer {
         shade: rand() * 0.2,
       });
     }
+    // Exact danser-go depth ordering: -size (larger triangles behind smaller ones)
+    out.sort((a, b) => b.size - a.size);
     this.triangleSeeds = out;
+    for (let i = 0; i < out.length; i++) {
+      this.trianglePosX[i] = out[i].xFrac;
+      this.trianglePosY[i] = out[i].yOffset;
+    }
+    this.triangleLastTimeMs = -1;
+    this.triangleVelocity = 0;
+    this.triangleRespawnCounter = 1;
   }
 
   public setPlayerAvatarUrl(url?: string): void {
@@ -423,6 +444,20 @@ export class OsuReplayRenderer {
     if (this.map) {
       this.recomputeModState(settings);
     }
+  }
+
+  public setBattlePlayers(players: BattlePlayerEntry[], battle: BattleSettings | undefined, settings: RenderSettings): void {
+    this.battlePlayers = players;
+    this.battleConfigSig = '';
+    if (this.map && this.diff && battle?.enabled) {
+      this.battleEngine.configure(this.map, this.diff, players, battle, settings.mods.includes('HR'));
+      this.battleConfigSig = this.computeBattleSignature(battle, settings.mods.includes('HR'));
+    }
+  }
+
+  private computeBattleSignature(battle: BattleSettings, hardRock: boolean): string {
+    const ids = this.battlePlayers.map((p) => `${p.id}:${p.status}:${p.mods.join(',')}`).join('|');
+    return `${battle.enabled ? 1 : 0}|${battle.mode}|${battle.sortBy}|${battle.liveSort ? 1 : 0}|${battle.graceEndTimeSec}|${battle.minPlayers}|${battle.bubbleMinimumCombo}|${battle.revivePlayersAtEnd ? 1 : 0}|${battle.addDanser ? 1 : 0}|${hardRock ? 1 : 0}|${ids}`;
   }
 
   private computeModSignature(settings: RenderSettings): string {
@@ -581,6 +616,12 @@ export class OsuReplayRenderer {
     this.autoTrail.length = 0;
     this.autoTapTimestamps.length = 0;
     this.lastRenderTimeMs = -1;
+    this.triangleLastTimeMs = -1;
+    this.triangleVelocity = 0;
+    for (let i = 0; i < this.triangleSeeds.length; i++) {
+      this.trianglePosX[i] = this.triangleSeeds[i].xFrac;
+      this.trianglePosY[i] = this.triangleSeeds[i].yOffset;
+    }
     this.k1Count = 0;
     this.k2Count = 0;
     this.lastTapIndex = -1;
@@ -641,6 +682,8 @@ export class OsuReplayRenderer {
     for (const c of this.triangleSpriteCache.values()) zeroCanvas(c);
     this.triangleSpriteCache.clear();
     this.triangleCacheKey = '';
+    zeroCanvas(this.longTrailFallbackCanvas);
+    this.longTrailFallbackCanvas = null;
     this.hudLayoutCache = null;
     this.hudLayoutCacheKey = '';
     this.tintedImageCache = new WeakMap();
@@ -1472,8 +1515,12 @@ export class OsuReplayRenderer {
       state.k1Pressed = pointers.some((p) => p.down && p.id % 2 === 0);
       state.k2Pressed = pointers.some((p) => p.down && p.id % 2 === 1);
     } else {
-      const danceStyle: AutoPlayStyle = settings.autoPlayStyle ?? 'linear';
-      const auto = sampleAutoCursor(hitObjects, timeMs, hardRock, danceStyle);
+      const danceStyle: AutoPlayStyle = settings.autoPlayStyle ?? 'spline';
+      const auto = sampleAutoCursor(hitObjects, timeMs, hardRock, danceStyle, {
+        preempt,
+        speed: speedMult,
+        circleRadius,
+      });
       pointers = [
         {
           id: 0,
@@ -1503,16 +1550,17 @@ export class OsuReplayRenderer {
     state.k2Count = this.k2Count;
 
     // Update smooth osu!droid+ cursor-driven background parallax
-    if (parallaxStrength > 0 && pointers.length > 0) {
+    // Keep last parallax position when finger lifts between taps (never snap back to 0,0)
+    if (parallaxStrength <= 0) {
+      this.parallaxX = 0;
+      this.parallaxY = 0;
+    } else if (pointers.length > 0) {
       const mainPtr = pointers.find((p) => p.down) ?? pointers[0];
-      const normX = Math.max(-1, Math.min(1, mainPtr.x / OSU_WIDTH - 0.5) * 2);
-      const normY = Math.max(-1, Math.min(1, mainPtr.y / OSU_HEIGHT - 0.5) * 2);
+      const normX = Math.max(-1, Math.min(1, (mainPtr.x / OSU_WIDTH - 0.5) * 2));
+      const normY = Math.max(-1, Math.min(1, (mainPtr.y / OSU_HEIGHT - 0.5) * 2));
       const pLerp = didSeek ? 1 : 1 - Math.exp(-frameDt / 90);
       this.parallaxX += (normX - this.parallaxX) * pLerp;
       this.parallaxY += (normY - this.parallaxY) * pLerp;
-    } else {
-      this.parallaxX = 0;
-      this.parallaxY = 0;
     }
 
     const maxShiftX = (bgOverscan - 1) * canvasW * 0.5;
@@ -1749,20 +1797,48 @@ export class OsuReplayRenderer {
         this.drawHitBursts(ctx, timeMs, hardRock, lastJudgIdx, startIdx, endIdx, useRealReplay, -playfieldAngle);
       }
 
-      // fgScene inside playfield camera: CursorTrail & Multi-touch Cursors (with osu!droid+ Squash/Blur/Ripple)
-      this.drawPointers(
-        ctx,
-        pointers,
-        timeMs,
-        frameDt,
-        didSeek || mirrorIdx > 0,
-        settings,
-        useRealReplay,
-        hitObjects,
-        startIdx,
-        endIdx,
-        mirrorIdx === 0,
-      );
+      const battleActive = Boolean(settings.battle?.enabled && (this.battlePlayers.some((p) => p.status === 'ready') || settings.battle?.addDanser));
+      if (battleActive && settings.battle) {
+        if (mirrorIdx === 0) {
+          const bSig = this.computeBattleSignature(settings.battle, hardRock);
+          if (this.battleConfigSig !== bSig && this.diff) {
+            this.battleEngine.configure(this.map, this.diff, this.battlePlayers, settings.battle, hardRock);
+            this.battleConfigSig = bSig;
+          }
+          this.battleEngine.setTrailOptions(
+            this.skin,
+            settings.cursorTrailLength,
+            settings.longTrailEnabled,
+            settings.longTrailLength,
+            settings.longTrailDensity,
+          );
+          this.battleEngine.update(timeMs, frameDt, hardRock, activeBreak, didSeek);
+          this.battleEngine.drawPlayfieldLayer(
+            ctx,
+            timeMs,
+            (x) => this.osuToCanvasX(x),
+            (y) => this.osuToCanvasY(y),
+            this.scale,
+            settings.cursorSize,
+            this.skin,
+          );
+        }
+      } else {
+        // fgScene inside playfield camera: CursorTrail & Multi-touch Cursors (with osu!droid+ Squash/Blur/Ripple)
+        this.drawPointers(
+          ctx,
+          pointers,
+          timeMs,
+          frameDt,
+          didSeek || mirrorIdx > 0,
+          settings,
+          useRealReplay,
+          hitObjects,
+          startIdx,
+          endIdx,
+          mirrorIdx === 0,
+        );
+      }
 
       ctx.restore();
     }
@@ -1825,13 +1901,16 @@ export class OsuReplayRenderer {
     this.drawCountdownAndWarnings(ctx, hitObjects, canvasW, canvasH, timeMs, state, settings.mods, activeBreak, settings);
     this.drawComboBurst(ctx, canvasW, canvasH, state, lastJudgIdx, timeMs);
 
-    if (settings.showHud) {
+    const isBattleHud = Boolean(settings.battle?.enabled && this.battleEngine.getPlayerCount() > 0);
+    if (isBattleHud) {
+      this.battleEngine.drawHud(ctx, canvasW, canvasH, timeMs, this.skin);
+    } else if (settings.showHud) {
       this.drawHud(ctx, canvasW, canvasH, state, lastJudgIdx, settings, useRealReplay, activeBreak, startIdx, endIdx, timeMs);
     } else if (settings.showHitErrorBar) {
       const hudScale = Math.min(canvasW / 1280, canvasH / 720);
       this.drawHitErrorBar(ctx, canvasW, canvasH, hudScale, canvasW * 0.5, canvasH, 'BottomCenter', state.recentHitOffsets, timeMs);
     }
-    if (settings.showKeyOverlay) {
+    if (!isBattleHud && settings.showKeyOverlay) {
       this.drawKeyOverlay(ctx, canvasW, canvasH, state);
     }
 
@@ -1848,8 +1927,8 @@ export class OsuReplayRenderer {
     parallaxX: number,
     parallaxY: number,
   ): void {
-    // Exact port of osu!droid+ DanserTriangleBackground.java (danser-go triangles.go)
-    // Optimized: pre-baked gradient triangle sprites eliminate per-frame createLinearGradient & path fill.
+    // Exact port of Wieku/danser-go app/graphics/gui/drawables/triangles.go
+    // Uses delta-integrated position and smoothly decaying velocity (no timeMs * beat teleporting).
     this.ensureBgPalette();
     const brightness = Math.max(0, Math.min(1, 1 - settings.backgroundDim));
     if (brightness <= 0.002) return;
@@ -1860,63 +1939,113 @@ export class OsuReplayRenderer {
     const count = Math.min(this.triangleSeeds.length, Math.max(0, Math.round(40 * density)));
     if (count === 0) return;
 
+    // Smooth delta-time integration (ignores seek jumps so triangles never snap/teleport)
+    let dt = 0;
+    if (this.triangleLastTimeMs >= 0) {
+      const rawDt = timeMs - this.triangleLastTimeMs;
+      if (rawDt > 0 && rawDt < 250) {
+        dt = rawDt;
+      }
+    }
+    this.triangleLastTimeMs = timeMs;
+
+    if (dt > 0) {
+      const targetBoost = kiai.active ? Math.min(2.4, kiai.beatFactor * 1.9) : 0;
+      if (targetBoost > this.triangleVelocity) {
+        const attack = 1 - Math.exp(-dt / 95);
+        this.triangleVelocity += (targetBoost - this.triangleVelocity) * attack;
+      }
+      // Exact danser-go decay: 1.0 - 0.05 * delta / 16 (framerate-independent exponential form)
+      this.triangleVelocity *= Math.pow(0.95, dt / 16);
+      if (this.triangleVelocity < 0.001) this.triangleVelocity = 0;
+    }
+
     const heightScale = h / 768;
-    const beatBoost = kiai.active ? kiai.beatFactor * 1.6 : 0;
-    const avgFrames = (timeMs / 16) * (0.5 + beatBoost * 0.35) * speedMult;
-    const pShiftX = -parallaxX * w * 0.025 * Math.max(0, Math.min(1, settings.parallaxStrength ?? 0.35));
-    const pShiftY = -parallaxY * h * 0.025 * Math.max(0, Math.min(1, settings.parallaxStrength ?? 0.35));
+    const effVel = (this.triangleVelocity + 0.5) * speedMult;
+    const SEPARATION = 1.4;
+    const MAX_SIZE = 200.0;
+    const pBase = Math.max(0, Math.min(1, settings.parallaxStrength ?? 0.35)) * 0.5;
+    const pShiftX = -parallaxX * w * 0.025 * pBase;
+    const pShiftY = -parallaxY * h * 0.025 * pBase;
     const aspectTri = 1.1547005; // equilateral width / height (2 / sqrt(3))
 
     const brightQ = Math.round(brightness * 200);
     const palCount = Math.floor(this.bgPaletteRgb.length / 3);
-    const spriteKeyPrefix = `${brightQ}|${palCount}`;
+    const spriteKeyPrefix = `${brightQ}|${palCount}|s1`;
     if (this.triangleCacheKey !== spriteKeyPrefix) {
       for (const c of this.triangleSpriteCache.values()) { c.width = 0; c.height = 0; }
       this.triangleSpriteCache.clear();
       this.triangleCacheKey = spriteKeyPrefix;
     }
 
+    // Soft shadowed sprite (matching danser-go Shadowed=true default) baked once per palette color
+    const SPRITE_H = 192;
+    const SPRITE_PAD = 16;
+    const SPRITE_W = Math.ceil(SPRITE_H * aspectTri);
     const bakeTri = (key: string, r: number, g: number, b: number, flipped: boolean): HTMLCanvasElement => {
       const existing = this.triangleSpriteCache.get(key);
       if (existing) return existing;
-      const sh = 192;
-      const sw = Math.ceil(sh * aspectTri);
       const c = document.createElement('canvas');
-      c.width = sw;
-      c.height = sh;
+      c.width = SPRITE_W + SPRITE_PAD * 2;
+      c.height = SPRITE_H + SPRITE_PAD * 2;
       const tctx = c.getContext('2d');
       if (tctx) {
+        tctx.save();
+        tctx.translate(SPRITE_PAD, SPRITE_PAD);
+        tctx.shadowColor = `rgba(0,0,0,${(0.32 * brightness).toFixed(3)})`;
+        tctx.shadowBlur = 10;
+        tctx.shadowOffsetY = 2;
         tctx.beginPath();
         if (flipped) {
-          tctx.moveTo(sw * 0.5, sh);
-          tctx.lineTo(sw, 0);
+          tctx.moveTo(SPRITE_W * 0.5, SPRITE_H);
+          tctx.lineTo(SPRITE_W, 0);
           tctx.lineTo(0, 0);
         } else {
-          tctx.moveTo(sw * 0.5, 0);
-          tctx.lineTo(sw, sh);
-          tctx.lineTo(0, sh);
+          tctx.moveTo(SPRITE_W * 0.5, 0);
+          tctx.lineTo(SPRITE_W, SPRITE_H);
+          tctx.lineTo(0, SPRITE_H);
         }
         tctx.closePath();
         const grad = flipped
-          ? tctx.createLinearGradient(0, sh, 0, 0)
-          : tctx.createLinearGradient(0, 0, 0, sh);
+          ? tctx.createLinearGradient(0, SPRITE_H, 0, 0)
+          : tctx.createLinearGradient(0, 0, 0, SPRITE_H);
         grad.addColorStop(0, `rgb(${r},${g},${b})`);
-        grad.addColorStop(1, `rgb(${Math.round(r * 0.72)},${Math.round(g * 0.72)},${Math.round(b * 0.72)})`);
+        grad.addColorStop(1, `rgb(${Math.round(r * 0.78)},${Math.round(g * 0.78)},${Math.round(b * 0.78)})`);
         tctx.fillStyle = grad;
         tctx.fill();
+        tctx.restore();
       }
       this.triangleSpriteCache.set(key, c);
       return c;
     };
+
+    const padFracX = SPRITE_PAD / SPRITE_W;
+    const padFracY = SPRITE_PAD / SPRITE_H;
 
     for (let i = 0; i < count; i++) {
       const t = this.triangleSeeds[i];
       const triH = t.size * heightScale * scaleMult;
       const triW = triH * aspectTri;
       const travelSpan = h + triH * 2;
-      const rawY = (((t.yOffset * travelSpan - avgFrames * t.speed * heightScale) % travelSpan) + travelSpan) % travelSpan;
-      const cy = rawY - triH + pShiftY;
-      const cx = t.xFrac * w + pShiftX;
+      const relScale = t.size / MAX_SIZE;
+
+      if (dt > 0) {
+        // Exact danser-go speed curve: 0.2 + (1.0 - scale * 0.8) * separation
+        const stepPx = (dt / 16) * effVel * (0.2 + (1.0 - relScale * 0.8) * SEPARATION) * heightScale;
+        let nextY = this.trianglePosY[i] - stepPx / Math.max(1, travelSpan);
+        if (nextY < 0) {
+          nextY = 1 + (nextY % 1);
+          // Deterministic pseudo-random respawn X so wrapped triangles never repeat columns
+          const hVal = Math.sin((i + 1) * 12.9898 + this.triangleRespawnCounter * 78.233) * 43758.5453;
+          this.triangleRespawnCounter++;
+          this.trianglePosX[i] = hVal - Math.floor(hVal);
+        }
+        this.trianglePosY[i] = nextY;
+      }
+
+      const depthP = 0.65 + (1 - relScale) * 0.7;
+      const cy = this.trianglePosY[i] * travelSpan - triH + pShiftY * depthP;
+      const cx = this.trianglePosX[i] * w + pShiftX * depthP;
 
       let sprite: HTMLCanvasElement;
       if (palCount > 0) {
@@ -1929,7 +2058,10 @@ export class OsuReplayRenderer {
         const v = Math.round(t.shade * brightness * 255);
         sprite = bakeTri(`m${v}:${t.flipped ? 1 : 0}`, v, v, v, t.flipped);
       }
-      ctx.drawImage(sprite, cx - triW * 0.5, cy - triH * 0.5, triW, triH);
+
+      const drawW = triW * (1 + padFracX * 2);
+      const drawH = triH * (1 + padFracY * 2);
+      ctx.drawImage(sprite, cx - drawW * 0.5, cy - drawH * 0.5, drawW, drawH);
     }
   }
 
@@ -3544,14 +3676,15 @@ export class OsuReplayRenderer {
       const px = this.osuToCanvasX(pos.x);
       const py = this.osuToCanvasY(pos.y);
 
-      // GameScene.java hit lighting: 0.8 -> 1.2 OutQuad over 600ms, fadeIn 200ms -> fadeOut 1000ms
+      // GameScene.java:3167 hit lighting scales with beatmap circle scale (0.8 -> 1.2 OutQuad over 600ms, fadeIn 200ms -> fadeOut 1000ms)
+      const csScale = Math.max(0.5, Math.min(1.6, (this.diff?.circleRadius ?? 32) / 36));
       const scP = Math.min(1, dt / 600);
       const scEase = 1 - Math.pow(1 - scP, 2);
       const lScale = 0.8 + 0.4 * scEase;
       const lAlpha = dt < 200 ? dt / 200 : Math.max(0, 1 - (dt - 200) / 1000);
       if (lAlpha <= 0.01) continue;
 
-      const lSize = 86 * this.scale * lScale;
+      const lSize = 96 * csScale * this.scale * lScale;
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
       ctx.globalAlpha = lAlpha * 0.48;
@@ -3571,10 +3704,15 @@ export class OsuReplayRenderer {
     counterRotAngle = 0,
   ): void {
     if (!this.map) return;
-    const windowMs = 520;
+    // Exact GameScene.java:3102-3104 judgement fade constants
+    const fadeInMs = 120;
+    const fadeOutDelayMs = 500;
+    const fadeOutMs = 600;
+    const totalWindowMs = fadeInMs + fadeOutDelayMs + fadeOutMs; // 1220ms
+    const csScale = Math.max(0.55, Math.min(1.55, (this.diff?.circleRadius ?? 32) / 36));
     const objs = this.map.hitObjects;
 
-    // 1. Slider head (sliderpoint30) & intermediate repeat/tick bursts (sliderpoint10 / sliderpoint30)
+    // 1. Slider head (sliderpoint30) & intermediate repeat/tick bursts (sliderpoint10)
     const pt30Img = this.skin.images['sliderpoint30'];
     const pt10Img = this.skin.images['sliderpoint10'];
     if (pt30Img || pt10Img) {
@@ -3589,7 +3727,7 @@ export class OsuReplayRenderer {
           if (dtHead >= 0 && dtHead <= 320 && (!useRealReplay || this.judgementEvents[i]?.judgement !== 0)) {
             const p = dtHead / 320;
             const { w: iw, h: ih } = this.getImageLogicalSize('sliderpoint30', pt30Img);
-            const dh = 22 * this.scale;
+            const dh = 24 * csScale * this.scale;
             const dw = dh * (iw / Math.max(1, ih));
             const sx = this.osuToCanvasX(obj.stackedX);
             const sy = this.osuToCanvasY(hardRock ? OSU_HEIGHT - obj.stackedY : obj.stackedY) - p * 14 * this.scale;
@@ -3604,7 +3742,7 @@ export class OsuReplayRenderer {
             if (tdt >= 0 && tdt <= 280) {
               const p = tdt / 280;
               const { w: iw, h: ih } = this.getImageLogicalSize('sliderpoint10', pt10Img);
-              const dh = 20 * this.scale;
+              const dh = 22 * csScale * this.scale;
               const dw = dh * (iw / Math.max(1, ih));
               const tx = this.osuToCanvasX(tick.x + ox);
               const ty = this.osuToCanvasY(hardRock ? OSU_HEIGHT - (tick.y + oy) : tick.y + oy) - p * 12 * this.scale;
@@ -3618,42 +3756,60 @@ export class OsuReplayRenderer {
     }
 
     // 2. Main object judgement bursts (hit300 / hit300g / hit300k / hit100 / hit100k / hit50 / hit0)
+    // Suppress judgement score sprites on slider ends (keeps sliderpoint head/ticks + score/HUD accounting intact).
     for (let i = lastJudgIdx; i >= 0; i--) {
       const ev = this.judgementEvents[i];
       const dt = timeMs - ev.time;
-      if (dt > windowMs) break;
-      const dur =
-        ev.burstKey === 'hit300'
-          ? 280
-          : ev.burstKey === 'hit300g' || ev.burstKey === 'hit300k'
-            ? 440
-            : windowMs;
-      if (dt > dur) continue;
+      if (dt > totalWindowMs) break;
+      if (dt < 0) continue;
 
       const obj = objs[i];
-      if (!obj) continue;
-      const pos =
-        obj.type === 'slider'
-          ? getSliderBallPosition(obj, obj.endTime, hardRock)
-          : { x: obj.stackedX, y: hardRock ? OSU_HEIGHT - obj.stackedY : obj.stackedY };
-      const px = this.osuToCanvasX(pos.x);
-      const py = this.osuToCanvasY(pos.y);
+      if (!obj || obj.type === 'slider') continue;
 
-      const prog = Math.max(0, Math.min(1, dt / dur));
-      const alpha = prog < 0.6 ? 1 : 1 - (prog - 0.6) / 0.4;
+      const px = this.osuToCanvasX(obj.stackedX);
+      const py = this.osuToCanvasY(hardRock ? OSU_HEIGHT - obj.stackedY : obj.stackedY);
+
+      // Exact GameScene.java opacity curve: fadeIn(120ms) -> hold(500ms) -> fadeOut(600ms)
+      const alpha =
+        dt < fadeInMs
+          ? dt / fadeInMs
+          : dt < fadeInMs + fadeOutDelayMs
+            ? 1
+            : Math.max(0, 1 - (dt - fadeInMs - fadeOutDelayMs) / fadeOutMs);
+      if (alpha <= 0.01) continue;
 
       const img = this.skin.images[ev.burstKey] ?? this.skin.images[`hit${ev.judgement}`];
       let popScale = 1;
       let yOffset = 0;
       let tilt = 0;
       if (ev.judgement === 0) {
-        popScale = dt < 100 ? 1.55 - 0.55 * (dt / 100) : 1;
-        yOffset = prog * prog * 34 * this.scale;
-        tilt = (i % 2 === 0 ? 1 : -1) * 0.18 * prog;
+        // Exact GameScene.java:3136-3153 hit0 transform
+        if (dt < 100) {
+          const p = dt / 100;
+          popScale = 1.6 - 0.6 * (p * p); // InQuad
+        } else {
+          popScale = 1.0;
+        }
+        const dropP = Math.min(1, dt / (fadeOutDelayMs + fadeOutMs));
+        yOffset = (-5 + 85 * (dropP * dropP)) * this.scale;
+        const hash = Math.sin(i * 127.1 + ev.time * 0.013);
+        const maxRotRad = (hash * 8.6 * Math.PI) / 180;
+        if (dt < fadeInMs) {
+          tilt = maxRotRad * (dt / fadeInMs);
+        } else {
+          const rp = Math.min(1, (dt - fadeInMs) / (fadeOutDelayMs + fadeOutMs - fadeInMs));
+          tilt = maxRotRad + maxRotRad * (rp * rp);
+        }
       } else {
-        if (dt < 60) popScale = 0.6 + 0.52 * (dt / 60);
-        else if (dt < 105) popScale = 1.12 - 0.16 * ((dt - 60) / 45);
-        else if (dt < 145) popScale = 0.96 + 0.04 * ((dt - 105) / 40);
+        // Exact GameScene.java:3185-3199 non-miss transform
+        const t1 = fadeInMs * 0.8; // 96ms
+        const t2 = fadeInMs; // 120ms
+        const t3 = fadeInMs * 1.2; // 144ms
+        const t4 = fadeInMs * 1.4; // 168ms
+        if (dt < t1) popScale = 0.6 + 0.5 * (dt / t1);
+        else if (dt < t2) popScale = 1.1;
+        else if (dt < t3) popScale = 1.1 - 0.2 * ((dt - t2) / (t3 - t2));
+        else if (dt < t4) popScale = 0.95 + 0.05 * ((dt - t3) / (t4 - t3));
         else popScale = 1.0;
       }
 
@@ -3661,7 +3817,7 @@ export class OsuReplayRenderer {
       if (img) {
         const key = this.skin.images[ev.burstKey] ? ev.burstKey : `hit${ev.judgement}`;
         const { w: iw, h: ih } = this.getImageLogicalSize(key, img);
-        const drawH = (ev.judgement === 0 ? 44 : 40) * this.scale * popScale;
+        const drawH = (ev.judgement === 0 ? 54 : 46) * csScale * this.scale * popScale;
         const drawW = drawH * (iw / Math.max(1, ih));
         const rot = tilt + counterRotAngle;
         if (rot !== 0) {
@@ -3675,8 +3831,8 @@ export class OsuReplayRenderer {
         }
       } else {
         ctx.save();
-        ctx.translate(px, py + yOffset - dt * 0.02);
-        if (counterRotAngle !== 0) ctx.rotate(counterRotAngle);
+        ctx.translate(px, py + yOffset);
+        if (tilt + counterRotAngle !== 0) ctx.rotate(tilt + counterRotAngle);
         ctx.fillStyle =
           ev.judgement === 300
             ? '#56B6C2'
@@ -3685,7 +3841,7 @@ export class OsuReplayRenderer {
               : ev.judgement === 50
                 ? '#FBBF24'
                 : '#F43F5E';
-        ctx.font = `700 ${Math.max(12, Math.round(18 * this.scale * popScale))}px "JetBrains Mono", monospace`;
+        ctx.font = `700 ${Math.max(12, Math.round(20 * csScale * this.scale * popScale))}px "JetBrains Mono", monospace`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(ev.judgement === 0 ? 'X' : String(ev.judgement), 0, 0);
@@ -3801,9 +3957,16 @@ export class OsuReplayRenderer {
     endIdx: number,
     updateAutoTrail = true,
   ): void {
+    const useLongTrail = Boolean(settings.longTrailEnabled);
+    const longTrailLen = Math.max(256, Math.min(8192, settings.longTrailLength ?? 2048));
+    const longTrailDensity = Math.max(0.2, Math.min(3.0, settings.longTrailDensity ?? 1.0));
     const maxTrail = Math.max(0, settings.cursorTrailLength);
-    const trailDurationMs =
-      maxTrail <= 0 ? 0 : 100 + Math.max(0, maxTrail - 18) * 6;
+    // Exact danser-go osucursor.go fadeTime: 300ms * (1 + (LongTrailLength - 2048) / 4096)
+    const trailDurationMs = useLongTrail
+      ? Math.max(50, 300 * (1 + (longTrailLen - 2048) / 4096))
+      : maxTrail <= 0
+        ? 0
+        : 100 + Math.max(0, maxTrail - 18) * 6;
     // Exact osu!droid+ GameScene.java:3610-3616 getAutomaticCursorScale():
     const circleRadius = this.diff?.circleRadius ?? 32;
     const effCs = Math.max(1.3, this.diff?.cs ?? 4);
@@ -3811,14 +3974,54 @@ export class OsuReplayRenderer {
       ? Math.max(0.15, 1 - (0.7 * (effCs - 4)) / 5)
       : 1.0;
 
-    // 1. Multi-touch CursorTrails
-    const trailImg = this.skin.images['cursortrail'];
+    // 1. Multi-touch CursorTrails (with exact danser-go Long Trail support)
+    let trailImg: ImageBitmap | HTMLImageElement | HTMLCanvasElement | undefined = this.skin.images['cursortrail'];
+    if (useLongTrail && !trailImg) {
+      if (!this.longTrailFallbackCanvas) {
+        const c = document.createElement('canvas');
+        c.width = 64;
+        c.height = 64;
+        const gctx = c.getContext('2d');
+        if (gctx) {
+          const grad = gctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+          grad.addColorStop(0, 'rgba(255,255,255,0.92)');
+          grad.addColorStop(0.35, 'rgba(244,169,196,0.58)');
+          grad.addColorStop(1, 'rgba(244,169,196,0)');
+          gctx.fillStyle = grad;
+          gctx.fillRect(0, 0, 64, 64);
+        }
+        this.longTrailFallbackCanvas = c;
+      }
+      trailImg = this.longTrailFallbackCanvas;
+    }
     const rotateCursor = Boolean(this.skin.config.cursorRotate);
     const rotAngle = rotateCursor ? ((timeMs / 14000) * Math.PI * 2) % (Math.PI * 2) : 0;
     const rotateTrail = Boolean(this.skin.config.rotateCursorTrail);
     const hardRock = settings.mods.includes('HR');
 
     if (trailDurationMs > 0) {
+      const getTrailAlpha = (ageMs: number): number => {
+        if (useLongTrail) {
+          // Exact osutrail.vsh: clamp((fadeTime - clock) / 3, 0, 1) where clock = 100ms units
+          return Math.max(0, Math.min(1, (trailDurationMs - ageMs) / 300));
+        }
+        return Math.max(0, Math.min(1, 1 - ageMs / trailDurationMs));
+      };
+
+      const getTrailLogical = (): { w: number; h: number } => {
+        if (this.skin.images['cursortrail']) {
+          return this.getImageLogicalSize('cursortrail', this.skin.images['cursortrail']);
+        }
+        return { w: 32, h: 32 };
+      };
+
+      // Exact danser-go spacing in osu!px: width / 2.5 * 0.625 / LongTrailDensity
+      const { w: logicalTW, h: logicalTH } = getTrailLogical();
+      const longStepOsu = Math.max(1.8, (logicalTW / 2.5) * 0.625 / longTrailDensity);
+      const tScale = settings.cursorSize * autoCursorMult * (this.skin.config.cursorSize ?? 1) * this.scale * 1.45;
+      const drawW = logicalTW * tScale;
+      const drawH = logicalTH * tScale;
+
       if (useRealReplay && this.replay) {
         const strokes = sampleReplayTrailStrokes(
           this.replay,
@@ -3829,23 +4032,29 @@ export class OsuReplayRenderer {
         );
 
         if (trailImg) {
-          const { w: tw, h: th } = this.getImageLogicalSize('cursortrail', trailImg);
-          const tScale = settings.cursorSize * autoCursorMult * (this.skin.config.cursorSize ?? 1) * this.scale * 1.45;
-          const drawW = tw * tScale;
-          const drawH = th * tScale;
-          const stepPx = Math.max(5.5, Math.min(drawW, drawH) * 0.34);
+          const stepPx = useLongTrail
+            ? longStepOsu * this.scale
+            : Math.max(5.5, Math.min(drawW, drawH) * 0.34);
+          const alphaGain = useLongTrail ? 0.62 : 0.72;
+          const maxStamps = useLongTrail ? Math.min(2048, longTrailLen) : 1200;
+          let stampCount = 0;
 
-          for (let s = 0; s < strokes.length; s++) {
+          if (useLongTrail) {
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+          }
+
+          for (let s = 0; s < strokes.length && stampCount < maxStamps; s++) {
             const pts = strokes[s].points;
             if (pts.length === 0) continue;
-            for (let i = 0; i < pts.length; i++) {
+            for (let i = 0; i < pts.length && stampCount < maxStamps; i++) {
               const b = pts[i];
               const bx = this.osuToCanvasX(b.x);
               const by = this.osuToCanvasY(b.y);
               if (i === 0) {
-                const age = Math.max(0, Math.min(1, 1 - (timeMs - b.time) / trailDurationMs));
-                if (age > 0.03) {
-                  ctx.globalAlpha = age * 0.72;
+                const age = getTrailAlpha(timeMs - b.time);
+                if (age > 0.025) {
+                  ctx.globalAlpha = age * alphaGain;
                   if (rotateTrail && rotAngle !== 0) {
                     ctx.save();
                     ctx.translate(bx, by);
@@ -3855,6 +4064,7 @@ export class OsuReplayRenderer {
                   } else {
                     ctx.drawImage(trailImg, bx - drawW * 0.5, by - drawH * 0.5, drawW, drawH);
                   }
+                  stampCount++;
                 }
                 continue;
               }
@@ -3865,15 +4075,15 @@ export class OsuReplayRenderer {
               const ax = this.osuToCanvasX(a.x);
               const ay = this.osuToCanvasY(a.y);
               const segLen = Math.hypot(bx - ax, by - ay);
-              const steps = Math.max(1, Math.min(28, Math.ceil(segLen / stepPx)));
-              for (let k = 1; k <= steps; k++) {
+              const steps = Math.max(1, Math.min(useLongTrail ? 64 : 28, Math.ceil(segLen / Math.max(1.5, stepPx))));
+              for (let k = 1; k <= steps && stampCount < maxStamps; k++) {
                 const t = k / steps;
                 const px = ax + (bx - ax) * t;
                 const py = ay + (by - ay) * t;
                 const ptTime = a.time + (b.time - a.time) * t;
-                const age = Math.max(0, Math.min(1, 1 - (timeMs - ptTime) / trailDurationMs));
-                if (age <= 0.03) continue;
-                ctx.globalAlpha = age * 0.72;
+                const age = getTrailAlpha(timeMs - ptTime);
+                if (age <= 0.025) continue;
+                ctx.globalAlpha = age * alphaGain;
                 if (rotateTrail && rotAngle !== 0) {
                   ctx.save();
                   ctx.translate(px, py);
@@ -3883,8 +4093,13 @@ export class OsuReplayRenderer {
                 } else {
                   ctx.drawImage(trailImg, px - drawW * 0.5, py - drawH * 0.5, drawW, drawH);
                 }
+                stampCount++;
               }
             }
+          }
+
+          if (useLongTrail) {
+            ctx.restore();
           }
           ctx.globalAlpha = 1;
         } else {
@@ -3897,7 +4112,7 @@ export class OsuReplayRenderer {
             for (let i = 1; i < st.points.length; i++) {
               const a = st.points[i - 1];
               const b = st.points[i];
-              const age = 1 - (timeMs - b.time) / trailDurationMs;
+              const age = getTrailAlpha(timeMs - b.time);
               if (age <= 0.03) continue;
               ctx.globalAlpha = age * 0.54;
               ctx.lineWidth = Math.max(1, age * wBase);
@@ -3911,31 +4126,68 @@ export class OsuReplayRenderer {
         }
       } else if (pointers.length > 0) {
         const p = pointers[0];
-        const cx = this.osuToCanvasX(p.x);
-        const cy = this.osuToCanvasY(p.y);
         if (updateAutoTrail) {
           const prev = this.autoTrail[this.autoTrail.length - 1];
-          if (!prev || Math.hypot(cx - prev.x, cy - prev.y) > 3 || timeMs - prev.time > 14) {
-            this.autoTrail.push({ x: cx, y: cy, time: timeMs });
+          if (!prev || timeMs < prev.time || timeMs - prev.time > 200) {
+            this.autoTrail.length = 0;
+            this.autoTrail.push({ x: p.x, y: p.y, time: timeMs });
+          } else {
+            const dx = p.x - prev.x;
+            const dy = p.y - prev.y;
+            const distOsu = Math.hypot(dx, dy);
+            if (useLongTrail) {
+              // Exact danser-go osucursor.go dense distance-stepped interpolation
+              if (distOsu >= longStepOsu) {
+                const count = Math.min(80, Math.floor(distOsu / longStepOsu));
+                for (let k = 1; k <= count; k++) {
+                  const frac = (k * longStepOsu) / distOsu;
+                  this.autoTrail.push({
+                    x: prev.x + dx * frac,
+                    y: prev.y + dy * frac,
+                    time: prev.time + (timeMs - prev.time) * frac,
+                  });
+                }
+              }
+            } else if (distOsu > 1.5 || timeMs - prev.time > 14) {
+              this.autoTrail.push({ x: p.x, y: p.y, time: timeMs });
+            }
           }
+          const maxPts = useLongTrail ? Math.min(2048, longTrailLen) : 600;
           let dropCount = 0;
           while (dropCount < this.autoTrail.length && timeMs - this.autoTrail[dropCount].time > trailDurationMs) {
             dropCount++;
+          }
+          if (this.autoTrail.length - dropCount > maxPts) {
+            dropCount = this.autoTrail.length - maxPts;
           }
           if (dropCount > 0) this.autoTrail.splice(0, dropCount);
         }
 
         if (trailImg) {
-          const { w: tw, h: th } = this.getImageLogicalSize('cursortrail', trailImg);
-          const tScale = settings.cursorSize * autoCursorMult * (this.skin.config.cursorSize ?? 1) * this.scale * 1.45;
-          const drawW = tw * tScale;
-          const drawH = th * tScale;
+          const alphaGain = useLongTrail ? 0.62 : 0.7;
+          if (useLongTrail) {
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+          }
           for (let i = 0; i < this.autoTrail.length; i++) {
             const pt = this.autoTrail[i];
-            const age = 1 - (timeMs - pt.time) / trailDurationMs;
-            if (age <= 0.04) continue;
-            ctx.globalAlpha = age * 0.7;
-            ctx.drawImage(trailImg, pt.x - drawW * 0.5, pt.y - drawH * 0.5, drawW, drawH);
+            const age = getTrailAlpha(timeMs - pt.time);
+            if (age <= 0.025) continue;
+            const sx = this.osuToCanvasX(pt.x);
+            const sy = this.osuToCanvasY(pt.y);
+            ctx.globalAlpha = age * alphaGain;
+            if (rotateTrail && rotAngle !== 0) {
+              ctx.save();
+              ctx.translate(sx, sy);
+              ctx.rotate(rotAngle);
+              ctx.drawImage(trailImg, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+              ctx.restore();
+            } else {
+              ctx.drawImage(trailImg, sx - drawW * 0.5, sy - drawH * 0.5, drawW, drawH);
+            }
+          }
+          if (useLongTrail) {
+            ctx.restore();
           }
           ctx.globalAlpha = 1;
         } else if (this.autoTrail.length >= 2) {
@@ -3945,13 +4197,13 @@ export class OsuReplayRenderer {
           for (let i = 1; i < this.autoTrail.length; i++) {
             const a = this.autoTrail[i - 1];
             const b = this.autoTrail[i];
-            const age = 1 - (timeMs - b.time) / trailDurationMs;
+            const age = getTrailAlpha(timeMs - b.time);
             if (age <= 0.03) continue;
             ctx.globalAlpha = age * 0.52;
             ctx.lineWidth = Math.max(1, age * wBase);
             ctx.beginPath();
-            ctx.moveTo(a.x, a.y);
-            ctx.lineTo(b.x, b.y);
+            ctx.moveTo(this.osuToCanvasX(a.x), this.osuToCanvasY(a.y));
+            ctx.lineTo(this.osuToCanvasX(b.x), this.osuToCanvasY(b.y));
             ctx.stroke();
           }
           ctx.globalAlpha = 1;
@@ -4588,19 +4840,26 @@ export class OsuReplayRenderer {
             ctx.restore();
           }
 
-          // Bulge/explode animation on recent non-miss judgement (HUDHealthBar.kt: bulge 1.4->1.0 over 0.2s)
+          // Bulge/explode animation on recent non-miss judgement (HUDHealthBar.kt:144-156)
           let bulgeScale = 1;
+          let explodeScale = 1;
+          let explodeAlpha = 0;
           if (state.recentHitOffsets.length > 0 && state.recentHitOffsets[0].judgement !== 0) {
             const since = state.time - state.recentHitOffsets[0].time;
             if (since >= 0 && since < 200) {
               bulgeScale = 1 + 0.4 * (1 - since / 200);
+            }
+            if (since >= 0 && since < 120) {
+              const ep = since / 120;
+              explodeScale = 1 + (hpVal >= 0.5 ? 1.0 : 0.6) * ep;
+              explodeAlpha = 1 - ep;
             }
           }
 
           const tipKey =
             sbMarker
               ? 'scorebar-marker'
-              : hpVal < 0.25 && sbDanger2
+              : hpVal < 0.2 && sbDanger2
                 ? 'scorebar-kidanger2'
                 : hpVal < 0.5 && sbDanger
                   ? 'scorebar-kidanger'
@@ -4612,13 +4871,28 @@ export class OsuReplayRenderer {
             const dh = th * hudScale * elScale * bulgeScale;
             const tipX = bx + offX + fillW;
             const tipY = isNewStyle ? by + offY + fillTotalH * 0.5 : by + offY;
-            if (isNewStyle) {
+            const isAdditive = isNewStyle || hpVal >= 0.5;
+            if (isAdditive) {
               ctx.save();
               ctx.globalCompositeOperation = 'lighter';
               ctx.drawImage(tipImg, tipX - dw * 0.5, tipY - dh * 0.5, dw, dh);
+              if (explodeAlpha > 0.02) {
+                const ew = tw * hudScale * elScale * explodeScale;
+                const eh = th * hudScale * elScale * explodeScale;
+                ctx.globalAlpha = explodeAlpha;
+                ctx.drawImage(tipImg, tipX - ew * 0.5, tipY - eh * 0.5, ew, eh);
+              }
               ctx.restore();
             } else {
               ctx.drawImage(tipImg, tipX - dw * 0.5, tipY - dh * 0.5, dw, dh);
+              if (explodeAlpha > 0.02) {
+                const ew = tw * hudScale * elScale * explodeScale;
+                const eh = th * hudScale * elScale * explodeScale;
+                ctx.save();
+                ctx.globalAlpha = explodeAlpha;
+                ctx.drawImage(tipImg, tipX - ew * 0.5, tipY - eh * 0.5, ew, eh);
+                ctx.restore();
+              }
             }
           }
         } else {

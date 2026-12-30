@@ -270,6 +270,9 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
   const skinInputRef = useRef<HTMLInputElement | null>(null);
   const [failedCovers, setFailedCovers] = useState<Set<number>>(new Set());
   const [showBotPanel, setShowBotPanel] = useState(false);
+  const [showModOptions, setShowModOptions] = useState(false);
+  const [showExtraHud, setShowExtraHud] = useState(false);
+  const [showVisualFx, setShowVisualFx] = useState(false);
   const [botFramework, setBotFramework] = useState<'telegram' | 'discord' | 'rest' | 'json'>('telegram');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -309,7 +312,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
     props.renderJob.status === 'finalizing';
 
   return (
-    <aside className="flex flex-col h-full bg-[#0A080A] border-r border-[#241B21] overflow-hidden">
+    <aside className="flex flex-col h-full bg-[#0A080A] overflow-hidden">
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-5">
         {/* ================= MAPS TAB ================= */}
         {activeTab === 'maps' && (
@@ -1146,29 +1149,28 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 )}
               </div>
 
-              <div className="space-y-2.5">
+              <div className="space-y-3">
                 {MOD_GROUPS.map((grp) => (
-                  <div key={grp.title} className="space-y-1">
-                    <div className="text-[10px] font-medium uppercase tracking-wider text-[#9A8590]">
+                  <div key={grp.title} className="space-y-1.5">
+                    <div className="text-[11px] text-[#8E7F88]">
                       {grp.title}
                     </div>
                     <div className="grid grid-cols-5 gap-1.5">
                       {grp.items.map((m) => {
                         const active = settings.mods.includes(m.key);
-                        const configurable = CONFIGURABLE_MODS.has(m.key);
                         const iconUrl = getModIconUrl(m.key);
                         return (
                           <button
                             key={m.key}
                             type="button"
-                            title={configurable ? `${m.title} · есть настройки` : m.title}
+                            title={m.title}
                             aria-label={m.title}
                             aria-pressed={active}
                             onClick={() => toggleMod(m.key)}
-                            className={`relative h-10 rounded-md flex items-center justify-center border transition-colors cursor-pointer ${
+                            className={`h-10 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
                               active
-                                ? 'bg-[#F4A9C4]/18 border-[#F4A9C4] ring-1 ring-[#F4A9C4]/60'
-                                : 'bg-[#000000] border-[#241B21] hover:border-[#362731] opacity-75 hover:opacity-100'
+                                ? 'bg-[#F4A9C4]/20 ring-1 ring-[#F4A9C4]'
+                                : 'bg-[#120E11] hover:bg-[#1B151A] opacity-80 hover:opacity-100'
                             }`}
                           >
                             {iconUrl ? (
@@ -1176,8 +1178,8 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                                 src={iconUrl}
                                 alt={m.label}
                                 draggable={false}
-                                className={`w-8 h-8 object-contain select-none transition-transform ${
-                                  active ? 'scale-105' : 'grayscale-[25%]'
+                                className={`w-8 h-8 object-contain select-none ${
+                                  active ? '' : 'grayscale-[25%]'
                                 }`}
                               />
                             ) : (
@@ -1189,14 +1191,6 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                                 {m.label}
                               </span>
                             )}
-                            {configurable && (
-                              <span
-                                aria-hidden="true"
-                                className={`absolute top-1 right-1 w-1.5 h-1.5 rounded-full ${
-                                  active ? 'bg-[#F4A9C4]' : 'bg-[#F4A9C4]/60'
-                                }`}
-                              />
-                            )}
                           </button>
                         );
                       })}
@@ -1206,8 +1200,8 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
               </div>
 
               {settings.mods.includes('RV6') && (
-                <div className="flex items-center justify-between px-2.5 py-1.5 rounded bg-[#140D12] border border-[#362731] text-[11px] text-[#B6A3AD]">
-                  <span>Replay V6 (классический stacking / CS)</span>
+                <div className="flex items-center justify-between py-1.5 text-[12px] text-[#B6A3AD]">
+                  <span>Replay V6</span>
                   <button
                     type="button"
                     onClick={() => toggleMod('RV6')}
@@ -1218,25 +1212,27 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 </div>
               )}
 
-              {!settings.mods.some((m) => CONFIGURABLE_MODS.has(m)) && (
-                <div className="flex items-center gap-1.5 text-[10px] text-[#9A8590]">
-                  <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#F4A9C4]/70" />
-                  <span>Точка на моде — есть настраиваемые параметры</span>
-                </div>
-              )}
-
               {settings.mods.some((m) => CONFIGURABLE_MODS.has(m)) && (
-                <div className="rounded-md bg-[#000000] border border-[#241B21] p-3 space-y-3">
+                <div className="pt-3 border-t border-[#241B21] space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="text-[11px] font-medium text-[#F4A9C4]">Параметры активных модов</div>
+                    <button
+                      type="button"
+                      onClick={() => setShowModOptions((v) => !v)}
+                      className="flex items-center gap-1.5 text-[12px] font-medium text-[#F4A9C4] cursor-pointer"
+                    >
+                      <span>Параметры модов</span>
+                      {showModOptions ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    </button>
                     <button
                       type="button"
                       onClick={() => onUpdateSettings({ modSettings: { ...DEFAULT_MOD_SETTINGS } })}
-                      className="text-[10px] font-mono text-[#9A8590] hover:text-[#F4A9C4] cursor-pointer"
+                      className="text-[11px] text-[#8E7F88] hover:text-[#F4A9C4] cursor-pointer"
                     >
                       Сбросить
                     </button>
                   </div>
+                  {showModOptions && (
+                    <div className="space-y-3">
 
                   {settings.mods.includes('CS') && (
                     <div className="space-y-1.5">
@@ -1690,98 +1686,17 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       </div>
                     </div>
                   )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
 
-            <div className="pt-4 border-t border-[#241B21] space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-[#B6A3AD]">Расчёт кругов (CS)</span>
-                <div className="flex items-center gap-0.5 bg-[#000000] p-0.5 rounded-md border border-[#241B21]">
-                  {[
-                    { id: 'droid' as const, label: 'osu!droid' },
-                    { id: 'standard' as const, label: 'osu!std' },
-                  ].map((mode) => (
-                    <button
-                      key={mode.id}
-                      type="button"
-                      onClick={() => onUpdateSettings({ circleSizeMode: mode.id })}
-                      className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
-                        settings.circleSizeMode === mode.id
-                          ? 'bg-[#26161E] text-[#F4A9C4]'
-                          : 'text-[#9A8590] hover:text-[#FAF4F7]'
-                      }`}
-                    >
-                      {mode.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-[#B6A3AD]">Стиль спиннера</span>
-                <div className="flex items-center gap-0.5 bg-[#000000] p-0.5 rounded-md border border-[#241B21]">
-                  {[
-                    { id: 'modern' as const, label: 'Modern' },
-                    { id: 'classic' as const, label: 'Classic' },
-                  ].map((sp) => (
-                    <button
-                      key={sp.id}
-                      type="button"
-                      onClick={() => onUpdateSettings({ spinnerStyle: sp.id })}
-                      className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
-                        (settings.spinnerStyle ?? 'modern') === sp.id
-                          ? 'bg-[#26161E] text-[#F4A9C4]'
-                          : 'text-[#9A8590] hover:text-[#FAF4F7]'
-                      }`}
-                    >
-                      {sp.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="pt-4 border-t border-[#241B21] space-y-4">
+            {/* Core clean controls — calm & focused */}
+            <div className="pt-4 border-t border-[#241B21] space-y-3.5">
               <label className="block space-y-1.5">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#B6A3AD]">Размер поля (Playfield)</span>
-                  <span className="font-mono tabular-nums text-[#F4A9C4]">
-                    {Math.round(settings.playfieldSize * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.5}
-                  max={1.0}
-                  step={0.01}
-                  value={settings.playfieldSize}
-                  onChange={(e) => onUpdateSettings({ playfieldSize: Number(e.target.value) })}
-                  className="w-full"
-                />
-              </label>
-
-              <label className="block space-y-1.5">
-                <div className="flex justify-between text-xs">
-                  <span className="text-[#B6A3AD]">Позиция поля по вертикали</span>
-                  <span className="font-mono tabular-nums text-[#F4A9C4]">
-                    {Math.round(settings.playfieldVerticalPos * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.0}
-                  max={1.0}
-                  step={0.02}
-                  value={settings.playfieldVerticalPos}
-                  onChange={(e) => onUpdateSettings({ playfieldVerticalPos: Number(e.target.value) })}
-                  className="w-full"
-                />
-              </label>
-
-              <label className="block space-y-1.5">
-                <div className="flex justify-between text-xs">
-                  <span className="text-[#B6A3AD]">Затемнение фона</span>
+                  <span className="text-[#C8B8C1]">Затемнение фона</span>
                   <span className="font-mono tabular-nums text-[#F4A9C4]">
                     {Math.round(settings.backgroundDim * 100)}%
                   </span>
@@ -1793,13 +1708,31 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   step={0.05}
                   value={settings.backgroundDim}
                   onChange={(e) => onUpdateSettings({ backgroundDim: Number(e.target.value) })}
-                  className="w-full"
+                  className="w-full accent-[#F4A9C4]"
                 />
               </label>
 
               <label className="block space-y-1.5">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#B6A3AD]">Размер курсора</span>
+                  <span className="text-[#C8B8C1]">Размер поля</span>
+                  <span className="font-mono tabular-nums text-[#F4A9C4]">
+                    {Math.round(settings.playfieldSize * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={1.0}
+                  step={0.01}
+                  value={settings.playfieldSize}
+                  onChange={(e) => onUpdateSettings({ playfieldSize: Number(e.target.value) })}
+                  className="w-full accent-[#F4A9C4]"
+                />
+              </label>
+
+              <label className="block space-y-1.5">
+                <div className="flex justify-between text-xs">
+                  <span className="text-[#C8B8C1]">Размер курсора</span>
                   <span className="font-mono tabular-nums text-[#F4A9C4]">
                     {settings.cursorSize.toFixed(2)}x
                   </span>
@@ -1811,13 +1744,13 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   step={0.05}
                   value={settings.cursorSize}
                   onChange={(e) => onUpdateSettings({ cursorSize: Number(e.target.value) })}
-                  className="w-full"
+                  className="w-full accent-[#F4A9C4]"
                 />
               </label>
 
               <label className="block space-y-1.5">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#B6A3AD]">Длина шлейфа</span>
+                  <span className="text-[#C8B8C1]">Длина шлейфа</span>
                   <span className="font-mono tabular-nums text-[#F4A9C4]">
                     {settings.cursorTrailLength}
                   </span>
@@ -1829,120 +1762,73 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   step={2}
                   value={settings.cursorTrailLength}
                   onChange={(e) => onUpdateSettings({ cursorTrailLength: Number(e.target.value) })}
-                  className="w-full"
+                  className="w-full accent-[#F4A9C4]"
                 />
               </label>
+
+              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                <span>Long Trail (danser-go)</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.longTrailEnabled)}
+                  onChange={(e) => onUpdateSettings({ longTrailEnabled: e.target.checked })}
+                  className="w-4 h-4 accent-[#F4A9C4] rounded"
+                />
+              </label>
+
+              {settings.longTrailEnabled && (
+                <div className="space-y-2.5 pt-0.5">
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-[#8E7F88]">Длина Long Trail</span>
+                      <span className="font-mono tabular-nums text-[#F4A9C4]">
+                        {settings.longTrailLength ?? 2048}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={256}
+                      max={8192}
+                      step={256}
+                      value={settings.longTrailLength ?? 2048}
+                      onChange={(e) => onUpdateSettings({ longTrailLength: Number(e.target.value) })}
+                      className="w-full accent-[#F4A9C4]"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-[#8E7F88]">Плотность Long Trail</span>
+                      <span className="font-mono tabular-nums text-[#F4A9C4]">
+                        {(settings.longTrailDensity ?? 1.0).toFixed(1)}x
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.2}
+                      max={3.0}
+                      step={0.1}
+                      value={settings.longTrailDensity ?? 1.0}
+                      onChange={(e) => onUpdateSettings({ longTrailDensity: Number(e.target.value) })}
+                      className="w-full accent-[#F4A9C4]"
+                    />
+                  </label>
+                </div>
+              )}
             </div>
 
-            <div className="pt-4 border-t border-[#241B21] space-y-2.5">
-              <div className="text-xs font-medium text-[#B6A3AD]">Элементы GameScene</div>
+            <div className="pt-4 border-t border-[#241B21] space-y-1.5">
               {(
                 [
-                  {
-                    key: 'showPlayfieldBorder',
-                    label: 'Рамка поля при уменьшении',
-                    checked: settings.showPlayfieldBorder,
-                  },
-                  {
-                    key: 'showSliderEndCircles',
-                    label: 'Концы слайдеров (Slider End Circle)',
-                    checked: settings.showSliderEndCircles,
-                  },
-                  {
-                    key: 'showComboNumbers',
-                    label: 'Номера на кругах (Combo Numbers)',
-                    checked: settings.showComboNumbers,
-                  },
-                  {
-                    key: 'includeIntro',
-                    label: 'Интро перед картой',
-                    checked: settings.includeIntro,
-                  },
-                  {
-                    key: 'includeOutro',
-                    label: 'Оутро с результатами',
-                    checked: settings.includeOutro,
-                  },
-                  {
-                    key: 'showHud',
-                    label: 'HUD (счёт, HP, ранг, комбо)',
-                    checked: settings.showHud,
-                  },
-                  {
-                    key: 'showKeyOverlay',
-                    label: 'Оверлей нажатий (K1 / K2)',
-                    checked: settings.showKeyOverlay,
-                  },
-                  {
-                    key: 'showHitErrorBar',
-                    label: 'Линейка точности (Hit Error)',
-                    checked: settings.showHitErrorBar,
-                  },
-                  {
-                    key: 'showUrCounter',
-                    label: 'Счётчики UR и Avg Offset',
-                    checked: settings.showUrCounter !== false,
-                  },
-                  {
-                    key: 'showPpCounter',
-                    label: 'Счётчик PP',
-                    checked: Boolean(settings.showPpCounter),
-                  },
-                  {
-                    key: 'showHitCounters',
-                    label: 'Счётчики оценок (300/100/50/X)',
-                    checked: Boolean(settings.showHitCounters),
-                  },
-                  {
-                    key: 'showSpeedCounters',
-                    label: 'Счётчики BPM / NPS / TPS',
-                    checked: Boolean(settings.showSpeedCounters),
-                  },
-                  {
-                    key: 'showColorHitErrorMeter',
-                    label: 'Цветная линейка ошибок',
-                    checked: Boolean(settings.showColorHitErrorMeter),
-                  },
-                  {
-                    key: 'showAimErrorMeter',
-                    label: 'Радар точности прицела (Aim)',
-                    checked: Boolean(settings.showAimErrorMeter),
-                  },
-                  {
-                    key: 'showLinearProgress',
-                    label: 'Линейный прогресс песни',
-                    checked: Boolean(settings.showLinearProgress),
-                  },
-                  {
-                    key: 'showLeaderboard',
-                    label: 'Таблица рекордов (HUD)',
-                    checked: Boolean(settings.showLeaderboard),
-                  },
-                  {
-                    key: 'showStrainOverlay',
-                    label: 'График сложности (Strain)',
-                    checked: settings.showStrainOverlay !== false,
-                  },
-                  {
-                    key: 'showFollowPoints',
-                    label: 'Направляющие точки',
-                    checked: settings.showFollowPoints,
-                  },
-                  {
-                    key: 'showHitBursts',
-                    label: 'Оценки 300 / 100 / 50 / X',
-                    checked: settings.showHitBursts,
-                  },
-                  {
-                    key: 'snakingSliders',
-                    label: 'Выдвижение слайдеров',
-                    checked: settings.snakingSliders,
-                  },
+                  { key: 'showHud', label: 'HUD', checked: settings.showHud },
+                  { key: 'includeIntro', label: 'Интро', checked: settings.includeIntro },
+                  { key: 'includeOutro', label: 'Оутро', checked: settings.includeOutro },
+                  { key: 'showHitBursts', label: 'Оценки 300 / 100 / 50 / X', checked: settings.showHitBursts },
+                  { key: 'showFollowPoints', label: 'Направляющие точки', checked: settings.showFollowPoints },
                 ] as Array<{ key: keyof RenderSettings; label: string; checked: boolean }>
               ).map((item) => (
                 <label
                   key={item.key}
-                  className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer"
+                  className="flex items-center justify-between gap-3 py-1.5 text-xs text-[#FAF4F7] cursor-pointer"
                 >
                   <span>{item.label}</span>
                   <input
@@ -1955,307 +1841,306 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
               ))}
             </div>
 
-            <div className="pt-4 border-t border-[#241B21] space-y-3">
-              <div className="text-xs font-medium text-[#B6A3AD]">Эффекты osu!droid+ & Danser</div>
+            {/* Collapsible secondary HUD & gameplay controls */}
+            <div className="pt-3 border-t border-[#241B21]">
+              <button
+                type="button"
+                onClick={() => setShowExtraHud((v) => !v)}
+                className="w-full flex items-center justify-between py-1 text-xs text-[#9A8590] hover:text-[#FAF4F7] cursor-pointer"
+              >
+                <span>Элементы HUD и игры</span>
+                {showExtraHud ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+              {showExtraHud && (
+                <div className="mt-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-[#9A8590]">Расчёт кругов (CS)</span>
+                    <div className="flex items-center gap-0.5 bg-[#120E11] p-0.5 rounded-md">
+                      {[
+                        { id: 'droid' as const, label: 'osu!droid' },
+                        { id: 'standard' as const, label: 'osu!std' },
+                      ].map((mode) => (
+                        <button
+                          key={mode.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ circleSizeMode: mode.id })}
+                          className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
+                            settings.circleSizeMode === mode.id
+                              ? 'bg-[#251C22] text-[#F4A9C4]'
+                              : 'text-[#9A8590] hover:text-[#FAF4F7]'
+                          }`}
+                        >
+                          {mode.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-[#B6A3AD]">Экран паузы (Break)</span>
-                <div className="flex items-center gap-0.5 bg-[#000000] p-0.5 rounded-md border border-[#241B21]">
-                  {[
-                    { id: 'lazer' as const, label: 'osu!lazer' },
-                    { id: 'classic' as const, label: 'Classic' },
-                  ].map((br) => (
-                    <button
-                      key={br.id}
-                      type="button"
-                      onClick={() => onUpdateSettings({ breakOverlayStyle: br.id })}
-                      className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
-                        (settings.breakOverlayStyle ?? 'lazer') === br.id
-                          ? 'bg-[#26161E] text-[#F4A9C4]'
-                          : 'text-[#9A8590] hover:text-[#FAF4F7]'
-                      }`}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-[#9A8590]">Стиль спиннера</span>
+                    <div className="flex items-center gap-0.5 bg-[#120E11] p-0.5 rounded-md">
+                      {[
+                        { id: 'modern' as const, label: 'Modern' },
+                        { id: 'classic' as const, label: 'Classic' },
+                      ].map((sp) => (
+                        <button
+                          key={sp.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ spinnerStyle: sp.id })}
+                          className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
+                            (settings.spinnerStyle ?? 'modern') === sp.id
+                              ? 'bg-[#251C22] text-[#F4A9C4]'
+                              : 'text-[#9A8590] hover:text-[#FAF4F7]'
+                          }`}
+                        >
+                          {sp.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[#9A8590]">Позиция поля по вертикали</span>
+                      <span className="font-mono tabular-nums text-[#F4A9C4]">
+                        {Math.round(settings.playfieldVerticalPos * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.0}
+                      max={1.0}
+                      step={0.02}
+                      value={settings.playfieldVerticalPos}
+                      onChange={(e) => onUpdateSettings({ playfieldVerticalPos: Number(e.target.value) })}
+                      className="w-full accent-[#F4A9C4]"
+                    />
+                  </label>
+
+                  {(
+                    [
+                      { key: 'showPlayfieldBorder', label: 'Рамка поля', checked: settings.showPlayfieldBorder },
+                      { key: 'showSliderEndCircles', label: 'Концы слайдеров', checked: settings.showSliderEndCircles },
+                      { key: 'showComboNumbers', label: 'Номера на кругах', checked: settings.showComboNumbers },
+                      { key: 'snakingSliders', label: 'Выдвижение слайдеров', checked: settings.snakingSliders },
+                      { key: 'showKeyOverlay', label: 'Клавиши K1 / K2', checked: settings.showKeyOverlay },
+                      { key: 'showHitErrorBar', label: 'Линейка точности', checked: settings.showHitErrorBar },
+                      { key: 'showUrCounter', label: 'UR и средний оффсет', checked: settings.showUrCounter !== false },
+                      { key: 'showPpCounter', label: 'Счётчик PP', checked: Boolean(settings.showPpCounter) },
+                      { key: 'showHitCounters', label: 'Счётчики 300/100/50/X', checked: Boolean(settings.showHitCounters) },
+                      { key: 'showSpeedCounters', label: 'BPM / NPS / TPS', checked: Boolean(settings.showSpeedCounters) },
+                      { key: 'showColorHitErrorMeter', label: 'Цветная линейка ошибок', checked: Boolean(settings.showColorHitErrorMeter) },
+                      { key: 'showAimErrorMeter', label: 'Радар прицела', checked: Boolean(settings.showAimErrorMeter) },
+                      { key: 'showLinearProgress', label: 'Нижний прогресс песни', checked: Boolean(settings.showLinearProgress) },
+                      { key: 'showLeaderboard', label: 'Мини-таблица рекордов', checked: Boolean(settings.showLeaderboard) },
+                      { key: 'showStrainOverlay', label: 'График сложности', checked: settings.showStrainOverlay !== false },
+                    ] as Array<{ key: keyof RenderSettings; label: string; checked: boolean }>
+                  ).map((item) => (
+                    <label
+                      key={item.key}
+                      className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer"
                     >
-                      {br.label}
-                    </button>
+                      <span>{item.label}</span>
+                      <input
+                        type="checkbox"
+                        checked={item.checked}
+                        onChange={(e) => onUpdateSettings({ [item.key]: e.target.checked })}
+                        className="w-4 h-4 accent-[#F4A9C4] rounded"
+                      />
+                    </label>
                   ))}
                 </div>
-              </div>
+              )}
+            </div>
 
-              <label className="block space-y-1">
-                <span className="text-[11px] text-[#B6A3AD]">Траектория Autoplay (Danser)</span>
-                <select
-                  value={settings.autoPlayStyle ?? 'linear'}
-                  onChange={(e) =>
-                    onUpdateSettings({ autoPlayStyle: e.target.value as AutoPlayStyle })
-                  }
-                  className="w-full h-8 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] focus:outline-none focus:border-[#F4A9C4]"
-                >
-                  <option value="linear">Linear — классический Auto</option>
-                  <option value="flower">Flower — лепестки Безье</option>
-                  <option value="circular">Circular — плавные дуги</option>
-                  <option value="axis">Axis — угловые сдвиги</option>
-                  <option value="momentum">Momentum — инерция кубиков</option>
-                  <option value="pippi">Pippi — орбиты вокруг кругов</option>
-                </select>
-              </label>
+            {/* Collapsible visual effects & autoplay */}
+            <div className="pt-3 border-t border-[#241B21]">
+              <button
+                type="button"
+                onClick={() => setShowVisualFx((v) => !v)}
+                className="w-full flex items-center justify-between py-1 text-xs text-[#9A8590] hover:text-[#FAF4F7] cursor-pointer"
+              >
+                <span>Эффекты и автоплей</span>
+                {showVisualFx ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+              {showVisualFx && (
+                <div className="mt-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-[#9A8590]">Экран паузы</span>
+                    <div className="flex items-center gap-0.5 bg-[#120E11] p-0.5 rounded-md">
+                      {[
+                        { id: 'lazer' as const, label: 'lazer' },
+                        { id: 'classic' as const, label: 'Classic' },
+                      ].map((br) => (
+                        <button
+                          key={br.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ breakOverlayStyle: br.id })}
+                          className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
+                            (settings.breakOverlayStyle ?? 'lazer') === br.id
+                              ? 'bg-[#251C22] text-[#F4A9C4]'
+                              : 'text-[#9A8590] hover:text-[#FAF4F7]'
+                          }`}
+                        >
+                          {br.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-              <label className="block space-y-1.5">
-                <div className="flex justify-between text-xs">
-                  <span className="text-[#B6A3AD]">Калейдоскоп (Mandala)</span>
-                  <span className="font-mono tabular-nums text-[#F4A9C4]">
-                    {(settings.mandalaMirrors ?? 0) >= 2
-                      ? `${settings.mandalaMirrors}x`
-                      : 'Выкл'}
-                  </span>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[#9A8590]">Траектория Autoplay</span>
+                    <select
+                      value={settings.autoPlayStyle ?? 'spline'}
+                      onChange={(e) => onUpdateSettings({ autoPlayStyle: e.target.value as AutoPlayStyle })}
+                      className="w-full h-8 px-2.5 rounded-md bg-[#120E11] text-xs font-mono text-[#FAF4F7] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#F4A9C4]"
+                    >
+                      <option value="spline">Spline (по умолчанию)</option>
+                      <option value="flower">Flower (AngleOffset)</option>
+                      <option value="momentum">Momentum</option>
+                      <option value="bezier">Bezier</option>
+                      <option value="circular">Circular (HalfCircle)</option>
+                      <option value="linear">Linear</option>
+                      <option value="axis">Axis</option>
+                      <option value="aggressive">Aggressive</option>
+                      <option value="exgon">ExGon</option>
+                      <option value="pippi">Pippi</option>
+                    </select>
+                  </label>
+
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[#9A8590]">Калейдоскоп</span>
+                      <span className="font-mono tabular-nums text-[#F4A9C4]">
+                        {(settings.mandalaMirrors ?? 0) >= 2 ? `${settings.mandalaMirrors}x` : 'Выкл'}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={8}
+                      step={1}
+                      value={settings.mandalaMirrors ?? 0}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        onUpdateSettings({ mandalaMirrors: v === 1 ? 2 : v });
+                      }}
+                      className="w-full accent-[#F4A9C4]"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                    <span>Размытие фона</span>
+                    <input type="checkbox" checked={Boolean(settings.backgroundBlur)} onChange={(e) => onUpdateSettings({ backgroundBlur: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                    <span>Параллакс фона</span>
+                    <input type="checkbox" checked={settings.parallaxEnabled !== false} onChange={(e) => onUpdateSettings({ parallaxEnabled: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                  </label>
+
+                  {settings.parallaxEnabled !== false && (
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-[#8E7F88]">Сила параллакса</span>
+                        <span className="font-mono tabular-nums text-[#F4A9C4]">{Math.round((settings.parallaxStrength ?? 0.35) * 100)}%</span>
+                      </div>
+                      <input type="range" min={0.05} max={1.0} step={0.05} value={settings.parallaxStrength ?? 0.35} onChange={(e) => onUpdateSettings({ parallaxStrength: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
+                    </label>
+                  )}
+
+                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                    <span>Треугольники фона</span>
+                    <input type="checkbox" checked={settings.trianglesEnabled !== false} onChange={(e) => onUpdateSettings({ trianglesEnabled: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                  </label>
+
+                  {settings.trianglesEnabled !== false && (
+                    <div className="space-y-2">
+                      <label className="block space-y-1">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-[#8E7F88]">Плотность</span>
+                          <span className="font-mono tabular-nums text-[#F4A9C4]">{(settings.triangleDensity ?? 1.0).toFixed(1)}x</span>
+                        </div>
+                        <input type="range" min={0.3} max={2.5} step={0.1} value={settings.triangleDensity ?? 1.0} onChange={(e) => onUpdateSettings({ triangleDensity: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
+                      </label>
+                      <label className="block space-y-1">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-[#8E7F88]">Размер</span>
+                          <span className="font-mono tabular-nums text-[#F4A9C4]">{(settings.triangleScale ?? 1.0).toFixed(1)}x</span>
+                        </div>
+                        <input type="range" min={0.4} max={2.2} step={0.1} value={settings.triangleScale ?? 1.0} onChange={(e) => onUpdateSettings({ triangleScale: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
+                      </label>
+                      <label className="block space-y-1">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-[#8E7F88]">Скорость</span>
+                          <span className="font-mono tabular-nums text-[#F4A9C4]">{(settings.triangleSpeed ?? 1.0).toFixed(1)}x</span>
+                        </div>
+                        <input type="range" min={0.3} max={2.5} step={0.1} value={settings.triangleSpeed ?? 1.0} onChange={(e) => onUpdateSettings({ triangleSpeed: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
+                      </label>
+                    </div>
+                  )}
+
+                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                    <span>Вспышка Kiai</span>
+                    <input type="checkbox" checked={settings.kiaiFlash !== false} onChange={(e) => onUpdateSettings({ kiaiFlash: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                  </label>
+
+                  {settings.kiaiFlash !== false && (
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-[#8E7F88]">Яркость Kiai</span>
+                        <span className="font-mono tabular-nums text-[#F4A9C4]">{Math.round((settings.kiaiFlashBrightness ?? 0.2) * 100)}%</span>
+                      </div>
+                      <input type="range" min={0.05} max={0.6} step={0.05} value={settings.kiaiFlashBrightness ?? 0.2} onChange={(e) => onUpdateSettings({ kiaiFlashBrightness: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
+                    </label>
+                  )}
+
+                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                    <span>Искры Kiai</span>
+                    <input type="checkbox" checked={settings.kiaiParticles !== false} onChange={(e) => onUpdateSettings({ kiaiParticles: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                    <span>Пульсация кругов</span>
+                    <input type="checkbox" checked={settings.hitCirclePulse !== false} onChange={(e) => onUpdateSettings({ hitCirclePulse: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                    <span>Свечение (Bloom)</span>
+                    <input type="checkbox" checked={Boolean(settings.shaderEffects)} onChange={(e) => onUpdateSettings({ shaderEffects: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                  </label>
+
+                  {settings.shaderEffects && (
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-[#8E7F88]">Сила Bloom</span>
+                        <span className="font-mono tabular-nums text-[#F4A9C4]">{Math.round((settings.bloomIntensity ?? 0.08) * 100)}%</span>
+                      </div>
+                      <input type="range" min={0.02} max={0.25} step={0.01} value={settings.bloomIntensity ?? 0.08} onChange={(e) => onUpdateSettings({ bloomIntensity: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
+                    </label>
+                  )}
+
+                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                    <span>Растяжение курсора</span>
+                    <input type="checkbox" checked={settings.cursorSquashStretch !== false} onChange={(e) => onUpdateSettings({ cursorSquashStretch: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                    <span>Шлейф размытия курсора</span>
+                    <input type="checkbox" checked={Boolean(settings.cursorDirectionalBlur)} onChange={(e) => onUpdateSettings({ cursorDirectionalBlur: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                    <span>Волна клика</span>
+                    <input type="checkbox" checked={Boolean(settings.cursorRipple)} onChange={(e) => onUpdateSettings({ cursorRipple: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                    <span>Авторазмер курсора от CS</span>
+                    <input type="checkbox" checked={Boolean(settings.automaticCursorSizing)} onChange={(e) => onUpdateSettings({ automaticCursorSizing: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                  </label>
                 </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={8}
-                  step={1}
-                  value={settings.mandalaMirrors ?? 0}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    onUpdateSettings({ mandalaMirrors: v === 1 ? 2 : v });
-                  }}
-                  className="w-full"
-                />
-              </label>
-
-              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
-                <span>Размытие фона</span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.backgroundBlur)}
-                  onChange={(e) => onUpdateSettings({ backgroundBlur: e.target.checked })}
-                  className="w-4 h-4 accent-[#F4A9C4] rounded"
-                />
-              </label>
-
-              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
-                <span>Параллакс фона по курсору</span>
-                <input
-                  type="checkbox"
-                  checked={settings.parallaxEnabled !== false}
-                  onChange={(e) => onUpdateSettings({ parallaxEnabled: e.target.checked })}
-                  className="w-4 h-4 accent-[#F4A9C4] rounded"
-                />
-              </label>
-              {settings.parallaxEnabled !== false && (
-                <label className="block space-y-1 pl-2 border-l border-[#241B21]">
-                  <div className="flex justify-between text-[11px]">
-                    <span className="text-[#B6A3AD]">Сила параллакса</span>
-                    <span className="font-mono tabular-nums text-[#F4A9C4]">
-                      {Math.round((settings.parallaxStrength ?? 0.35) * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.05}
-                    max={1.0}
-                    step={0.05}
-                    value={settings.parallaxStrength ?? 0.35}
-                    onChange={(e) =>
-                      onUpdateSettings({ parallaxStrength: Number(e.target.value) })
-                    }
-                    className="w-full"
-                  />
-                </label>
               )}
-
-              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
-                <span>Треугольники фона (Danser)</span>
-                <input
-                  type="checkbox"
-                  checked={settings.trianglesEnabled !== false}
-                  onChange={(e) => onUpdateSettings({ trianglesEnabled: e.target.checked })}
-                  className="w-4 h-4 accent-[#F4A9C4] rounded"
-                />
-              </label>
-              {settings.trianglesEnabled !== false && (
-                <div className="space-y-2 pl-2 border-l border-[#241B21]">
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px]">
-                      <span className="text-[#B6A3AD]">Плотность треугольников</span>
-                      <span className="font-mono tabular-nums text-[#F4A9C4]">
-                        {(settings.triangleDensity ?? 1.0).toFixed(1)}x
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.3}
-                      max={2.5}
-                      step={0.1}
-                      value={settings.triangleDensity ?? 1.0}
-                      onChange={(e) =>
-                        onUpdateSettings({ triangleDensity: Number(e.target.value) })
-                      }
-                      className="w-full"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px]">
-                      <span className="text-[#B6A3AD]">Размер треугольников</span>
-                      <span className="font-mono tabular-nums text-[#F4A9C4]">
-                        {(settings.triangleScale ?? 1.0).toFixed(1)}x
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.4}
-                      max={2.2}
-                      step={0.1}
-                      value={settings.triangleScale ?? 1.0}
-                      onChange={(e) =>
-                        onUpdateSettings({ triangleScale: Number(e.target.value) })
-                      }
-                      className="w-full"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px]">
-                      <span className="text-[#B6A3AD]">Скорость треугольников</span>
-                      <span className="font-mono tabular-nums text-[#F4A9C4]">
-                        {(settings.triangleSpeed ?? 1.0).toFixed(1)}x
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.3}
-                      max={2.5}
-                      step={0.1}
-                      value={settings.triangleSpeed ?? 1.0}
-                      onChange={(e) =>
-                        onUpdateSettings({ triangleSpeed: Number(e.target.value) })
-                      }
-                      className="w-full"
-                    />
-                  </label>
-                </div>
-              )}
-
-              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
-                <span>Вспышка при Kiai</span>
-                <input
-                  type="checkbox"
-                  checked={settings.kiaiFlash !== false}
-                  onChange={(e) => onUpdateSettings({ kiaiFlash: e.target.checked })}
-                  className="w-4 h-4 accent-[#F4A9C4] rounded"
-                />
-              </label>
-              {settings.kiaiFlash !== false && (
-                <label className="block space-y-1 pl-2 border-l border-[#241B21]">
-                  <div className="flex justify-between text-[11px]">
-                    <span className="text-[#B6A3AD]">Яркость вспышки Kiai</span>
-                    <span className="font-mono tabular-nums text-[#F4A9C4]">
-                      {Math.round((settings.kiaiFlashBrightness ?? 0.2) * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.05}
-                    max={0.6}
-                    step={0.05}
-                    value={settings.kiaiFlashBrightness ?? 0.2}
-                    onChange={(e) =>
-                      onUpdateSettings({ kiaiFlashBrightness: Number(e.target.value) })
-                    }
-                    className="w-full"
-                  />
-                </label>
-              )}
-
-              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
-                <span>Звёздные искры Kiai</span>
-                <input
-                  type="checkbox"
-                  checked={settings.kiaiParticles !== false}
-                  onChange={(e) => onUpdateSettings({ kiaiParticles: e.target.checked })}
-                  className="w-4 h-4 accent-[#F4A9C4] rounded"
-                />
-              </label>
-
-              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
-                <span>Пульсация кругов под бит Kiai</span>
-                <input
-                  type="checkbox"
-                  checked={settings.hitCirclePulse !== false}
-                  onChange={(e) => onUpdateSettings({ hitCirclePulse: e.target.checked })}
-                  className="w-4 h-4 accent-[#F4A9C4] rounded"
-                />
-              </label>
-
-              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
-                <span>Свечение объектов (Bloom)</span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.shaderEffects)}
-                  onChange={(e) => onUpdateSettings({ shaderEffects: e.target.checked })}
-                  className="w-4 h-4 accent-[#F4A9C4] rounded"
-                />
-              </label>
-              {settings.shaderEffects && (
-                <label className="block space-y-1 pl-2 border-l border-[#241B21]">
-                  <div className="flex justify-between text-[11px]">
-                    <span className="text-[#B6A3AD]">Интенсивность Bloom</span>
-                    <span className="font-mono tabular-nums text-[#F4A9C4]">
-                      {Math.round((settings.bloomIntensity ?? 0.08) * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    aria-label="Интенсивность Bloom"
-                    min={0.02}
-                    max={0.25}
-                    step={0.01}
-                    value={settings.bloomIntensity ?? 0.08}
-                    onChange={(e) =>
-                      onUpdateSettings({ bloomIntensity: Number(e.target.value) })
-                    }
-                    className="w-full"
-                  />
-                </label>
-              )}
-
-              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
-                <span>Растяжение курсора по скорости</span>
-                <input
-                  type="checkbox"
-                  checked={settings.cursorSquashStretch !== false}
-                  onChange={(e) => onUpdateSettings({ cursorSquashStretch: e.target.checked })}
-                  className="w-4 h-4 accent-[#F4A9C4] rounded"
-                />
-              </label>
-
-              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
-                <span>Шлейф размытия курсора (Motion Blur)</span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.cursorDirectionalBlur)}
-                  onChange={(e) => onUpdateSettings({ cursorDirectionalBlur: e.target.checked })}
-                  className="w-4 h-4 accent-[#F4A9C4] rounded"
-                />
-              </label>
-
-              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
-                <span>Волна клика курсора (кольцо скина)</span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.cursorRipple)}
-                  onChange={(e) => onUpdateSettings({ cursorRipple: e.target.checked })}
-                  className="w-4 h-4 accent-[#F4A9C4] rounded"
-                />
-              </label>
-
-              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
-                <span>Авторазмер курсора от CS карты</span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.automaticCursorSizing)}
-                  onChange={(e) => onUpdateSettings({ automaticCursorSizing: e.target.checked })}
-                  className="w-4 h-4 accent-[#F4A9C4] rounded"
-                />
-              </label>
             </div>
           </>
         )}
@@ -2718,11 +2603,20 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 if (!settings.showHud) p.set('hud', '0');
                 if (settings.showPpCounter) p.set('pp', '1');
                 if (settings.showLeaderboard) p.set('leaderboard', '1');
-                if (settings.autoPlayStyle && settings.autoPlayStyle !== 'linear') {
+                if (settings.autoPlayStyle && settings.autoPlayStyle !== 'spline') {
                   p.set('dance', settings.autoPlayStyle);
                 }
                 if ((settings.mandalaMirrors ?? 0) > 0) {
                   p.set('mandala', String(settings.mandalaMirrors));
+                }
+                if (settings.longTrailEnabled) {
+                  p.set('longTrail', '1');
+                  if ((settings.longTrailLength ?? 2048) !== 2048) {
+                    p.set('longTrailLength', String(settings.longTrailLength));
+                  }
+                  if ((settings.longTrailDensity ?? 1.0) !== 1.0) {
+                    p.set('longTrailDensity', String(settings.longTrailDensity));
+                  }
                 }
                 if (settings.shaderEffects) p.set('bloom', '1');
                 if (settings.backgroundBlur) p.set('blur', '1');
@@ -2757,8 +2651,11 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   showUrCounter: settings.showUrCounter,
                   showPpCounter: settings.showPpCounter,
                   showLeaderboard: settings.showLeaderboard,
-                  autoPlayStyle: settings.autoPlayStyle ?? 'linear',
+                  autoPlayStyle: settings.autoPlayStyle ?? 'spline',
                   mandalaMirrors: settings.mandalaMirrors ?? 0,
+                  longTrailEnabled: Boolean(settings.longTrailEnabled),
+                  longTrailLength: settings.longTrailLength ?? 2048,
+                  longTrailDensity: settings.longTrailDensity ?? 1.0,
                   shaderEffects: Boolean(settings.shaderEffects),
                   backgroundBlur: Boolean(settings.backgroundBlur),
                   backgroundDim: settings.backgroundDim,
