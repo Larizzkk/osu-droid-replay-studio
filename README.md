@@ -56,7 +56,7 @@ Copy `.env.example` to `.env` and adjust:
 
 ## GitHub Pages
 
-`.github/workflows/pages.yml` installs dependencies with Bun, type-checks, builds the frontend, and deploys `dist/` to GitHub Pages on every push to `main`. The deployed site is the client half of the app: local replays, beatmaps, skins, preview, and video export all work without a server. Beatmap search, osu!droid profiles and leaderboards, official asset downloads, and the bot API need the Express server.
+`.github/workflows/pages.yml` installs dependencies with Bun, type-checks, builds the frontend, and deploys `dist/` to GitHub Pages on every push to `main`. The deployed site is the client half of the app: local replays, beatmaps, skins, preview, and video export all work without a server, and beatmap search, .osz downloads, and the official osu!droid skin fall back to the mirrors and GitHub directly when `/api/health` does not answer. osu!droid profiles, leaderboards, replay fetching, battle, and the bot API need the Express server.
 
 The workflow sets `BASE_PATH=/osu-droid-replay-studio/` so Vite emits correct asset URLs for the project page. Update it if the repository is renamed.
 
@@ -64,7 +64,9 @@ The workflow sets `BASE_PATH=/osu-droid-replay-studio/` so Vite emits correct as
 
 ```
 server.ts          Express API: mirror proxy, osu!droid API v2 proxy, asset proxy, bot endpoints
+shared/            beatmap mirror search and normalization used by the server and the client
 src/engine/        replay and beatmap parsers, canvas renderer, audio, skins, video export
+src/lib/           backend detection and direct-to-mirror fallbacks for the static build
 src/components/    left panel (maps, replay, skins, settings, export), battle panel, timeline
 src/App.tsx        application state and the preview canvas
 public/            bundled osu!droid ranking textures and mod icons
