@@ -247,7 +247,7 @@ function normalizeMirrorSet(raw: Record<string, unknown>, mirrorName: string): N
   const userObj = raw.user && typeof raw.user === 'object' ? (raw.user as Record<string, unknown>) : undefined;
   return {
     id,
-    title: pickCleanStr(raw.title, raw.Title, raw.title_unicode, raw.name) || `Карта #${id}`,
+    title: pickCleanStr(raw.title, raw.Title, raw.title_unicode, raw.name) || `Beatmap #${id}`,
     artist: pickCleanStr(raw.artist, raw.Artist, raw.artist_unicode) || '-',
     creator: pickCleanStr(raw.creator, raw.Creator, raw.creator_name, raw.author, userObj?.username) || '-',
     status,
@@ -417,7 +417,7 @@ app.get('/api/maps/search', async (req, res) => {
   }
 
   res.status(502).json({
-    error: 'Не удалось подключиться к зеркалам карт. Попробуй позже или загрузи .osz/.osu вручную.',
+    error: 'Could not reach the beatmap mirrors. Try again later or upload the .osz/.osu manually.',
     errors,
     results: [],
   });
@@ -547,7 +547,7 @@ async function lookupBeatmapInternal(params: {
             result: {
               beatmapset: fullSet ?? {
                 id: setId,
-                title: pickCleanStr(setObj?.title, obj.title) || `Карта #${setId}`,
+                title: pickCleanStr(setObj?.title, obj.title) || `Beatmap #${setId}`,
                 artist: pickCleanStr(setObj?.artist, obj.artist) || '-',
                 creator: pickCleanStr(setObj?.creator, obj.creator) || '-',
                 status: pickCleanStr(setObj?.status, obj.status) || 'pending',
@@ -607,7 +607,7 @@ async function lookupBeatmapInternal(params: {
             result: {
               beatmapset: fullSet ?? {
                 id: setId,
-                title: pickCleanStr(setObj?.title, obj.title) || `Карта #${setId}`,
+                title: pickCleanStr(setObj?.title, obj.title) || `Beatmap #${setId}`,
                 artist: pickCleanStr(setObj?.artist, obj.artist) || '-',
                 creator: pickCleanStr(setObj?.creator, obj.creator) || '-',
                 status: pickCleanStr(setObj?.status, obj.status) || 'pending',
@@ -749,19 +749,19 @@ app.get('/api/maps/lookup', async (req, res) => {
   const creator = String(req.query.creator ?? '').trim().slice(0, 60);
 
   if (md5 && !/^[a-f0-9]{32}$/.test(md5)) {
-    res.status(400).json({ error: 'Некорректный MD5-хеш карты.' });
+    res.status(400).json({ error: 'Invalid beatmap MD5 hash.' });
     return;
   }
   if (beatmapId && !/^\d{1,12}$/.test(beatmapId)) {
-    res.status(400).json({ error: 'Некорректный ID карты.' });
+    res.status(400).json({ error: 'Invalid beatmap ID.' });
     return;
   }
   if (setIdRaw && !/^\d{1,12}$/.test(setIdRaw)) {
-    res.status(400).json({ error: 'Некорректный ID битмапсета.' });
+    res.status(400).json({ error: 'Invalid beatmapset ID.' });
     return;
   }
   if (!md5 && !beatmapId && !setIdRaw && !query) {
-    res.status(400).json({ error: 'Укажи md5, beatmapId, setId или query.' });
+    res.status(400).json({ error: 'Provide md5, beatmapId, setId, or query.' });
     return;
   }
 
@@ -779,14 +779,14 @@ app.get('/api/maps/lookup', async (req, res) => {
     return;
   }
 
-  res.status(404).json({ error: 'Карта не найдена на зеркалах по MD5, ID или названию.', errors });
+  res.status(404).json({ error: 'Beatmap not found on the mirrors by MD5, ID, or name.', errors });
 });
 
 app.get('/api/maps/download/:setId', async (req, res) => {
   const setId = req.params.setId.trim();
   const noVideo = req.query.noVideo !== 'false';
   if (!/^\d{1,12}$/.test(setId)) {
-    res.status(400).json({ error: 'Некорректный ID битмапсета.' });
+    res.status(400).json({ error: 'Invalid beatmapset ID.' });
     return;
   }
 
@@ -847,7 +847,7 @@ app.get('/api/maps/download/:setId', async (req, res) => {
   }
 
   res.status(502).json({
-    error: 'Не удалось скачать архив .osz ни с одного зеркала.',
+    error: 'Could not download the .osz archive from any mirror.',
     errors,
   });
 });
@@ -895,7 +895,7 @@ app.get('/api/replays/fetch', async (req, res) => {
   const scoreId = parseScoreIdInput(rawInput);
   if (!scoreId) {
     res.status(400).json({
-      error: 'Укажи числовой Score ID или ссылку на рекорд osudroid.moe.',
+      error: 'Provide a numeric Score ID or an osudroid.moe score link.',
     });
     return;
   }
@@ -968,7 +968,7 @@ app.get('/api/replays/fetch', async (req, res) => {
   }
 
   res.status(404).json({
-    error: `Реплей #${scoreId} не найден на серверах osudroid.moe. Можно загрузить файл .odr / .osr локально.`,
+    error: `Replay #${scoreId} not found on the osudroid.moe servers. You can upload a local .odr / .osr file.`,
     scoreId,
     errors,
   });
@@ -1036,7 +1036,7 @@ function normalizeOsuDroidScore(raw: Record<string, unknown>): {
   const resolvedFilename =
     pickCleanStr(raw.filename, raw.Filename, raw.beatmapName, raw.beatmap, raw.mapName) ||
     artistTitle ||
-    (beatmapId ? `Beatmap #${beatmapId}` : 'Без названия');
+    (beatmapId ? `Beatmap #${beatmapId}` : 'Untitled');
   const rawHash = pickCleanStr(raw.hash, raw.MapHash, raw.md5, raw.beatmapHash).toLowerCase();
 
   return {
@@ -1112,7 +1112,7 @@ app.get('/api/osudroid/activity', async (_req, res) => {
   try {
     const r = await safeFetch('https://new.osudroid.moe/api2/frontend/activity-feed', { timeoutMs: 8_000 });
     if (r.status === 429) {
-      res.status(429).json({ error: 'Лимит запросов osu!droid API (20/мин). Подожди немного.' });
+      res.status(429).json({ error: 'osu!droid API rate limit (20/min). Try again shortly.' });
       return;
     }
     if (!r.ok) {
@@ -1142,7 +1142,7 @@ app.get('/api/osudroid/activity', async (_req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.send(out);
   } catch (err) {
-    res.status(502).json({ error: err instanceof Error ? err.message : 'Ошибка API osu!droid' });
+    res.status(502).json({ error: err instanceof Error ? err.message : 'osu!droid API error' });
   }
 });
 
@@ -1151,11 +1151,11 @@ app.get('/api/osudroid/profile', async (req, res) => {
   const username = String(req.query.username ?? '').trim();
 
   if (uid && !/^\d{1,12}$/.test(uid)) {
-    res.status(400).json({ error: 'Некорректный UID игрока.' });
+    res.status(400).json({ error: 'Invalid player UID.' });
     return;
   }
   if (!uid && (!username || !/^[a-zA-Z0-9_\-\s\[\].]{1,32}$/.test(username))) {
-    res.status(400).json({ error: 'Укажи UID или никнейм игрока.' });
+    res.status(400).json({ error: 'Provide a player UID or username.' });
     return;
   }
 
@@ -1174,11 +1174,11 @@ app.get('/api/osudroid/profile', async (req, res) => {
   try {
     const r = await safeFetch(url, { timeoutMs: 10_000 });
     if (r.status === 404) {
-      res.status(404).json({ error: 'Игрок не найден в osu!droid.' });
+      res.status(404).json({ error: 'Player not found in osu!droid.' });
       return;
     }
     if (r.status === 429) {
-      res.status(429).json({ error: 'Лимит запросов osu!droid API (20/мин). Подожди немного.' });
+      res.status(429).json({ error: 'osu!droid API rate limit (20/min). Try again shortly.' });
       return;
     }
     if (!r.ok) {
@@ -1227,7 +1227,7 @@ app.get('/api/osudroid/profile', async (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.send(out);
   } catch (err) {
-    res.status(502).json({ error: err instanceof Error ? err.message : 'Ошибка API osu!droid' });
+    res.status(502).json({ error: err instanceof Error ? err.message : 'osu!droid API error' });
   }
 });
 
@@ -1238,20 +1238,20 @@ app.get('/api/osudroid/scores', async (req, res) => {
   const order = String(req.query.order ?? 'date').trim().toLowerCase();
 
   if (uid && !/^\d{1,12}$/.test(uid)) {
-    res.status(400).json({ error: 'Некорректный UID.' });
+    res.status(400).json({ error: 'Invalid UID.' });
     return;
   }
   if (username && !/^[a-zA-Z0-9_\-\s\[\].]{1,32}$/.test(username)) {
-    res.status(400).json({ error: 'Некорректный никнейм.' });
+    res.status(400).json({ error: 'Invalid username.' });
     return;
   }
   if (hash && !/^[a-f0-9]{32}$/.test(hash)) {
-    res.status(400).json({ error: 'Некорректный MD5 карты.' });
+    res.status(400).json({ error: 'Invalid beatmap MD5.' });
     return;
   }
   const safeOrder = order === 'score' || order === 'pp' ? order : 'date';
   if (!uid && !username && !hash) {
-    res.status(400).json({ error: 'Укажи uid, username или hash карты.' });
+    res.status(400).json({ error: 'Provide uid, username, or beatmap hash.' });
     return;
   }
 
@@ -1273,7 +1273,7 @@ app.get('/api/osudroid/scores', async (req, res) => {
       timeoutMs: 10_000,
     });
     if (r.status === 429) {
-      res.status(429).json({ error: 'Лимит запросов osu!droid API (20/мин). Подожди 20–30 сек.' });
+      res.status(429).json({ error: 'osu!droid API rate limit (20/min). Try again in 20-30 seconds.' });
       return;
     }
     if (!r.ok) {
@@ -1292,7 +1292,7 @@ app.get('/api/osudroid/scores', async (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.send(out);
   } catch (err) {
-    res.status(502).json({ error: err instanceof Error ? err.message : 'Ошибка API osu!droid' });
+    res.status(502).json({ error: err instanceof Error ? err.message : 'osu!droid API error' });
   }
 });
 
@@ -1302,11 +1302,11 @@ app.get('/api/osudroid/leaderboard', async (req, res) => {
   const uid = String(req.query.uid ?? '').trim();
 
   if (!/^[a-f0-9]{32}$/.test(hash)) {
-    res.status(400).json({ error: 'Некорректный MD5-хеш карты.' });
+    res.status(400).json({ error: 'Invalid beatmap MD5 hash.' });
     return;
   }
   if (uid && !/^\d{1,12}$/.test(uid)) {
-    res.status(400).json({ error: 'Некорректный UID.' });
+    res.status(400).json({ error: 'Invalid UID.' });
     return;
   }
 
@@ -1326,7 +1326,7 @@ app.get('/api/osudroid/leaderboard', async (req, res) => {
       timeoutMs: 10_000,
     });
     if (r.status === 429) {
-      res.status(429).json({ error: 'Лимит запросов osu!droid API (20/мин).' });
+      res.status(429).json({ error: 'osu!droid API rate limit (20/min).' });
       return;
     }
     if (!r.ok) {
@@ -1345,7 +1345,7 @@ app.get('/api/osudroid/leaderboard', async (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.send(out);
   } catch (err) {
-    res.status(502).json({ error: err instanceof Error ? err.message : 'Ошибка API osu!droid' });
+    res.status(502).json({ error: err instanceof Error ? err.message : 'osu!droid API error' });
   }
 });
 
@@ -1537,36 +1537,36 @@ function detectAndValidateBotFile(
   else if (ext === '.zip') kind = requestedKind === 'skin' ? 'skin' : 'map';
 
   if (!kind) {
-    return { ok: false, error: 'Поддерживаются только файлы .odr, .edr, .osr, .osz, .osu, .osk и .zip.' };
+    return { ok: false, error: 'Only .odr, .edr, .osr, .osz, .osu, .osk, and .zip files are supported.' };
   }
 
   if (kind === 'replay') {
     if (buf.byteLength < 12 || buf.byteLength > MAX_REPLAY_BYTES) {
-      return { ok: false, error: 'Некорректный размер файла реплея (до 12 МБ).' };
+      return { ok: false, error: 'Invalid replay file size (up to 12 MB).' };
     }
     if ((ext === '.odr' || ext === '.edr') && !isZip && !isEdr && !isJavaStream && !isGzip && !isZlib) {
-      return { ok: false, error: 'Файл .odr/.edr не имеет корректного заголовка ZIP/EDR/Java/zlib/gzip.' };
+      return { ok: false, error: 'The .odr/.edr file does not have a valid ZIP/EDR/Java/zlib/gzip header.' };
     }
     if (ext === '.osr' && buf[0] > 3) {
-      return { ok: false, error: 'Некорректный заголовок .osr реплея.' };
+      return { ok: false, error: 'Invalid .osr replay header.' };
     }
   } else if (kind === 'map') {
     if (ext === '.osu') {
       if (buf.byteLength < 32 || buf.byteLength > 8 * 1024 * 1024) {
-        return { ok: false, error: 'Некорректный размер файла .osu.' };
+        return { ok: false, error: 'Invalid .osu file size.' };
       }
       const head = buf.subarray(0, Math.min(buf.byteLength, 16384)).toString('utf8');
       if (!head.includes('osu file format') && !head.includes('[HitObjects]')) {
-        return { ok: false, error: 'Файл .osu не похож на корректную карту osu!.' };
+        return { ok: false, error: 'The .osu file does not look like a valid osu! beatmap.' };
       }
     } else {
       if (buf.byteLength < 64 || buf.byteLength > MAX_OSZ_BYTES || !isZip) {
-        return { ok: false, error: 'Архив карты (.osz/.zip) повреждён или превышает 90 МБ.' };
+        return { ok: false, error: 'The beatmap archive (.osz/.zip) is corrupt or exceeds 90 MB.' };
       }
     }
   } else if (kind === 'skin') {
     if (buf.byteLength < 64 || buf.byteLength > MAX_BOT_SKIN_BYTES || !isZip) {
-      return { ok: false, error: 'Архив скина (.osk/.zip) повреждён или превышает 90 МБ.' };
+      return { ok: false, error: 'The skin archive (.osk/.zip) is corrupt or exceeds 90 MB.' };
     }
   }
 
@@ -1772,7 +1772,7 @@ function buildBotRenderSettings(body: Record<string, unknown>): Record<string, u
 
 app.get('/api/bot/capabilities', (req, res) => {
   if (!checkBotAuth(req)) {
-    res.status(401).json({ error: 'Требуется корректный BOT_API_TOKEN.' });
+    res.status(401).json({ error: 'A valid BOT_API_TOKEN is required.' });
     return;
   }
   pruneBotStores();
@@ -1799,7 +1799,7 @@ app.get('/api/bot/capabilities', (req, res) => {
 
 app.get('/api/bot/resolve', async (req, res) => {
   if (!checkBotAuth(req)) {
-    res.status(401).json({ error: 'Требуется корректный BOT_API_TOKEN.' });
+    res.status(401).json({ error: 'A valid BOT_API_TOKEN is required.' });
     return;
   }
   const rawScoreId = String(req.query.scoreId ?? '').trim();
@@ -1811,15 +1811,15 @@ app.get('/api/bot/resolve', async (req, res) => {
   const player = String(req.query.player ?? '').trim().slice(0, 32);
 
   if (md5 && !/^[a-f0-9]{32}$/.test(md5)) {
-    res.status(400).json({ error: 'Некорректный md5.' });
+    res.status(400).json({ error: 'Invalid md5.' });
     return;
   }
   if (beatmapId && !/^\d{1,12}$/.test(beatmapId)) {
-    res.status(400).json({ error: 'Некорректный beatmapId.' });
+    res.status(400).json({ error: 'Invalid beatmapId.' });
     return;
   }
   if (setIdRaw && !/^\d{1,12}$/.test(setIdRaw)) {
-    res.status(400).json({ error: 'Некорректный setId.' });
+    res.status(400).json({ error: 'Invalid setId.' });
     return;
   }
 
@@ -1938,7 +1938,7 @@ const botUploadRawParser = express.raw({ limit: '105mb', type: '*/*' });
 
 app.post('/api/bot/upload', botUploadRawParser, (req, res) => {
   if (!checkBotAuth(req)) {
-    res.status(401).json({ error: 'Требуется корректный BOT_API_TOKEN.' });
+    res.status(401).json({ error: 'A valid BOT_API_TOKEN is required.' });
     return;
   }
   pruneBotStores();
@@ -1946,7 +1946,7 @@ app.post('/api/bot/upload', botUploadRawParser, (req, res) => {
   const ct = String(req.headers['content-type'] ?? '').toLowerCase();
   const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
   if (rawBody.byteLength === 0) {
-    res.status(400).json({ error: 'Пустое тело запроса при загрузке файла.' });
+    res.status(400).json({ error: 'Empty request body on file upload.' });
     return;
   }
 
@@ -1967,13 +1967,13 @@ app.post('/api/bot/upload', botUploadRawParser, (req, res) => {
         requestedKind = parsed.kind.trim().toLowerCase();
       }
       if (typeof parsed.base64 !== 'string' || !parsed.base64) {
-        res.status(400).json({ error: 'В JSON-загрузке требуется поле base64.' });
+        res.status(400).json({ error: 'JSON upload requires a base64 field.' });
         return;
       }
       const cleanB64 = parsed.base64.includes(',') ? parsed.base64.split(',', 2)[1] : parsed.base64;
       fileBuf = Buffer.from(cleanB64, 'base64');
     } catch {
-      res.status(400).json({ error: 'Некорректный JSON при загрузке файла.' });
+      res.status(400).json({ error: 'Invalid JSON on file upload.' });
       return;
     }
   }
@@ -2012,16 +2012,16 @@ app.get('/api/bot/file/:token', (req, res) => {
   pruneBotStores();
   const token = String(req.params.token ?? '').trim();
   if (!UUID_RE.test(token)) {
-    res.status(400).json({ error: 'Некорректный token файла.' });
+    res.status(400).json({ error: 'Invalid file token.' });
     return;
   }
   if (!checkAnyWorkerForFile(req, token)) {
-    res.status(401).json({ error: 'Нет доступа к файлу.' });
+    res.status(401).json({ error: 'No access to this file.' });
     return;
   }
   const item = botStagedFiles.get(token);
   if (!item) {
-    res.status(404).json({ error: 'Файл не найден или срок хранения истёк.' });
+    res.status(404).json({ error: 'File not found or its retention has expired.' });
     return;
   }
   item.expiresAt = Math.max(item.expiresAt, Date.now() + 5 * 60 * 1000);
@@ -2034,7 +2034,7 @@ app.get('/api/bot/file/:token', (req, res) => {
 
 app.post('/api/bot/prepare', async (req, res) => {
   if (!checkBotAuth(req)) {
-    res.status(401).json({ error: 'Требуется корректный BOT_API_TOKEN.' });
+    res.status(401).json({ error: 'A valid BOT_API_TOKEN is required.' });
     return;
   }
   pruneBotStores();
@@ -2043,7 +2043,7 @@ app.post('/api/bot/prepare', async (req, res) => {
   const rawScoreInput = String(body.scoreId ?? '').trim();
   const scoreId = rawScoreInput ? parseScoreIdInput(rawScoreInput) : null;
   if (rawScoreInput && !scoreId) {
-    res.status(400).json({ error: 'Некорректный scoreId.' });
+    res.status(400).json({ error: 'Invalid scoreId.' });
     return;
   }
 
@@ -2052,15 +2052,15 @@ app.post('/api/bot/prepare', async (req, res) => {
   const skinToken = typeof body.skinToken === 'string' ? body.skinToken.trim() : '';
 
   if (replayToken && (!UUID_RE.test(replayToken) || botStagedFiles.get(replayToken)?.kind !== 'replay')) {
-    res.status(400).json({ error: 'Некорректный или истекший replayToken.' });
+    res.status(400).json({ error: 'Invalid or expired replayToken.' });
     return;
   }
   if (mapToken && (!UUID_RE.test(mapToken) || botStagedFiles.get(mapToken)?.kind !== 'map')) {
-    res.status(400).json({ error: 'Некорректный или истекший mapToken.' });
+    res.status(400).json({ error: 'Invalid or expired mapToken.' });
     return;
   }
   if (skinToken && (!UUID_RE.test(skinToken) || botStagedFiles.get(skinToken)?.kind !== 'skin')) {
-    res.status(400).json({ error: 'Некорректный или истекший skinToken.' });
+    res.status(400).json({ error: 'Invalid or expired skinToken.' });
     return;
   }
 
@@ -2070,15 +2070,15 @@ app.post('/api/bot/prepare', async (req, res) => {
     typeof body.beatmapId === 'number' || typeof body.beatmapId === 'string' ? String(body.beatmapId).trim() : '';
 
   if (md5 && !/^[a-f0-9]{32}$/.test(md5)) {
-    res.status(400).json({ error: 'Некорректный md5.' });
+    res.status(400).json({ error: 'Invalid md5.' });
     return;
   }
   if (setId && !/^\d{1,12}$/.test(setId)) {
-    res.status(400).json({ error: 'Некорректный setId.' });
+    res.status(400).json({ error: 'Invalid setId.' });
     return;
   }
   if (beatmapId && !/^\d{1,12}$/.test(beatmapId)) {
-    res.status(400).json({ error: 'Некорректный beatmapId.' });
+    res.status(400).json({ error: 'Invalid beatmapId.' });
     return;
   }
 
@@ -2189,16 +2189,16 @@ app.get('/api/bot/job/:jobId', (req, res) => {
   pruneBotStores();
   const jobId = String(req.params.jobId ?? '').trim();
   if (!UUID_RE.test(jobId)) {
-    res.status(400).json({ error: 'Некорректный jobId.' });
+    res.status(400).json({ error: 'Invalid jobId.' });
     return;
   }
   const job = botJobs.get(jobId);
   if (!job) {
-    res.status(404).json({ error: 'Задача рендера не найдена или истекла.' });
+    res.status(404).json({ error: 'Render job not found or expired.' });
     return;
   }
   if (!checkJobWorkerOrBotAuth(req, job)) {
-    res.status(401).json({ error: 'Нет доступа к задаче.' });
+    res.status(401).json({ error: 'No access to this job.' });
     return;
   }
 
@@ -2230,16 +2230,16 @@ app.get('/api/bot/job/:jobId', (req, res) => {
 app.post('/api/bot/job/:jobId/progress', (req, res) => {
   const jobId = String(req.params.jobId ?? '').trim();
   if (!UUID_RE.test(jobId)) {
-    res.status(400).json({ error: 'Некорректный jobId.' });
+    res.status(400).json({ error: 'Invalid jobId.' });
     return;
   }
   const job = botJobs.get(jobId);
   if (!job) {
-    res.status(404).json({ error: 'Задача не найдена.' });
+    res.status(404).json({ error: 'Job not found.' });
     return;
   }
   if (!checkJobWorkerOrBotAuth(req, job)) {
-    res.status(401).json({ error: 'Нет доступа к обновлению задачи.' });
+    res.status(401).json({ error: 'No access to updating this job.' });
     return;
   }
 
@@ -2282,21 +2282,21 @@ const botResultRawParser = express.raw({
 app.post('/api/bot/job/:jobId/result', botResultRawParser, (req, res) => {
   const jobId = String(req.params.jobId ?? '').trim();
   if (!UUID_RE.test(jobId)) {
-    res.status(400).json({ error: 'Некорректный jobId.' });
+    res.status(400).json({ error: 'Invalid jobId.' });
     return;
   }
   const job = botJobs.get(jobId);
   if (!job) {
-    res.status(404).json({ error: 'Задача не найдена.' });
+    res.status(404).json({ error: 'Job not found.' });
     return;
   }
   if (!checkJobWorkerOrBotAuth(req, job)) {
-    res.status(401).json({ error: 'Нет доступа к загрузке результата.' });
+    res.status(401).json({ error: 'No access to uploading the result.' });
     return;
   }
   const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
   if (buf.byteLength < 64 || buf.byteLength > MAX_BOT_VIDEO_RESULT_BYTES) {
-    res.status(400).json({ error: 'Некорректный размер итогового видео.' });
+    res.status(400).json({ error: 'Invalid final video size.' });
     return;
   }
 
@@ -2304,7 +2304,7 @@ app.post('/api/bot/job/:jobId/result', botResultRawParser, (req, res) => {
   const isMp4 = ct.includes('mp4') || (buf.byteLength >= 8 && buf.subarray(4, 8).toString('ascii') === 'ftyp');
   const isWebm = ct.includes('webm') || (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3);
   if (!isMp4 && !isWebm) {
-    res.status(400).json({ error: 'Ожидается MP4 или WebM видеофайл.' });
+    res.status(400).json({ error: 'An MP4 or WebM video file is expected.' });
     return;
   }
 
@@ -2342,16 +2342,16 @@ app.get('/api/bot/job/:jobId/video', (req, res) => {
   pruneBotStores();
   const jobId = String(req.params.jobId ?? '').trim();
   if (!UUID_RE.test(jobId)) {
-    res.status(400).json({ error: 'Некорректный jobId.' });
+    res.status(400).json({ error: 'Invalid jobId.' });
     return;
   }
   const job = botJobs.get(jobId);
   if (!job || !job.resultBuffer) {
-    res.status(404).json({ error: 'Готовое видео не найдено или ещё рендерится.' });
+    res.status(404).json({ error: 'The finished video was not found or is still rendering.' });
     return;
   }
   if (!checkJobWorkerOrBotAuth(req, job)) {
-    res.status(401).json({ error: 'Нет доступа к видео.' });
+    res.status(401).json({ error: 'No access to this video.' });
     return;
   }
 
@@ -2367,16 +2367,16 @@ app.get('/api/bot/job/:jobId/video', (req, res) => {
 app.delete('/api/bot/job/:jobId', (req, res) => {
   const jobId = String(req.params.jobId ?? '').trim();
   if (!UUID_RE.test(jobId)) {
-    res.status(400).json({ error: 'Некорректный jobId.' });
+    res.status(400).json({ error: 'Invalid jobId.' });
     return;
   }
   const job = botJobs.get(jobId);
   if (!job) {
-    res.status(404).json({ error: 'Задача не найдена.' });
+    res.status(404).json({ error: 'Job not found.' });
     return;
   }
   if (!checkJobWorkerOrBotAuth(req, job)) {
-    res.status(401).json({ error: 'Нет доступа.' });
+    res.status(401).json({ error: 'No access.' });
     return;
   }
   if (job.replayToken) botStagedFiles.delete(job.replayToken);
@@ -2429,7 +2429,7 @@ app.get('/api/assets/osudroid/list', async (_req, res) => {
   res.json({
     branch: 'master',
     files: [],
-    note: 'Не удалось получить список файлов GitHub API, используется прямой доступ к известным путям osudroid/osu-droid.',
+    note: 'Could not fetch the file list from the GitHub API, using direct access to known osudroid/osu-droid paths.',
   });
 });
 
@@ -2437,7 +2437,7 @@ app.get('/api/assets/osudroid/file', async (req, res) => {
   const rawPath = String(req.query.path ?? '');
   const safePath = sanitizeAssetPath(rawPath);
   if (!safePath) {
-    res.status(400).json({ error: 'Некорректный путь к ассету.' });
+    res.status(400).json({ error: 'Invalid asset path.' });
     return;
   }
 
