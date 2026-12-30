@@ -20,13 +20,13 @@ export const ActivityBar = memo(function ActivityBar({ tasks, onCancelAll }: Act
     >
       {tasks.length > 1 && cancellableCount > 1 && onCancelAll && (
         <div className="flex items-center justify-between text-[11px] text-[#B6A3AD]">
-          <span>Выполняется задач: {tasks.length}</span>
+          <span>Running tasks: {tasks.length}</span>
           <button
             type="button"
             onClick={onCancelAll}
             className="text-[#F4A9C4] hover:text-[#F9C1D5] font-medium whitespace-nowrap cursor-pointer"
           >
-            Отменить всё
+            Cancel all
           </button>
         </div>
       )}
@@ -61,7 +61,7 @@ export const ActivityBar = memo(function ActivityBar({ tasks, onCancelAll }: Act
                     className="h-6 px-2.5 flex items-center gap-1 rounded bg-[#1A1217] hover:bg-[#2A1A23] border border-[#362731] text-[11px] font-medium text-[#FAF4F7] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <X className="w-3 h-3 text-[#F28B9E]" />
-                    <span>Отмена</span>
+                    <span>Cancel</span>
                   </button>
                 )}
               </div>

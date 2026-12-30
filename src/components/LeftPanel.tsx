@@ -129,52 +129,52 @@ const MOD_GROUPS: Array<{
   items: Array<{ key: ModKey; label: string; title: string }>;
 }> = [
   {
-    title: 'Упрощение',
+    title: 'Easier',
     items: [
-      { key: 'EZ', label: 'EZ', title: 'Easy — меньше CS/AR/OD/HP (0.80x)' },
-      { key: 'NF', label: 'NF', title: 'No Fail — нельзя проиграть (0.50x)' },
-      { key: 'HT', label: 'HT', title: 'Half Time — скорость 0.75x' },
-      { key: 'RE', label: 'RE', title: 'Really Easy — упрощение под скорость (0.30x)' },
+      { key: 'EZ', label: 'EZ', title: 'Easy - lower CS/AR/OD/HP (0.80x)' },
+      { key: 'NF', label: 'NF', title: 'No Fail - cannot lose (0.50x)' },
+      { key: 'HT', label: 'HT', title: 'Half Time - 0.75x speed' },
+      { key: 'RE', label: 'RE', title: 'Really Easy - easier for the speed (0.30x)' },
     ],
   },
   {
-    title: 'Усложнение',
+    title: 'Harder',
     items: [
-      { key: 'HR', label: 'HR', title: 'Hard Rock — переворот по Y и +сложность (1.04x)' },
-      { key: 'SD', label: 'SD', title: 'Sudden Death — один промах = проигрыш' },
-      { key: 'PF', label: 'PF', title: 'Perfect — только 300' },
-      { key: 'DT', label: 'DT', title: 'Double Time — скорость 1.50x' },
-      { key: 'NC', label: 'NC', title: 'Nightcore — скорость 1.50x (повышение тона)' },
-      { key: 'HD', label: 'HD', title: 'Hidden — исчезновение кругов (1.06x)' },
-      { key: 'FL', label: 'FL', title: 'Flashlight — ограниченный обзор (1.02x–1.20x)' },
-      { key: 'PR', label: 'PR', title: 'Precise — узкие окна точности' },
-      { key: 'SC', label: 'SC', title: 'Small Circle — CS +4' },
-      { key: 'TC', label: 'TC', title: 'Traceable — скрывает круги и тела (1.03x)' },
+      { key: 'HR', label: 'HR', title: 'Hard Rock - Y flip and higher difficulty (1.04x)' },
+      { key: 'SD', label: 'SD', title: 'Sudden Death - one miss ends the run' },
+      { key: 'PF', label: 'PF', title: 'Perfect - 300s only' },
+      { key: 'DT', label: 'DT', title: 'Double Time - 1.50x speed' },
+      { key: 'NC', label: 'NC', title: 'Nightcore - 1.50x speed (pitch up)' },
+      { key: 'HD', label: 'HD', title: 'Hidden - circles fade out (1.06x)' },
+      { key: 'FL', label: 'FL', title: 'Flashlight - limited view (1.02x–1.20x)' },
+      { key: 'PR', label: 'PR', title: 'Precise - tight hit windows' },
+      { key: 'SC', label: 'SC', title: 'Small Circle - CS +4' },
+      { key: 'TC', label: 'TC', title: 'Traceable - hides circles and slider bodies (1.03x)' },
     ],
   },
   {
-    title: 'Автоматика',
+    title: 'Auto',
     items: [
-      { key: 'AT', label: 'AT', title: 'Auto — идеальное прохождение ботом' },
-      { key: 'RX', label: 'RX', title: 'Relax — автоклики (0.001x)' },
-      { key: 'AP', label: 'AP', title: 'Autopilot — автоприцел (0.001x)' },
+      { key: 'AT', label: 'AT', title: 'Auto - perfect bot play' },
+      { key: 'RX', label: 'RX', title: 'Relax - auto clicks (0.001x)' },
+      { key: 'AP', label: 'AP', title: 'Autopilot - auto aim (0.001x)' },
     ],
   },
   {
-    title: 'Особые / Конверсия',
+    title: 'Special / Conversion',
     items: [
-      { key: 'CS', label: 'CS', title: 'Custom Speed — своя скорость трека (0.40x–2.50x)' },
-      { key: 'DA', label: 'DA', title: 'Difficulty Adjust — ручные CS/AR/OD/HP' },
-      { key: 'MR', label: 'MR', title: 'Mirror — отражение поля X/Y' },
-      { key: 'FR', label: 'FR', title: 'Freeze Frame — объекты одного комбо появляются сразу' },
-      { key: 'RN', label: 'RN', title: 'Random — генерация новой раскладки (0.70x)' },
-      { key: 'MU', label: 'MU', title: 'Muted — затухание музыки от комбо' },
-      { key: 'WU', label: 'WU', title: 'Wind Up — постепенное ускорение' },
-      { key: 'WD', label: 'WD', title: 'Wind Down — постепенное замедление' },
-      { key: 'SY', label: 'SY', title: 'Synesthesia — цвет объектов по долям ритма (0.99x)' },
-      { key: 'AD', label: 'AD', title: 'Approach Different — кривые сближения (0.70x)' },
-      { key: 'V2', label: 'V2', title: 'ScoreV2 — современная система подсчёта' },
-      { key: 'BR', label: 'BR', title: 'Barrel Roll — вращение поля (osu!droid+)' },
+      { key: 'CS', label: 'CS', title: 'Custom Speed - own track speed (0.40x–2.50x)' },
+      { key: 'DA', label: 'DA', title: 'Difficulty Adjust - manual CS/AR/OD/HP' },
+      { key: 'MR', label: 'MR', title: 'Mirror - flip playfield X/Y' },
+      { key: 'FR', label: 'FR', title: 'Freeze Frame - same-combo objects appear at once' },
+      { key: 'RN', label: 'RN', title: 'Random - new layout generated (0.70x)' },
+      { key: 'MU', label: 'MU', title: 'Muted - music fades with combo' },
+      { key: 'WU', label: 'WU', title: 'Wind Up - gradual speed up' },
+      { key: 'WD', label: 'WD', title: 'Wind Down - gradual slow down' },
+      { key: 'SY', label: 'SY', title: 'Synesthesia - object colors by beat divisions (0.99x)' },
+      { key: 'AD', label: 'AD', title: 'Approach Different - custom approach curves (0.70x)' },
+      { key: 'V2', label: 'V2', title: 'ScoreV2 - modern scoring system' },
+      { key: 'BR', label: 'BR', title: 'Barrel Roll - playfield rotation (osu!droid+)' },
     ],
   },
 ];
@@ -221,7 +221,7 @@ const DEFAULT_MOD_SETTINGS: ModSettingsConfig = {
 };
 
 const AD_STYLES: Array<{ value: ApproachDifferentStyle; label: string }> = [
-  { value: 'Gravity', label: 'Gravity (по умолчанию)' },
+  { value: 'Gravity', label: 'Gravity (default)' },
   { value: 'Linear', label: 'Linear' },
   { value: 'InOut1', label: 'InOut1' },
   { value: 'InOut2', label: 'InOut2' },
@@ -258,9 +258,9 @@ const MOD_MUTEX_MAP: Partial<Record<ModKey, ModKey[]>> = {
 };
 
 function formatBytes(bytes?: number): string {
-  if (!bytes || bytes <= 0) return '0 МБ';
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} КБ`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+  if (!bytes || bytes <= 0) return '0 MB';
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
@@ -319,7 +319,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
           <>
             <div className="space-y-3">
               <h2 className="font-display text-sm font-semibold text-[#FAF4F7]">
-                Карты
+                Maps
               </h2>
 
               <form
@@ -335,7 +335,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     type="text"
                     value={props.searchQuery}
                     onChange={(e) => props.onSearchQueryChange(e.target.value)}
-                    placeholder="Название, артист, маппер..."
+                    placeholder="Title, artist, mapper..."
                     className="w-full h-9 pl-8 pr-3 rounded-md bg-[#000000] border border-[#241B21] text-xs text-[#FAF4F7] placeholder:text-[#9A8590] focus:outline-none focus:border-[#F4A9C4]"
                   />
                 </div>
@@ -346,14 +346,14 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     className="h-9 px-3 flex items-center gap-1 rounded-md bg-[#1A1217] hover:bg-[#2A1A23] border border-[#362731] text-xs font-medium text-[#FAF4F7] whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5 text-[#F28B9E]" />
-                    <span>Стоп</span>
+                    <span>Stop</span>
                   </button>
                 ) : (
                   <button
                     type="submit"
                     className="h-9 px-3.5 rounded-md bg-[#F4A9C4] hover:bg-[#F9C1D5] text-[#14090E] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                   >
-                    Найти
+                    Search
                   </button>
                 )}
               </form>
@@ -363,7 +363,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   {[
                     { id: 'ranked', label: 'Ranked' },
                     { id: 'loved', label: 'Loved' },
-                    { id: 'all', label: 'Все' },
+                    { id: 'all', label: 'All' },
                   ].map((item) => (
                     <button
                       key={item.id}
@@ -383,10 +383,10 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 <select
                   value={props.searchMirror}
                   onChange={(e) => props.onSearchMirrorChange(e.target.value)}
-                  aria-label="Зеркало карт"
+                  aria-label="Beatmap mirror"
                   className="h-7 px-2 rounded-md bg-[#000000] border border-[#241B21] text-[11px] text-[#B6A3AD] focus:outline-none focus:border-[#F4A9C4]"
                 >
-                  <option value="auto">Авто</option>
+                  <option value="auto">Auto</option>
                   <option value="nerinyan">nerinyan.moe</option>
                   <option value="catboy">catboy.best</option>
                   <option value="osudirect">osu.direct</option>
@@ -412,16 +412,16 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   className="col-span-2 h-9 px-3 flex items-center justify-center gap-2 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-xs font-medium text-[#FAF4F7] transition-colors whitespace-nowrap cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5 text-[#F4A9C4]" />
-                  <span>Загрузить .osz / .osu</span>
+                  <span>Load .osz / .osu</span>
                 </button>
                 <button
                   type="button"
                   onClick={props.onLoadDemoBeatmap}
-                  title="Загрузить встроенную тестовую карту"
+                  title="Load built-in test beatmap"
                   className="h-9 px-2.5 flex items-center justify-center gap-1.5 rounded-md bg-[#000000] hover:bg-[#120E12] border border-[#241B21] text-xs text-[#B6A3AD] hover:text-[#FAF4F7] transition-colors whitespace-nowrap cursor-pointer"
                 >
                   <Disc3 className="w-3.5 h-3.5 text-[#F4A9C4]" />
-                  <span>Демо</span>
+                  <span>Demo</span>
                 </button>
               </div>
 
@@ -429,13 +429,13 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
               {props.downloadingSetId !== null && (
                 <div className="rounded-md bg-[#000000] border border-[#362731] p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="text-[#FAF4F7] truncate">{props.downloadLabel || 'Скачивание .osz…'}</span>
+                    <span className="text-[#FAF4F7] truncate">{props.downloadLabel || 'Downloading .osz…'}</span>
                     <button
                       type="button"
                       onClick={props.onCancelDownload}
                       className="text-[11px] font-medium text-[#F4A9C4] hover:text-[#F9C1D5] whitespace-nowrap cursor-pointer"
                     >
-                      Отмена
+                      Cancel
                     </button>
                   </div>
                   <div className="h-1.5 rounded-sm bg-[#1A1217] overflow-hidden">
@@ -455,7 +455,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
             {props.availableDiffs.length > 1 && props.beatmap && (
               <div className="pt-4 border-t border-[#241B21] space-y-2">
                 <div className="text-xs font-medium text-[#B6A3AD]">
-                  Сложность ({props.availableDiffs.length})
+                  Difficulty ({props.availableDiffs.length})
                 </div>
                 <div className="space-y-1 max-h-40 overflow-y-auto pr-1">
                   {props.availableDiffs.map((diff) => {
@@ -474,7 +474,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         <div className="font-medium truncate">{diff.version}</div>
                         <div className="text-[11px] font-mono tabular-nums text-[#9A8590] mt-0.5">
                           AR {diff.ar.toFixed(1)} · CS {diff.cs.toFixed(1)} · OD {diff.od.toFixed(1)} ·{' '}
-                          {diff.hitObjectCount} нот
+                          {diff.hitObjectCount} objects
                         </div>
                       </button>
                     );
@@ -504,7 +504,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
 
               {!props.isSearching && props.searchResults.length === 0 && !props.searchError && (
                 <div className="py-6 text-center text-xs text-[#9A8590]">
-                  Ничего не найдено. Попробуй другой запрос или зеркало.
+                  Nothing found. Try a different query or mirror.
                 </div>
               )}
 
@@ -573,7 +573,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
           <>
             <div className="space-y-3">
               <h2 className="font-display text-sm font-semibold text-[#FAF4F7]">
-                Реплей
+                Replay
               </h2>
 
               <form
@@ -587,7 +587,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   type="text"
                   value={props.replayLookupInput}
                   onChange={(e) => props.onReplayLookupChange(e.target.value)}
-                  placeholder="Score ID или ссылка osudroid.moe"
+                  placeholder="Score ID or osudroid.moe link"
                   className="flex-1 min-w-0 h-9 px-3 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] placeholder:text-[#9A8590] placeholder:font-sans focus:outline-none focus:border-[#F4A9C4]"
                 />
                 {props.isFetchingReplay ? (
@@ -597,14 +597,14 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     className="h-9 px-3 flex items-center gap-1 rounded-md bg-[#1A1217] hover:bg-[#2A1A23] border border-[#362731] text-xs font-medium text-[#FAF4F7] whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5 text-[#F28B9E]" />
-                    <span>Стоп</span>
+                    <span>Stop</span>
                   </button>
                 ) : (
                   <button
                     type="submit"
                     className="h-9 px-3.5 rounded-md bg-[#F4A9C4] hover:bg-[#F9C1D5] text-[#14090E] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                   >
-                    Загрузить
+                    Load
                   </button>
                 )}
               </form>
@@ -626,7 +626,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 className="w-full h-9 px-3 flex items-center justify-center gap-2 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-xs font-medium text-[#FAF4F7] transition-colors cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5 text-[#F4A9C4]" />
-                <span>Открыть .odr / .edr / .osr файл</span>
+                <span>Open .odr / .edr / .osr file</span>
               </button>
 
               {props.replayError && (
@@ -639,7 +639,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
 
             <div className="pt-4 border-t border-[#241B21] space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[#B6A3AD]">Режим курсора</span>
+                <span className="text-xs font-medium text-[#B6A3AD]">Cursor mode</span>
                 <div className="flex items-center gap-0.5 bg-[#000000] p-0.5 rounded-md border border-[#241B21]">
                   <button
                     type="button"
@@ -662,7 +662,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         : 'text-[#9A8590] hover:text-[#FAF4F7]'
                     }`}
                   >
-                    Реплей
+                    Replay
                   </button>
                 </div>
               </div>
@@ -681,7 +681,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     <button
                       type="button"
                       onClick={props.onClearReplay}
-                      aria-label="Убрать реплей"
+                      aria-label="Remove replay"
                       className="p-1.5 rounded text-[#9A8590] hover:text-[#F28B9E] hover:bg-[#1A1217] cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -690,25 +690,25 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
 
                   <div className="grid grid-cols-2 gap-y-2 gap-x-3 text-xs pt-2 border-t border-[#241B21]">
                     <div>
-                      <div className="text-[11px] text-[#9A8590]">Счёт</div>
+                      <div className="text-[11px] text-[#9A8590]">Score</div>
                       <div className="font-mono tabular-nums text-[#FAF4F7]">
-                        {props.replay.stats.score.toLocaleString('ru-RU')}
+                        {props.replay.stats.score.toLocaleString('en-US')}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-[#9A8590]">Точность</div>
+                      <div className="text-[11px] text-[#9A8590]">Accuracy</div>
                       <div className="font-mono tabular-nums text-[#F4A9C4]">
                         {(props.replay.stats.accuracy * 100).toFixed(2)}%
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-[#9A8590]">Комбо</div>
+                      <div className="text-[11px] text-[#9A8590]">Combo</div>
                       <div className="font-mono tabular-nums text-[#FAF4F7]">
                         {props.replay.stats.maxCombo}x
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-[#9A8590]">Кадры / Пальцы</div>
+                      <div className="text-[11px] text-[#9A8590]">Frames / Fingers</div>
                       <div className="font-mono tabular-nums text-[#FAF4F7]">
                         {props.replay.frames.length} · {props.replay.pointerCount}
                       </div>
@@ -736,10 +736,10 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         {props.beatmap &&
                         props.replay.beatmapMd5 &&
                         props.beatmap.metadata.md5.toLowerCase() === props.replay.beatmapMd5.toLowerCase()
-                          ? 'MD5 совпадает'
+                          ? 'MD5 matches'
                           : props.replay.beatmapMd5
                             ? `MD5 ${props.replay.beatmapMd5.slice(0, 8)}…`
-                            : 'Нет MD5'}
+                            : 'No MD5'}
                       </span>
                       <button
                         type="button"
@@ -747,14 +747,14 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         onClick={props.onFindMapForReplay}
                         className="px-2.5 py-1 rounded bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-[11px] text-[#FAF4F7] disabled:opacity-50 whitespace-nowrap cursor-pointer"
                       >
-                        {props.isLookingUpMap ? 'Поиск…' : 'Найти карту'}
+                        {props.isLookingUpMap ? 'Searching…' : 'Search map'}
                       </button>
                     </div>
                   </div>
                 </div>
               ) : (
                 <div className="py-5 text-center text-xs text-[#9A8590] border border-dashed border-[#241B21] rounded-md">
-                  Реплей не загружен — активен Auto-бот.
+                  No replay loaded, the Auto bot is active.
                 </div>
               )}
             </div>
@@ -765,9 +765,9 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 <span className="text-xs font-semibold text-[#FAF4F7]">osu!droid API v2</span>
                 <div className="flex items-center gap-0.5 bg-[#000000] p-0.5 rounded-md border border-[#241B21]">
                   {[
-                    { id: 'search' as const, label: 'Игрок' },
-                    { id: 'leaderboard' as const, label: 'Топ карты' },
-                    { id: 'activity' as const, label: 'Лента' },
+                    { id: 'search' as const, label: 'Player' },
+                    { id: 'leaderboard' as const, label: 'Top maps' },
+                    { id: 'activity' as const, label: 'Feed' },
                   ].map((item) => (
                     <button
                       key={item.id}
@@ -797,7 +797,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     type="text"
                     value={props.apiQuery}
                     onChange={(e) => props.onApiQueryChange(e.target.value)}
-                    placeholder="Ник или UID игрока (напр. 55374)"
+                    placeholder="Player name or UID (e.g. 55374)"
                     className="flex-1 min-w-0 h-8 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs text-[#FAF4F7] placeholder:text-[#9A8590] focus:outline-none focus:border-[#F4A9C4]"
                   />
                   <button
@@ -805,7 +805,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     disabled={props.isLoadingApi}
                     className="h-8 px-3 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-xs font-medium text-[#F4A9C4] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    {props.isLoadingApi ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Найти'}
+                    {props.isLoadingApi ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Search'}
                   </button>
                 </form>
               )}
@@ -815,7 +815,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   <span className="truncate">
                     {props.beatmap
                       ? `${props.beatmap.metadata.title} [${props.beatmap.metadata.version}]`
-                      : 'Открой карту для таблицы лидеров'}
+                      : 'Open a beatmap for the leaderboard'}
                   </span>
                   <button
                     type="button"
@@ -824,14 +824,14 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     className="h-7 px-2.5 flex items-center gap-1 rounded bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-[#F4A9C4] disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Trophy className="w-3 h-3" />
-                    <span>Обновить</span>
+                    <span>Refresh</span>
                   </button>
                 </div>
               )}
 
               {props.apiMode === 'activity' && (
                 <div className="flex items-center justify-between gap-2 text-[11px] text-[#B6A3AD]">
-                  <span>Последние скоры сервера</span>
+                  <span>Latest server scores</span>
                   <button
                     type="button"
                     disabled={props.isLoadingApi}
@@ -839,7 +839,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     className="h-7 px-2.5 flex items-center gap-1 rounded bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-[#F4A9C4] disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Activity className="w-3 h-3" />
-                    <span>Обновить</span>
+                    <span>Refresh</span>
                   </button>
                 </div>
               )}
@@ -865,11 +865,11 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         {props.apiProfile.username}
                       </span>
                       <span className="text-[11px] font-mono tabular-nums text-[#F4A9C4] shrink-0">
-                        #{props.apiProfile.globalRank.toLocaleString('ru-RU')}
+                        #{props.apiProfile.globalRank.toLocaleString('en-US')}
                       </span>
                     </div>
                     <div className="text-[11px] font-mono tabular-nums text-[#9A8590] mt-0.5">
-                      {Math.round(props.apiProfile.overallPp).toLocaleString('ru-RU')} pp ·{' '}
+                      {Math.round(props.apiProfile.overallPp).toLocaleString('en-US')} pp ·{' '}
                       {(props.apiProfile.overallAccuracy * 100).toFixed(2)}%
                     </div>
                   </div>
@@ -925,7 +925,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                           <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#9A8590] mt-0.5">
                             <span className="truncate">
                               {sc.mods ? `+${sc.mods} · ` : ''}
-                              {sc.combo}x · {sc.score.toLocaleString('ru-RU')}
+                              {sc.combo}x · {sc.score.toLocaleString('en-US')}
                             </span>
                             {sc.pp !== undefined && sc.pp > 0 && (
                               <span className="text-[#B6A3AD] shrink-0">{Math.round(sc.pp)}pp</span>
@@ -976,7 +976,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
           <>
             <div className="space-y-3">
               <h2 className="font-display text-sm font-semibold text-[#FAF4F7]">
-                Скины
+                Skins
               </h2>
 
               <div className="rounded-md bg-[#000000] border border-[#241B21] p-3.5 space-y-2.5">
@@ -989,12 +989,12 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         ? 'skin.json'
                         : skinCfg.hasSkinIni
                           ? 'skin.ini'
-                          : 'встроенный'}
+                          : 'built-in'}
                   </div>
                 </div>
 
                 <div className="text-[11px] font-mono tabular-nums text-[#B6A3AD]">
-                  Текстур: {props.activeSkin.loadedImageCount} · Звуков: {props.activeSkin.loadedSoundCount}
+                  Textures: {props.activeSkin.loadedImageCount} · Sounds: {props.activeSkin.loadedSoundCount}
                 </div>
 
                 {skinCfg.comboColors && skinCfg.comboColors.length > 0 && (
@@ -1011,17 +1011,17 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 )}
 
                 <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[#9A8590] pt-1 border-t border-[#241B21]">
-                  <span>Курсор: {skinCfg.cursorRotate ? 'вращ.' : 'стат.'}</span>
-                  <span>Kiai: {skinCfg.disableKiai ? 'выкл' : 'вкл'}</span>
-                  <span>Слайдер: {skinCfg.sliderFollowComboColor === false ? 'свой цвет' : 'комбо'}</span>
-                  {skinCfg.limitComboTextLength && <span>Combo: 1 цифра</span>}
+                  <span>Cursor: {skinCfg.cursorRotate ? 'rotating' : 'static'}</span>
+                  <span>Kiai: {skinCfg.disableKiai ? 'off' : 'on'}</span>
+                  <span>Slider: {skinCfg.sliderFollowComboColor === false ? 'own color' : 'combo'}</span>
+                  {skinCfg.limitComboTextLength && <span>Combo: 1 digit</span>}
                 </div>
               </div>
 
               {props.isLoadingSkin && props.skinProgress && (
                 <div className="rounded-md bg-[#000000] border border-[#362731] p-3 space-y-2">
                   <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-[#B6A3AD]">
-                    <span>Загрузка ассетов</span>
+                    <span>Loading assets</span>
                     <span className="text-[#F4A9C4]">
                       {props.skinProgress.loaded}/{props.skinProgress.total} ({skinPct}%)
                     </span>
@@ -1038,7 +1038,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     className="w-full h-8 px-3 flex items-center justify-center gap-1.5 rounded-md bg-[#1A1217] hover:bg-[#2A1A23] border border-[#362731] text-xs font-medium text-[#FAF4F7] cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5 text-[#F28B9E]" />
-                    <span>Отменить загрузку</span>
+                    <span>Cancel loading</span>
                   </button>
                 </div>
               )}
@@ -1061,8 +1061,8 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   )}
                   <span>
                     {props.activeSkin.id === 'osudroid-official'
-                      ? 'Обновить osudroid/osu-droid'
-                      : 'Загрузить osudroid/osu-droid'}
+                      ? 'Refresh osudroid/osu-droid'
+                      : 'Load osudroid/osu-droid'}
                   </span>
                 </button>
 
@@ -1083,14 +1083,14 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   className="w-full h-9 px-3 flex items-center justify-center gap-2 rounded-md bg-[#000000] hover:bg-[#120E12] border border-[#241B21] text-xs font-medium text-[#FAF4F7] cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5 text-[#F4A9C4]" />
-                  <span>Импорт скина (.zip / .osk)</span>
+                  <span>Import skin (.zip / .osk)</span>
                 </button>
               </div>
             </div>
 
             {props.storedSkins.length > 0 && (
               <div className="pt-4 border-t border-[#241B21] space-y-2">
-                <div className="text-xs font-medium text-[#B6A3AD]">Сохранённые скины</div>
+                <div className="text-xs font-medium text-[#B6A3AD]">Saved skins</div>
                 <div className="space-y-1.5">
                   {props.storedSkins.map((sk) => {
                     const active = props.activeSkin.id === sk.id;
@@ -1110,13 +1110,13 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         >
                           <div className="font-medium truncate">{sk.name}</div>
                           <div className="text-[11px] font-mono text-[#9A8590]">
-                            {sk.fileCount} файлов
+                            {sk.fileCount} files
                           </div>
                         </button>
                         <button
                           type="button"
                           onClick={() => props.onDeleteStoredSkin(sk.id)}
-                          aria-label="Удалить скин"
+                          aria-label="Delete skin"
                           className="p-1.5 text-[#9A8590] hover:text-[#F28B9E] cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1136,7 +1136,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display text-sm font-semibold text-[#FAF4F7]">
-                  Настройки и моды
+                  Settings and mods
                 </h2>
                 {settings.mods.length > 0 && (
                   <button
@@ -1144,7 +1144,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     onClick={() => onUpdateSettings({ mods: [] })}
                     className="text-[11px] font-mono text-[#9A8590] hover:text-[#F4A9C4] cursor-pointer"
                   >
-                    Сбросить ({settings.mods.length})
+                    Reset ({settings.mods.length})
                   </button>
                 )}
               </div>
@@ -1220,7 +1220,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       onClick={() => setShowModOptions((v) => !v)}
                       className="flex items-center gap-1.5 text-[12px] font-medium text-[#F4A9C4] cursor-pointer"
                     >
-                      <span>Параметры модов</span>
+                      <span>Mod parameters</span>
                       {showModOptions ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                     </button>
                     <button
@@ -1228,7 +1228,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       onClick={() => onUpdateSettings({ modSettings: { ...DEFAULT_MOD_SETTINGS } })}
                       className="text-[11px] text-[#8E7F88] hover:text-[#F4A9C4] cursor-pointer"
                     >
-                      Сбросить
+                      Reset
                     </button>
                   </div>
                   {showModOptions && (
@@ -1244,7 +1244,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       </div>
                       <input
                         type="range"
-                        aria-label="Скорость Custom Speed"
+                        aria-label="Custom Speed rate"
                         min={0.4}
                         max={2.5}
                         step={0.05}
@@ -1283,7 +1283,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                           onClick={() => updateModSettings({ daCS: null, daAR: null, daOD: null, daHP: null })}
                           className="text-[10px] font-mono text-[#9A8590] hover:text-[#F4A9C4] cursor-pointer"
                         >
-                          С карты
+                          From beatmap
                         </button>
                       </div>
                       {(
@@ -1302,12 +1302,12 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                               <span className="font-mono text-[#B6A3AD]">DA {stat.label}</span>
                               <div className="flex items-center gap-2">
                                 <span className="font-mono tabular-nums text-[#F4A9C4]">
-                                  {val != null ? eff.toFixed(1) : `${eff.toFixed(1)} (авто)`}
+                                  {val != null ? eff.toFixed(1) : `${eff.toFixed(1)} (auto)`}
                                 </span>
                                 {val != null && (
                                   <button
                                     type="button"
-                                    aria-label={`Сбросить DA ${stat.label}`}
+                                    aria-label={`Reset DA ${stat.label}`}
                                     onClick={() => updateModSettings({ [stat.field]: null })}
                                     className="text-[10px] text-[#9A8590] hover:text-[#FAF4F7] cursor-pointer"
                                   >
@@ -1334,7 +1334,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
 
                   {settings.mods.includes('MR') && (
                     <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#181216]">
-                      <span className="text-[11px] text-[#B6A3AD]">Mirror (оси)</span>
+                      <span className="text-[11px] text-[#B6A3AD]">Mirror (axes)</span>
                       <div className="flex items-center gap-0.5 bg-[#0A080A] p-0.5 rounded border border-[#241B21]">
                         {(
                           [
@@ -1363,7 +1363,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   {settings.mods.includes('HD') && (
                     <div className="space-y-1.5 pt-1 border-t border-[#181216]">
                       <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
-                        <span>HD: скрывать только круги приближения</span>
+                        <span>HD: fade approach circles only</span>
                         <input
                           type="checkbox"
                           checked={Boolean(modCfg.hdOnlyFadeApproach)}
@@ -1372,7 +1372,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         />
                       </label>
                       <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
-                        <span>HD: круг приближения на первой ноте</span>
+                        <span>HD: approach circle on first object</span>
                         <input
                           type="checkbox"
                           checked={modCfg.showFirstApproachCircle !== false}
@@ -1387,14 +1387,14 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     <div className="space-y-2 pt-1 border-t border-[#181216]">
                       <label className="block space-y-0.5">
                         <div className="flex justify-between text-[11px]">
-                          <span className="text-[#B6A3AD]">FL: задержка слежения</span>
+                          <span className="text-[#B6A3AD]">FL: follow delay</span>
                           <span className="font-mono tabular-nums text-[#F4A9C4]">
                             {(modCfg.flFollowDelay ?? 0.12).toFixed(2)}s
                           </span>
                         </div>
                         <input
                           type="range"
-                          aria-label="Задержка слежения Flashlight"
+                          aria-label="Flashlight follow delay"
                           min={0}
                           max={1.2}
                           step={0.04}
@@ -1405,14 +1405,14 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       </label>
                       <label className="block space-y-0.5">
                         <div className="flex justify-between text-[11px]">
-                          <span className="text-[#B6A3AD]">FL: размер области</span>
+                          <span className="text-[#B6A3AD]">FL: area size</span>
                           <span className="font-mono tabular-nums text-[#F4A9C4]">
                             {(modCfg.flSizeMultiplier ?? 1.0).toFixed(2)}x
                           </span>
                         </div>
                         <input
                           type="range"
-                          aria-label="Размер области Flashlight"
+                          aria-label="Flashlight area size"
                           min={0.5}
                           max={2.0}
                           step={0.05}
@@ -1422,7 +1422,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         />
                       </label>
                       <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
-                        <span>FL: сужение от комбо (100/200)</span>
+                        <span>FL: combo shrink (100/200)</span>
                         <input
                           type="checkbox"
                           checked={modCfg.flComboBasedSize !== false}
@@ -1436,9 +1436,9 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   {settings.mods.includes('AD') && (
                     <div className="space-y-2 pt-1 border-t border-[#181216]">
                       <label className="block space-y-1">
-                        <span className="text-[11px] text-[#B6A3AD]">AD: стиль анимации</span>
+                        <span className="text-[11px] text-[#B6A3AD]">AD: animation style</span>
                         <select
-                          aria-label="Стиль анимации Approach Different"
+                          aria-label="Approach Different animation style"
                           value={modCfg.adStyle ?? 'Gravity'}
                           onChange={(e) =>
                             updateModSettings({ adStyle: e.target.value as ApproachDifferentStyle })
@@ -1454,14 +1454,14 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       </label>
                       <label className="block space-y-0.5">
                         <div className="flex justify-between text-[11px]">
-                          <span className="text-[#B6A3AD]">AD: начальный масштаб</span>
+                          <span className="text-[#B6A3AD]">AD: initial scale</span>
                           <span className="font-mono tabular-nums text-[#F4A9C4]">
                             {(modCfg.adScale ?? 3.0).toFixed(1)}x
                           </span>
                         </div>
                         <input
                           type="range"
-                          aria-label="Начальный масштаб Approach Different"
+                          aria-label="Approach Different initial scale"
                           min={1.5}
                           max={10.0}
                           step={0.5}
@@ -1476,17 +1476,17 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   {settings.mods.includes('WU') && (
                     <div className="space-y-1.5 pt-1 border-t border-[#181216]">
                       <div className="flex justify-between text-[11px]">
-                        <span className="text-[#B6A3AD]">Wind Up (WU): скорость</span>
+                        <span className="text-[#B6A3AD]">Wind Up (WU): speed</span>
                         <span className="font-mono tabular-nums text-[#F4A9C4]">
                           {(modCfg.wuInitialRate ?? 1.0).toFixed(2)}x → {(modCfg.wuFinalRate ?? 1.5).toFixed(2)}x
                         </span>
                       </div>
                       <div className="grid grid-cols-2 gap-2">
                         <label className="block space-y-0.5">
-                          <span className="text-[10px] text-[#9A8590]">Начало</span>
+                          <span className="text-[10px] text-[#9A8590]">Start</span>
                           <input
                             type="range"
-                            aria-label="Начальная скорость Wind Up"
+                            aria-label="Wind Up start speed"
                             min={0.5}
                             max={2.0}
                             step={0.05}
@@ -1496,10 +1496,10 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                           />
                         </label>
                         <label className="block space-y-0.5">
-                          <span className="text-[10px] text-[#9A8590]">Конец</span>
+                          <span className="text-[10px] text-[#9A8590]">End</span>
                           <input
                             type="range"
-                            aria-label="Конечная скорость Wind Up"
+                            aria-label="Wind Up end speed"
                             min={0.5}
                             max={2.0}
                             step={0.05}
@@ -1515,17 +1515,17 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   {settings.mods.includes('WD') && (
                     <div className="space-y-1.5 pt-1 border-t border-[#181216]">
                       <div className="flex justify-between text-[11px]">
-                        <span className="text-[#B6A3AD]">Wind Down (WD): скорость</span>
+                        <span className="text-[#B6A3AD]">Wind Down (WD): speed</span>
                         <span className="font-mono tabular-nums text-[#F4A9C4]">
                           {(modCfg.wdInitialRate ?? 1.0).toFixed(2)}x → {(modCfg.wdFinalRate ?? 0.75).toFixed(2)}x
                         </span>
                       </div>
                       <div className="grid grid-cols-2 gap-2">
                         <label className="block space-y-0.5">
-                          <span className="text-[10px] text-[#9A8590]">Начало</span>
+                          <span className="text-[10px] text-[#9A8590]">Start</span>
                           <input
                             type="range"
-                            aria-label="Начальная скорость Wind Down"
+                            aria-label="Wind Down start speed"
                             min={0.5}
                             max={2.0}
                             step={0.05}
@@ -1535,10 +1535,10 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                           />
                         </label>
                         <label className="block space-y-0.5">
-                          <span className="text-[10px] text-[#9A8590]">Конец</span>
+                          <span className="text-[10px] text-[#9A8590]">End</span>
                           <input
                             type="range"
-                            aria-label="Конечная скорость Wind Down"
+                            aria-label="Wind Down end speed"
                             min={0.5}
                             max={2.0}
                             step={0.05}
@@ -1555,14 +1555,14 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     <div className="space-y-1.5 pt-1 border-t border-[#181216]">
                       <label className="block space-y-0.5">
                         <div className="flex justify-between text-[11px]">
-                          <span className="text-[#B6A3AD]">Muted: комбо полного затухания</span>
+                          <span className="text-[#B6A3AD]">Muted: full mute combo</span>
                           <span className="font-mono tabular-nums text-[#F4A9C4]">
                             {modCfg.mutedComboCount ?? 100}x
                           </span>
                         </div>
                         <input
                           type="range"
-                          aria-label="Комбо затухания Muted"
+                          aria-label="Muted combo threshold"
                           min={10}
                           max={500}
                           step={10}
@@ -1572,7 +1572,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         />
                       </label>
                       <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
-                        <span>MU: инверсия (тихо в начале)</span>
+                        <span>MU: inverse (quiet at start)</span>
                         <input
                           type="checkbox"
                           checked={Boolean(modCfg.mutedInverse)}
@@ -1581,7 +1581,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         />
                       </label>
                       <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
-                        <span>MU: заглушать и хитсаунды</span>
+                        <span>MU: mute hitsounds too</span>
                         <input
                           type="checkbox"
                           checked={Boolean(modCfg.mutedAffectsHitSounds)}
@@ -1599,7 +1599,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         <div className="flex items-center gap-1">
                           <input
                             type="number"
-                            aria-label="Seed генератора Random"
+                            aria-label="Random generator seed"
                             value={modCfg.randomSeed ?? 1337}
                             onChange={(e) =>
                               updateModSettings({ randomSeed: Math.trunc(Number(e.target.value) || 0) })
@@ -1608,8 +1608,8 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                           />
                           <button
                             type="button"
-                            title="Случайный seed"
-                            aria-label="Сгенерировать случайный seed"
+                            title="Random seed"
+                            aria-label="Generate random seed"
                             onClick={() =>
                               updateModSettings({ randomSeed: Math.floor(Math.random() * 999999) + 1 })
                             }
@@ -1621,14 +1621,14 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       </div>
                       <label className="block space-y-0.5">
                         <div className="flex justify-between text-[11px]">
-                          <span className="text-[#B6A3AD]">RN: острота углов</span>
+                          <span className="text-[#B6A3AD]">RN: angle sharpness</span>
                           <span className="font-mono tabular-nums text-[#F4A9C4]">
                             {(modCfg.randomAngleSharpness ?? 7).toFixed(1)}
                           </span>
                         </div>
                         <input
                           type="range"
-                          aria-label="Острота углов Random"
+                          aria-label="Random angle sharpness"
                           min={1}
                           max={10}
                           step={0.5}
@@ -1644,14 +1644,14 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     <div className="space-y-2 pt-1 border-t border-[#181216]">
                       <label className="block space-y-0.5">
                         <div className="flex justify-between text-[11px]">
-                          <span className="text-[#B6A3AD]">Barrel Roll: скорость</span>
+                          <span className="text-[#B6A3AD]">Barrel Roll: speed</span>
                           <span className="font-mono tabular-nums text-[#F4A9C4]">
-                            {(modCfg.brSpinSpeed ?? 0.5).toFixed(2)} об/мин
+                            {(modCfg.brSpinSpeed ?? 0.5).toFixed(2)} rpm
                           </span>
                         </div>
                         <input
                           type="range"
-                          aria-label="Скорость вращения Barrel Roll"
+                          aria-label="Barrel Roll spin speed"
                           min={0.02}
                           max={12.0}
                           step={0.02}
@@ -1661,12 +1661,12 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         />
                       </label>
                       <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="text-[#B6A3AD]">BR: направление</span>
+                        <span className="text-[#B6A3AD]">BR: direction</span>
                         <div className="flex items-center gap-0.5 bg-[#0A080A] p-0.5 rounded border border-[#241B21]">
                           {(
                             [
-                              { id: 'cw', label: 'По час.' },
-                              { id: 'ccw', label: 'Против' },
+                              { id: 'cw', label: 'CW' },
+                              { id: 'ccw', label: 'CCW' },
                             ] as const
                           ).map((dir) => (
                             <button
@@ -1695,7 +1695,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
             <div className="pt-4 border-t border-[#241B21] space-y-3.5">
               <label className="block space-y-1.5">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#C8B8C1]">Затемнение фона</span>
+                  <span className="text-[#C8B8C1]">Background dim</span>
                   <span className="font-mono tabular-nums text-[#F4A9C4]">
                     {Math.round(settings.backgroundDim * 100)}%
                   </span>
@@ -1713,7 +1713,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
 
               <label className="block space-y-1.5">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#C8B8C1]">Размер поля</span>
+                  <span className="text-[#C8B8C1]">Playfield size</span>
                   <span className="font-mono tabular-nums text-[#F4A9C4]">
                     {Math.round(settings.playfieldSize * 100)}%
                   </span>
@@ -1731,7 +1731,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
 
               <label className="block space-y-1.5">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#C8B8C1]">Размер курсора</span>
+                  <span className="text-[#C8B8C1]">Cursor size</span>
                   <span className="font-mono tabular-nums text-[#F4A9C4]">
                     {settings.cursorSize.toFixed(2)}x
                   </span>
@@ -1749,7 +1749,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
 
               <label className="block space-y-1.5">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#C8B8C1]">Длина шлейфа</span>
+                  <span className="text-[#C8B8C1]">Trail length</span>
                   <span className="font-mono tabular-nums text-[#F4A9C4]">
                     {settings.cursorTrailLength}
                   </span>
@@ -1779,7 +1779,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 <div className="space-y-2.5 pt-0.5">
                   <label className="block space-y-1">
                     <div className="flex justify-between text-[11px]">
-                      <span className="text-[#8E7F88]">Длина Long Trail</span>
+                      <span className="text-[#8E7F88]">Long Trail length</span>
                       <span className="font-mono tabular-nums text-[#F4A9C4]">
                         {settings.longTrailLength ?? 2048}
                       </span>
@@ -1796,7 +1796,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   </label>
                   <label className="block space-y-1">
                     <div className="flex justify-between text-[11px]">
-                      <span className="text-[#8E7F88]">Плотность Long Trail</span>
+                      <span className="text-[#8E7F88]">Long Trail density</span>
                       <span className="font-mono tabular-nums text-[#F4A9C4]">
                         {(settings.longTrailDensity ?? 1.0).toFixed(1)}x
                       </span>
@@ -1819,10 +1819,10 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
               {(
                 [
                   { key: 'showHud', label: 'HUD', checked: settings.showHud },
-                  { key: 'includeIntro', label: 'Интро', checked: settings.includeIntro },
-                  { key: 'includeOutro', label: 'Оутро', checked: settings.includeOutro },
-                  { key: 'showHitBursts', label: 'Оценки 300 / 100 / 50 / X', checked: settings.showHitBursts },
-                  { key: 'showFollowPoints', label: 'Направляющие точки', checked: settings.showFollowPoints },
+                  { key: 'includeIntro', label: 'Intro', checked: settings.includeIntro },
+                  { key: 'includeOutro', label: 'Outro', checked: settings.includeOutro },
+                  { key: 'showHitBursts', label: 'Hit judgments 300 / 100 / 50 / X', checked: settings.showHitBursts },
+                  { key: 'showFollowPoints', label: 'Follow points', checked: settings.showFollowPoints },
                 ] as Array<{ key: keyof RenderSettings; label: string; checked: boolean }>
               ).map((item) => (
                 <label
@@ -1847,13 +1847,13 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 onClick={() => setShowExtraHud((v) => !v)}
                 className="w-full flex items-center justify-between py-1 text-xs text-[#9A8590] hover:text-[#FAF4F7] cursor-pointer"
               >
-                <span>Элементы HUD и игры</span>
+                <span>HUD and gameplay elements</span>
                 {showExtraHud ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
               </button>
               {showExtraHud && (
                 <div className="mt-3 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-[#9A8590]">Расчёт кругов (CS)</span>
+                    <span className="text-xs text-[#9A8590]">Circle size calc (CS)</span>
                     <div className="flex items-center gap-0.5 bg-[#120E11] p-0.5 rounded-md">
                       {[
                         { id: 'droid' as const, label: 'osu!droid' },
@@ -1876,7 +1876,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   </div>
 
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-[#9A8590]">Стиль спиннера</span>
+                    <span className="text-xs text-[#9A8590]">Spinner style</span>
                     <div className="flex items-center gap-0.5 bg-[#120E11] p-0.5 rounded-md">
                       {[
                         { id: 'modern' as const, label: 'Modern' },
@@ -1900,7 +1900,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
 
                   <label className="block space-y-1">
                     <div className="flex justify-between text-xs">
-                      <span className="text-[#9A8590]">Позиция поля по вертикали</span>
+                      <span className="text-[#9A8590]">Playfield vertical position</span>
                       <span className="font-mono tabular-nums text-[#F4A9C4]">
                         {Math.round(settings.playfieldVerticalPos * 100)}%
                       </span>
@@ -1918,21 +1918,21 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
 
                   {(
                     [
-                      { key: 'showPlayfieldBorder', label: 'Рамка поля', checked: settings.showPlayfieldBorder },
-                      { key: 'showSliderEndCircles', label: 'Концы слайдеров', checked: settings.showSliderEndCircles },
-                      { key: 'showComboNumbers', label: 'Номера на кругах', checked: settings.showComboNumbers },
-                      { key: 'snakingSliders', label: 'Выдвижение слайдеров', checked: settings.snakingSliders },
-                      { key: 'showKeyOverlay', label: 'Клавиши K1 / K2', checked: settings.showKeyOverlay },
-                      { key: 'showHitErrorBar', label: 'Линейка точности', checked: settings.showHitErrorBar },
-                      { key: 'showUrCounter', label: 'UR и средний оффсет', checked: settings.showUrCounter !== false },
-                      { key: 'showPpCounter', label: 'Счётчик PP', checked: Boolean(settings.showPpCounter) },
-                      { key: 'showHitCounters', label: 'Счётчики 300/100/50/X', checked: Boolean(settings.showHitCounters) },
+                      { key: 'showPlayfieldBorder', label: 'Playfield border', checked: settings.showPlayfieldBorder },
+                      { key: 'showSliderEndCircles', label: 'Slider ends', checked: settings.showSliderEndCircles },
+                      { key: 'showComboNumbers', label: 'Numbers on circles', checked: settings.showComboNumbers },
+                      { key: 'snakingSliders', label: 'Snaking sliders', checked: settings.snakingSliders },
+                      { key: 'showKeyOverlay', label: 'Keys K1 / K2', checked: settings.showKeyOverlay },
+                      { key: 'showHitErrorBar', label: 'Hit error bar', checked: settings.showHitErrorBar },
+                      { key: 'showUrCounter', label: 'UR and avg offset', checked: settings.showUrCounter !== false },
+                      { key: 'showPpCounter', label: 'PP counter', checked: Boolean(settings.showPpCounter) },
+                      { key: 'showHitCounters', label: '300/100/50/X counters', checked: Boolean(settings.showHitCounters) },
                       { key: 'showSpeedCounters', label: 'BPM / NPS / TPS', checked: Boolean(settings.showSpeedCounters) },
-                      { key: 'showColorHitErrorMeter', label: 'Цветная линейка ошибок', checked: Boolean(settings.showColorHitErrorMeter) },
-                      { key: 'showAimErrorMeter', label: 'Радар прицела', checked: Boolean(settings.showAimErrorMeter) },
-                      { key: 'showLinearProgress', label: 'Нижний прогресс песни', checked: Boolean(settings.showLinearProgress) },
-                      { key: 'showLeaderboard', label: 'Мини-таблица рекордов', checked: Boolean(settings.showLeaderboard) },
-                      { key: 'showStrainOverlay', label: 'График сложности', checked: settings.showStrainOverlay !== false },
+                      { key: 'showColorHitErrorMeter', label: 'Colored error bar', checked: Boolean(settings.showColorHitErrorMeter) },
+                      { key: 'showAimErrorMeter', label: 'Aim error radar', checked: Boolean(settings.showAimErrorMeter) },
+                      { key: 'showLinearProgress', label: 'Bottom song progress', checked: Boolean(settings.showLinearProgress) },
+                      { key: 'showLeaderboard', label: 'Mini leaderboard', checked: Boolean(settings.showLeaderboard) },
+                      { key: 'showStrainOverlay', label: 'Strain graph', checked: settings.showStrainOverlay !== false },
                     ] as Array<{ key: keyof RenderSettings; label: string; checked: boolean }>
                   ).map((item) => (
                     <label
@@ -1959,13 +1959,13 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 onClick={() => setShowVisualFx((v) => !v)}
                 className="w-full flex items-center justify-between py-1 text-xs text-[#9A8590] hover:text-[#FAF4F7] cursor-pointer"
               >
-                <span>Эффекты и автоплей</span>
+                <span>Effects and autoplay</span>
                 {showVisualFx ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
               </button>
               {showVisualFx && (
                 <div className="mt-3 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-[#9A8590]">Экран паузы</span>
+                    <span className="text-xs text-[#9A8590]">Break screen</span>
                     <div className="flex items-center gap-0.5 bg-[#120E11] p-0.5 rounded-md">
                       {[
                         { id: 'lazer' as const, label: 'lazer' },
@@ -1988,13 +1988,13 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   </div>
 
                   <label className="block space-y-1">
-                    <span className="text-[11px] text-[#9A8590]">Траектория Autoplay</span>
+                    <span className="text-[11px] text-[#9A8590]">Autoplay path</span>
                     <select
                       value={settings.autoPlayStyle ?? 'spline'}
                       onChange={(e) => onUpdateSettings({ autoPlayStyle: e.target.value as AutoPlayStyle })}
                       className="w-full h-8 px-2.5 rounded-md bg-[#120E11] text-xs font-mono text-[#FAF4F7] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#F4A9C4]"
                     >
-                      <option value="spline">Spline (по умолчанию)</option>
+                      <option value="spline">Spline (default)</option>
                       <option value="flower">Flower (AngleOffset)</option>
                       <option value="momentum">Momentum</option>
                       <option value="bezier">Bezier</option>
@@ -2009,9 +2009,9 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
 
                   <label className="block space-y-1">
                     <div className="flex justify-between text-xs">
-                      <span className="text-[#9A8590]">Калейдоскоп</span>
+                      <span className="text-[#9A8590]">Kaleidoscope</span>
                       <span className="font-mono tabular-nums text-[#F4A9C4]">
-                        {(settings.mandalaMirrors ?? 0) >= 2 ? `${settings.mandalaMirrors}x` : 'Выкл'}
+                        {(settings.mandalaMirrors ?? 0) >= 2 ? `${settings.mandalaMirrors}x` : 'Off'}
                       </span>
                     </div>
                     <input
@@ -2029,19 +2029,19 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   </label>
 
                   <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Размытие фона</span>
+                    <span>Background blur</span>
                     <input type="checkbox" checked={Boolean(settings.backgroundBlur)} onChange={(e) => onUpdateSettings({ backgroundBlur: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
                   </label>
 
                   <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Параллакс фона</span>
+                    <span>Background parallax</span>
                     <input type="checkbox" checked={settings.parallaxEnabled !== false} onChange={(e) => onUpdateSettings({ parallaxEnabled: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
                   </label>
 
                   {settings.parallaxEnabled !== false && (
                     <label className="block space-y-1">
                       <div className="flex justify-between text-[11px]">
-                        <span className="text-[#8E7F88]">Сила параллакса</span>
+                        <span className="text-[#8E7F88]">Parallax strength</span>
                         <span className="font-mono tabular-nums text-[#F4A9C4]">{Math.round((settings.parallaxStrength ?? 0.35) * 100)}%</span>
                       </div>
                       <input type="range" min={0.05} max={1.0} step={0.05} value={settings.parallaxStrength ?? 0.35} onChange={(e) => onUpdateSettings({ parallaxStrength: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
@@ -2049,7 +2049,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   )}
 
                   <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Треугольники фона</span>
+                    <span>Background triangles</span>
                     <input type="checkbox" checked={settings.trianglesEnabled !== false} onChange={(e) => onUpdateSettings({ trianglesEnabled: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
                   </label>
 
@@ -2057,21 +2057,21 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     <div className="space-y-2">
                       <label className="block space-y-1">
                         <div className="flex justify-between text-[11px]">
-                          <span className="text-[#8E7F88]">Плотность</span>
+                          <span className="text-[#8E7F88]">Density</span>
                           <span className="font-mono tabular-nums text-[#F4A9C4]">{(settings.triangleDensity ?? 1.0).toFixed(1)}x</span>
                         </div>
                         <input type="range" min={0.3} max={2.5} step={0.1} value={settings.triangleDensity ?? 1.0} onChange={(e) => onUpdateSettings({ triangleDensity: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
                       </label>
                       <label className="block space-y-1">
                         <div className="flex justify-between text-[11px]">
-                          <span className="text-[#8E7F88]">Размер</span>
+                          <span className="text-[#8E7F88]">Size</span>
                           <span className="font-mono tabular-nums text-[#F4A9C4]">{(settings.triangleScale ?? 1.0).toFixed(1)}x</span>
                         </div>
                         <input type="range" min={0.4} max={2.2} step={0.1} value={settings.triangleScale ?? 1.0} onChange={(e) => onUpdateSettings({ triangleScale: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
                       </label>
                       <label className="block space-y-1">
                         <div className="flex justify-between text-[11px]">
-                          <span className="text-[#8E7F88]">Скорость</span>
+                          <span className="text-[#8E7F88]">Speed</span>
                           <span className="font-mono tabular-nums text-[#F4A9C4]">{(settings.triangleSpeed ?? 1.0).toFixed(1)}x</span>
                         </div>
                         <input type="range" min={0.3} max={2.5} step={0.1} value={settings.triangleSpeed ?? 1.0} onChange={(e) => onUpdateSettings({ triangleSpeed: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
@@ -2080,14 +2080,14 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   )}
 
                   <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Вспышка Kiai</span>
+                    <span>Kiai flash</span>
                     <input type="checkbox" checked={settings.kiaiFlash !== false} onChange={(e) => onUpdateSettings({ kiaiFlash: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
                   </label>
 
                   {settings.kiaiFlash !== false && (
                     <label className="block space-y-1">
                       <div className="flex justify-between text-[11px]">
-                        <span className="text-[#8E7F88]">Яркость Kiai</span>
+                        <span className="text-[#8E7F88]">Kiai brightness</span>
                         <span className="font-mono tabular-nums text-[#F4A9C4]">{Math.round((settings.kiaiFlashBrightness ?? 0.2) * 100)}%</span>
                       </div>
                       <input type="range" min={0.05} max={0.6} step={0.05} value={settings.kiaiFlashBrightness ?? 0.2} onChange={(e) => onUpdateSettings({ kiaiFlashBrightness: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
@@ -2095,24 +2095,24 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   )}
 
                   <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Искры Kiai</span>
+                    <span>Kiai sparks</span>
                     <input type="checkbox" checked={settings.kiaiParticles !== false} onChange={(e) => onUpdateSettings({ kiaiParticles: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
                   </label>
 
                   <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Пульсация кругов</span>
+                    <span>Hit circle pulse</span>
                     <input type="checkbox" checked={settings.hitCirclePulse !== false} onChange={(e) => onUpdateSettings({ hitCirclePulse: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
                   </label>
 
                   <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Свечение (Bloom)</span>
+                    <span>Glow (Bloom)</span>
                     <input type="checkbox" checked={Boolean(settings.shaderEffects)} onChange={(e) => onUpdateSettings({ shaderEffects: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
                   </label>
 
                   {settings.shaderEffects && (
                     <label className="block space-y-1">
                       <div className="flex justify-between text-[11px]">
-                        <span className="text-[#8E7F88]">Сила Bloom</span>
+                        <span className="text-[#8E7F88]">Bloom strength</span>
                         <span className="font-mono tabular-nums text-[#F4A9C4]">{Math.round((settings.bloomIntensity ?? 0.08) * 100)}%</span>
                       </div>
                       <input type="range" min={0.02} max={0.25} step={0.01} value={settings.bloomIntensity ?? 0.08} onChange={(e) => onUpdateSettings({ bloomIntensity: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
@@ -2120,22 +2120,22 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   )}
 
                   <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Растяжение курсора</span>
+                    <span>Cursor squash stretch</span>
                     <input type="checkbox" checked={settings.cursorSquashStretch !== false} onChange={(e) => onUpdateSettings({ cursorSquashStretch: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
                   </label>
 
                   <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Шлейф размытия курсора</span>
+                    <span>Cursor blur trail</span>
                     <input type="checkbox" checked={Boolean(settings.cursorDirectionalBlur)} onChange={(e) => onUpdateSettings({ cursorDirectionalBlur: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
                   </label>
 
                   <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Волна клика</span>
+                    <span>Click ripple</span>
                     <input type="checkbox" checked={Boolean(settings.cursorRipple)} onChange={(e) => onUpdateSettings({ cursorRipple: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
                   </label>
 
                   <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Авторазмер курсора от CS</span>
+                    <span>Auto cursor size from CS</span>
                     <input type="checkbox" checked={Boolean(settings.automaticCursorSizing)} onChange={(e) => onUpdateSettings({ automaticCursorSizing: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
                   </label>
                 </div>
@@ -2149,11 +2149,11 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
           <>
             <div className="space-y-3">
               <h2 className="font-display text-sm font-semibold text-[#FAF4F7]">
-                Экспорт видео
+                Video export
               </h2>
 
               <div className="space-y-1.5">
-                <span className="text-[11px] text-[#B6A3AD]">Пресет качества</span>
+                <span className="text-[11px] text-[#B6A3AD]">Quality preset</span>
                 <div className="grid grid-cols-4 gap-1.5">
                   {(
                     [
@@ -2172,7 +2172,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       },
                       {
                         id: 'balanced',
-                        label: 'Баланс',
+                        label: 'Balanced',
                         apply: {
                           exportQualityPreset: 'balanced' as const,
                           exportHeight: 1080,
@@ -2185,7 +2185,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       },
                       {
                         id: 'high',
-                        label: 'Высокое',
+                        label: 'High',
                         apply: {
                           exportQualityPreset: 'high' as const,
                           exportHeight: 1080,
@@ -2198,7 +2198,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       },
                       {
                         id: 'ultra',
-                        label: 'Ультра',
+                        label: 'Ultra',
                         apply: {
                           exportQualityPreset: 'ultra' as const,
                           exportHeight: 1440,
@@ -2232,7 +2232,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
 
               <div className="grid grid-cols-2 gap-2.5">
                 <label className="space-y-1">
-                  <span className="text-[11px] text-[#B6A3AD]">Разрешение</span>
+                  <span className="text-[11px] text-[#B6A3AD]">Resolution</span>
                   <select
                     value={settings.exportHeight}
                     onChange={(e) => {
@@ -2254,7 +2254,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 </label>
 
                 <label className="space-y-1">
-                  <span className="text-[11px] text-[#B6A3AD]">Частота кадров</span>
+                  <span className="text-[11px] text-[#B6A3AD]">Frame rate</span>
                   <select
                     value={settings.exportFps}
                     onChange={(e) =>
@@ -2277,7 +2277,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 </label>
 
                 <label className="space-y-1">
-                  <span className="text-[11px] text-[#B6A3AD]">Пропорции</span>
+                  <span className="text-[11px] text-[#B6A3AD]">Aspect ratio</span>
                   <select
                     value={settings.exportAspect}
                     onChange={(e) =>
@@ -2294,7 +2294,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 </label>
 
                 <label className="space-y-1">
-                  <span className="text-[11px] text-[#B6A3AD]">Формат</span>
+                  <span className="text-[11px] text-[#B6A3AD]">Format</span>
                   <select
                     value={settings.exportFormat}
                     onChange={(e) =>
@@ -2304,14 +2304,14 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     }
                     className="w-full h-9 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] focus:outline-none focus:border-[#F4A9C4]"
                   >
-                    <option value="auto">Авто (MP4 High)</option>
+                    <option value="auto">Auto (MP4 High)</option>
                     <option value="mp4">MP4 (H.264 High)</option>
                     <option value="webm">WebM (VP9)</option>
                   </select>
                 </label>
 
                 <label className="space-y-1">
-                  <span className="text-[11px] text-[#B6A3AD]">Режим битрейта</span>
+                  <span className="text-[11px] text-[#B6A3AD]">Bitrate mode</span>
                   <select
                     value={settings.exportBitrateMode ?? 'variable'}
                     onChange={(e) =>
@@ -2322,13 +2322,13 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     }
                     className="w-full h-9 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] focus:outline-none focus:border-[#F4A9C4]"
                   >
-                    <option value="variable">VBR (переменный)</option>
-                    <option value="constant">CBR (постоянный)</option>
+                    <option value="variable">VBR (variable)</option>
+                    <option value="constant">CBR (constant)</option>
                   </select>
                 </label>
 
                 <label className="space-y-1">
-                  <span className="text-[11px] text-[#B6A3AD]">Звук / Ключ-кадры</span>
+                  <span className="text-[11px] text-[#B6A3AD]">Audio / Keyframes</span>
                   <div className="grid grid-cols-2 gap-1.5">
                     <select
                       value={settings.exportAudioBitrateKbps ?? 192}
@@ -2362,7 +2362,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 </label>
 
                 <label className="col-span-2 space-y-1">
-                  <span className="text-[11px] text-[#B6A3AD]">Скорость кодирования</span>
+                  <span className="text-[11px] text-[#B6A3AD]">Encoding speed</span>
                   <select
                     value={settings.exportEncoderSpeed ?? 'fast'}
                     onChange={(e) =>
@@ -2372,17 +2372,17 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     }
                     className="w-full h-9 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] focus:outline-none focus:border-[#F4A9C4]"
                   >
-                    <option value="fast">Быстрая (VM / HW · без потери резкости)</option>
-                    <option value="quality">Макс. сжатие (медленнее на CPU)</option>
+                    <option value="fast">Fast (VM / HW · no sharpness loss)</option>
+                    <option value="quality">Max compression (slower on CPU)</option>
                   </select>
                 </label>
               </div>
 
               <label className="block space-y-1.5 pt-1">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#B6A3AD]">Битрейт видео</span>
+                  <span className="text-[#B6A3AD]">Video bitrate</span>
                   <span className="font-mono tabular-nums text-[#F4A9C4]">
-                    {settings.exportBitrateMbps} Мбит/с
+                    {settings.exportBitrateMbps} Mbps
                   </span>
                 </div>
                 <input
@@ -2416,9 +2416,9 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   );
                   return (
                     <div className="flex justify-between text-[11px] font-mono tabular-nums text-[#9A8590]">
-                      <span>Оценка размера</span>
+                      <span>Size estimate</span>
                       <span className={estMb > 49 ? 'text-[#F2D69B]' : 'text-[#B6A3AD]'}>
-                        ~{estMb.toFixed(1)} МБ
+                        ~{estMb.toFixed(1)} MB
                       </span>
                     </div>
                   );
@@ -2427,7 +2427,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
 
               <div className="space-y-1.5 pt-1">
                 <label className="flex items-center justify-between gap-2 text-xs text-[#FAF4F7] cursor-pointer py-1">
-                  <span>Интро с инфо о карте (2.8с)</span>
+                  <span>Intro with beatmap info (2.8s)</span>
                   <input
                     type="checkbox"
                     checked={settings.includeIntro}
@@ -2437,7 +2437,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 </label>
 
                 <label className="flex items-center justify-between gap-2 text-xs text-[#FAF4F7] cursor-pointer py-1">
-                  <span>Оутро с результатами (4.2с)</span>
+                  <span>Outro with results (4.2s)</span>
                   <input
                     type="checkbox"
                     checked={settings.includeOutro}
@@ -2447,7 +2447,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 </label>
 
                 <label className="flex items-center justify-between gap-2 text-xs text-[#FAF4F7] cursor-pointer py-1">
-                  <span>Включить музыку и хитсаунды</span>
+                  <span>Include music and hitsounds</span>
                   <input
                     type="checkbox"
                     checked={settings.exportIncludeAudio}
@@ -2466,10 +2466,10 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-medium text-[#FAF4F7]">
                       {props.renderJob.status === 'preparing'
-                        ? 'Подготовка...'
+                        ? 'Preparing...'
                         : props.renderJob.status === 'finalizing'
-                          ? 'Сохранение контейнера...'
-                          : 'Идёт рендеринг'}
+                          ? 'Saving container...'
+                          : 'Rendering'}
                     </span>
                     <span className="font-mono tabular-nums text-[#F4A9C4] font-semibold">
                       {Math.round(props.renderJob.progress * 100)}%
@@ -2485,10 +2485,10 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
 
                   <div className="text-[11px] font-mono tabular-nums text-[#B6A3AD] space-y-0.5">
                     <div>
-                      Кадр {props.renderJob.currentFrame} / {props.renderJob.totalFrames}
+                      Frame {props.renderJob.currentFrame} / {props.renderJob.totalFrames}
                     </div>
                     <div>
-                      Прошло {formatTimeMs(props.renderJob.elapsedSec * 1000)} · Осталось ~
+                      Elapsed {formatTimeMs(props.renderJob.elapsedSec * 1000)} · Remaining ~
                       {formatTimeMs(props.renderJob.etaSec * 1000)}
                     </div>
                     <div className="text-[#9A8590]">{props.renderJob.codecLabel}</div>
@@ -2500,7 +2500,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     className="w-full h-9 px-3 flex items-center justify-center gap-2 rounded-md bg-[#1A1217] hover:bg-[#2A1A23] border border-[#362731] text-xs font-medium text-[#FAF4F7] cursor-pointer"
                   >
                     <Square className="w-3 h-3 text-[#F28B9E]" />
-                    <span>Отменить рендер</span>
+                    <span>Cancel render</span>
                   </button>
                 </div>
               ) : (
@@ -2511,13 +2511,13 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   className="w-full h-10 px-4 flex items-center justify-center gap-2 rounded-md bg-[#F4A9C4] hover:bg-[#F9C1D5] text-[#14090E] text-sm font-semibold disabled:opacity-35 transition-colors cursor-pointer"
                 >
                   <Film className="w-4 h-4" />
-                  <span>Начать рендер видео</span>
+                  <span>Start video render</span>
                 </button>
               )}
 
               {props.renderJob.status === 'cancelled' && (
                 <div className="text-xs text-[#B6A3AD] px-3 py-2 rounded-md bg-[#000000] border border-[#241B21]">
-                  Рендер отменён.
+                  Render cancelled.
                 </div>
               )}
 
@@ -2532,7 +2532,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 <div className="rounded-md bg-[#000000] border border-[#241B21] p-3.5 space-y-3">
                   <div className="flex items-center gap-2 text-xs font-medium text-[#9EE2BD]">
                     <Check className="w-4 h-4" />
-                    <span>Видео готово к скачиванию</span>
+                    <span>Video ready to download</span>
                   </div>
 
                   <video
@@ -2552,7 +2552,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     className="w-full h-9 px-4 flex items-center justify-center gap-2 rounded-md bg-[#F4A9C4] hover:bg-[#F9C1D5] text-[#14090E] text-xs font-semibold transition-colors"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>Скачать видео</span>
+                    <span>Download video</span>
                   </a>
                 </div>
               )}
@@ -2567,7 +2567,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
               >
                 <span className="flex items-center gap-2">
                   <Bot className="w-3.5 h-3.5 text-[#F4A9C4]" />
-                  <span>Автоматизация для ботов (API)</span>
+                  <span>Bot automation (API)</span>
                 </span>
                 {showBotPanel ? (
                   <ChevronUp className="w-3.5 h-3.5 text-[#9A8590]" />
@@ -2770,25 +2770,25 @@ export async function renderForDiscord({ scoreId, replayBuf, replayName, mapBuf,
   return video;
 }`;
 
-                const restSnippet = `# 1. Проверка возможностей, модов и лимитов
+                const restSnippet = `# 1. Check capabilities, mods and limits
 GET  ${origin}/api/bot/capabilities
 
-# 2. Единый поиск карты, игрока и лидерборда (scoreId / player / md5 / beatmapId / q)
+# 2. Unified lookup for map, player and leaderboard (scoreId / player / md5 / beatmapId / q)
 GET  ${origin}/api/bot/resolve?player=Alekei&scoreId=123456
 
-# 3. Загрузка .odr / .edr / .osr / .osz / .osu / .osk (raw binary + X-Filename или JSON base64)
+# 3. Upload .odr / .edr / .osr / .osz / .osu / .osk (raw binary + X-Filename or JSON base64)
 POST ${origin}/api/bot/upload
-     Headers: X-Filename: replay.odr  (или Authorization: Bearer $BOT_API_TOKEN)
+     Headers: X-Filename: replay.odr  (or Authorization: Bearer $BOT_API_TOKEN)
      -> { "token": "uuid", "kind": "replay|map|skin" }
 
-# 4. Создание задачи рендера (replayToken + mapToken + skinToken или scoreId)
+# 4. Create render job (replayToken + mapToken + skinToken or scoreId)
 POST ${origin}/api/bot/prepare
      -> { "jobId", "statusPath", "videoPath", "renderUrl" }
 
-# 5. Открой renderUrl в Playwright, отслеживай прогресс и забери готовое видео
+# 5. Open renderUrl in Playwright, track progress and fetch the finished video
 GET    ${origin}/api/bot/job/:jobId        # progress, etaSec, resultAvailable
-GET    ${origin}/api/bot/job/:jobId/video  # готовый MP4 / WebM
-DELETE ${origin}/api/bot/job/:jobId        # очистка памяти после отправки`;
+GET    ${origin}/api/bot/job/:jobId/video  # finished MP4 / WebM
+DELETE ${origin}/api/bot/job/:jobId        # free memory after download`;
 
                 const activeSnippet =
                   botFramework === 'telegram'
@@ -2802,9 +2802,9 @@ DELETE ${origin}/api/bot/job/:jobId        # очистка памяти пос�
                 return (
                   <div className="mt-2 rounded-md bg-[#000000] border border-[#241B21] p-3 space-y-2.5 text-[11px]">
                     <div className="text-[#B6A3AD] leading-relaxed">
-                      Боты могут загружать <span className="font-mono text-[#F4A9C4]">.odr/.edr/.osr/.osz/.osk</span> через{' '}
-                      <span className="font-mono text-[#F4A9C4]">/api/bot/upload</span>, искать карты/лидерборды через{' '}
-                      <span className="font-mono text-[#F4A9C4]">/api/bot/resolve</span>, отслеживать прогресс и забирать MP4 по API.
+                      Bots can upload <span className="font-mono text-[#F4A9C4]">.odr/.edr/.osr/.osz/.osk</span> via{' '}
+                      <span className="font-mono text-[#F4A9C4]">/api/bot/upload</span>, search maps/leaderboards via{' '}
+                      <span className="font-mono text-[#F4A9C4]">/api/bot/resolve</span>, track progress and fetch MP4 via the API.
                     </div>
 
                     <button
@@ -2815,7 +2815,7 @@ DELETE ${origin}/api/bot/job/:jobId        # очистка памяти пос�
                       <span className="font-mono truncate text-[#F4A9C4]">{botDeepLink}</span>
                       <span className="shrink-0 flex items-center gap-1 text-[10px] text-[#B6A3AD]">
                         <Copy className="w-3 h-3" />
-                        {copiedKey === 'url' ? 'Скопировано' : 'URL'}
+                        {copiedKey === 'url' ? 'Copied' : 'URL'}
                       </span>
                     </button>
 
@@ -2849,7 +2849,7 @@ DELETE ${origin}/api/bot/job/:jobId        # очистка памяти пос�
                         className="px-2 py-0.5 flex items-center gap-1 rounded bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-[10px] text-[#FAF4F7] cursor-pointer"
                       >
                         <Copy className="w-3 h-3 text-[#F4A9C4]" />
-                        <span>{copiedKey === 'code' ? 'Готово' : 'Копировать'}</span>
+                        <span>{copiedKey === 'code' ? 'Done' : 'Copy'}</span>
                       </button>
                     </div>
 

@@ -114,7 +114,7 @@ export const TimelineBar = memo(function TimelineBar({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         role="slider"
-        aria-label="Позиция воспроизведения"
+        aria-label="Playback position"
         aria-valuemin={0}
         aria-valuemax={Math.round(totalSpanMs / 1000)}
         aria-valuenow={Math.round(elapsedMs / 1000)}
@@ -146,7 +146,7 @@ export const TimelineBar = memo(function TimelineBar({
             type="button"
             onClick={onRestart}
             disabled={!hasBeatmap}
-            aria-label="В начало"
+            aria-label="Jump to start"
             className="h-9 w-9 flex items-center justify-center rounded-md text-[#B6A3AD] hover:text-[#FAF4F7] hover:bg-[#171115] disabled:opacity-35 transition-colors cursor-pointer"
           >
             <RotateCcw className="w-4 h-4" />
@@ -155,7 +155,7 @@ export const TimelineBar = memo(function TimelineBar({
             type="button"
             onClick={() => onSeek(Math.max(effectiveMin, currentTimeMs - 5000))}
             disabled={!hasBeatmap}
-            aria-label="Назад 5 секунд"
+            aria-label="Back 5 seconds"
             className="h-9 w-9 flex items-center justify-center rounded-md text-[#B6A3AD] hover:text-[#FAF4F7] hover:bg-[#171115] disabled:opacity-35 transition-colors cursor-pointer"
           >
             <SkipBack className="w-4 h-4" />
@@ -164,7 +164,7 @@ export const TimelineBar = memo(function TimelineBar({
             type="button"
             onClick={onTogglePlay}
             disabled={!hasBeatmap}
-            aria-label={isPlaying ? 'Пауза' : 'Воспроизвести'}
+            aria-label={isPlaying ? 'Pause' : 'Play'}
             className="h-9 w-11 flex items-center justify-center rounded-md bg-[#F4A9C4] hover:bg-[#F9C1D5] text-[#14090E] disabled:opacity-35 transition-colors shrink-0 cursor-pointer"
           >
             {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
@@ -173,7 +173,7 @@ export const TimelineBar = memo(function TimelineBar({
             type="button"
             onClick={() => onSeek(Math.min(effectiveMax, currentTimeMs + 5000))}
             disabled={!hasBeatmap}
-            aria-label="Вперед 5 секунд"
+            aria-label="Forward 5 seconds"
             className="h-9 w-9 flex items-center justify-center rounded-md text-[#B6A3AD] hover:text-[#FAF4F7] hover:bg-[#171115] disabled:opacity-35 transition-colors cursor-pointer"
           >
             <SkipForward className="w-4 h-4" />
@@ -208,15 +208,15 @@ export const TimelineBar = memo(function TimelineBar({
             <button
               type="button"
               onClick={() => onChangeMusicVolume(musicVolume > 0 ? 0 : 0.65)}
-              aria-label="Громкость музыки"
+              aria-label="Music volume"
               className="hover:text-[#F4A9C4] transition-colors cursor-pointer"
             >
               {musicVolume > 0 ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
             </button>
-            <span className="text-[11px]">Музыка</span>
+            <span className="text-[11px]">Music</span>
             <input
               type="range"
-              aria-label="Уровень громкости музыки"
+              aria-label="Music volume level"
               min={0}
               max={1}
               step={0.02}
@@ -226,10 +226,10 @@ export const TimelineBar = memo(function TimelineBar({
             />
           </label>
           <label className="flex items-center gap-2 whitespace-nowrap">
-            <span className="text-[11px]">Звуки</span>
+            <span className="text-[11px]">Sounds</span>
             <input
               type="range"
-              aria-label="Уровень громкости хитсаундов"
+              aria-label="Hitsound volume level"
               min={0}
               max={1}
               step={0.02}

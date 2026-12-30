@@ -398,8 +398,8 @@ export default function App() {
       skinAbortRef.current = null;
       setIsLoadingSkin(false);
       setSkinProgress(null);
-      setSkinMessage('Загрузка ассетов отменена.');
-      flashNotice('Загрузка скина отменена');
+      setSkinMessage('Asset loading cancelled.');
+      flashNotice('Skin loading cancelled');
     }
   }, [flashNotice]);
 
@@ -408,7 +408,7 @@ export default function App() {
       searchAbortRef.current.abort();
       searchAbortRef.current = null;
       setIsSearching(false);
-      flashNotice('Поиск карт отменён');
+      flashNotice('Map search cancelled');
     }
   }, [flashNotice]);
 
@@ -419,7 +419,7 @@ export default function App() {
       setDownloadingSetId(null);
       setDownloadProgress(null);
       setDownloadLabel('');
-      flashNotice('Скачивание карты отменено');
+      flashNotice('Map download cancelled');
     }
   }, [flashNotice]);
 
@@ -428,7 +428,7 @@ export default function App() {
       replayAbortRef.current.abort();
       replayAbortRef.current = null;
       setIsFetchingReplay(false);
-      flashNotice('Загрузка реплея отменена');
+      flashNotice('Replay loading cancelled');
     }
   }, [flashNotice]);
 
@@ -437,7 +437,7 @@ export default function App() {
       lookupAbortRef.current.abort();
       lookupAbortRef.current = null;
       setIsLookingUpMap(false);
-      flashNotice('Автопоиск карты отменён');
+      flashNotice('Auto map lookup cancelled');
     }
   }, [flashNotice]);
 
@@ -483,7 +483,7 @@ export default function App() {
           renderer.setSkin(custom);
           dirtyRef.current = true;
           await audio.loadSkinSounds(custom);
-          setSkinMessage(`Активен скин «${custom.name}».`);
+          setSkinMessage(`Skin "${custom.name}" is active.`);
           return;
         }
       }
@@ -493,7 +493,7 @@ export default function App() {
         skinAbortRef.current = controller;
         setIsLoadingSkin(true);
         setSkinProgress({ loaded: 0, total: 1 });
-        setSkinMessage('Загрузка официальных ассетов osudroid/osu-droid…');
+        setSkinMessage('Loading official osudroid/osu-droid assets...');
 
         const loadPromise = loadOfficialOsuDroidSkin(
           (loaded, total) => {
@@ -518,14 +518,14 @@ export default function App() {
             dirtyRef.current = true;
             await audio.loadSkinSounds(skin);
             setSkinMessage(
-              `Клиентские ассеты: ${skin.loadedImageCount} текстур, ${skin.loadedSoundCount} звуков.`,
+              `Client assets: ${skin.loadedImageCount} textures, ${skin.loadedSoundCount} sounds.`,
             );
           } else {
-            setSkinMessage('GitHub недоступен — активен встроенный рендер.');
+            setSkinMessage('GitHub is unavailable, using the built-in renderer.');
           }
         } catch (err) {
           if (!cancelled && !isAbortError(err)) {
-            setSkinMessage('Не удалось загрузить ассеты osudroid/osu-droid.');
+            setSkinMessage('Failed to load osudroid/osu-droid assets.');
           }
         } finally {
           skinLoadPromiseRef.current = null;
@@ -576,14 +576,14 @@ export default function App() {
         };
         if (controller.signal.aborted) return;
         if (!res.ok) {
-          setSearchError(data.error || 'Не удалось получить карты с зеркал.');
+          setSearchError(data.error || 'Failed to fetch maps from mirrors.');
           setSearchResults([]);
         } else {
           setSearchResults(Array.isArray(data.results) ? data.results : []);
         }
       } catch (err) {
         if (!isAbortError(err)) {
-          setSearchError('Сервер поиска временно недоступен.');
+          setSearchError('Search server is temporarily unavailable.');
         }
       } finally {
         if (searchAbortRef.current === controller) {
@@ -691,7 +691,7 @@ export default function App() {
 
       setDownloadingSetId(set.id);
       setDownloadProgress(null);
-      setDownloadLabel(`Скачивание: ${set.title}`);
+      setDownloadLabel(`Download: ${set.title}`);
       setSearchError(null);
       try {
         const bytes = await fetchBytesWithProgress(
@@ -702,18 +702,18 @@ export default function App() {
             const mbLoaded = (loaded / (1024 * 1024)).toFixed(1);
             if (total) {
               setDownloadProgress(loaded / total);
-              setDownloadLabel(`${set.title} (${mbLoaded} / ${(total / (1024 * 1024)).toFixed(1)} МБ)`);
+              setDownloadLabel(`${set.title} (${mbLoaded} / ${(total / (1024 * 1024)).toFixed(1)} MB)`);
             } else {
               setDownloadProgress(null);
-              setDownloadLabel(`${set.title} (${mbLoaded} МБ)`);
+              setDownloadLabel(`${set.title} (${mbLoaded} MB)`);
             }
           },
         );
         if (controller.signal.aborted) return;
-        setDownloadLabel('Распаковка архива .osz…');
+        setDownloadLabel('Unpacking .osz archive...');
         const osz = unpackOsz(bytes);
         if (osz.diffs.length === 0) {
-          throw new Error('В архиве не найдены файлы .osu.');
+          throw new Error('No .osu files found in the archive.');
         }
         setUnpackedOsz(osz);
         setAvailableDiffs(osz.diffs);
@@ -754,10 +754,10 @@ export default function App() {
         setActiveBeatmapId(preferDiffId ?? set.beatmaps[0]?.id ?? null);
         await activateBeatmap(built, false);
         const suffix = matchedByLabel ? ` (${matchedByLabel})` : '';
-        flashNotice(`Карта загружена${suffix}: ${built.metadata.title} [${built.metadata.version}]`);
+        flashNotice(`Map loaded${suffix}: ${built.metadata.title} [${built.metadata.version}]`);
       } catch (err) {
         if (!isAbortError(err)) {
-          setSearchError(err instanceof Error ? err.message : 'Не удалось скачать архив .osz.');
+          setSearchError(err instanceof Error ? err.message : 'Failed to download the .osz archive.');
         }
       } finally {
         if (downloadAbortRef.current === controller) {
@@ -779,13 +779,13 @@ export default function App() {
         parsed.beatmapMd5 &&
         beatmapRef.current.metadata.md5.toLowerCase() === parsed.beatmapMd5.toLowerCase()
       ) {
-        flashNotice('Карта уже совпадает с реплеем по MD5');
+        flashNotice('Beatmap already matches the replay by MD5');
         return;
       }
 
       const hints = extractReplayMapHints(parsed);
       if (!hints.md5 && !externalBeatmapId && !hints.setId && !hints.query) {
-        setReplayError('В реплее нет MD5 или названия карты — выбери .osz / .osu вручную.');
+        setReplayError('Replay has no MD5 or beatmap name. Pick a .osz / .osu manually.');
         return;
       }
 
@@ -811,7 +811,7 @@ export default function App() {
         if (!res.ok) {
           const errData = (await res.json().catch(() => ({}))) as { error?: string };
           setReplayError(
-            errData.error || 'Не удалось найти карту автоматически. Найди её во вкладке «Карты» или загрузи .osz.',
+            errData.error || 'Could not find the beatmap automatically. Find it in the Maps tab or load a .osz.',
           );
           if (hints.query) setSearchQuery(hints.query);
           return;
@@ -824,17 +824,17 @@ export default function App() {
         if (data.beatmapset && !controller.signal.aborted) {
           const label =
             data.matchedBy === 'md5'
-              ? 'точное совпадение MD5'
+              ? 'exact MD5 match'
               : data.matchedBy === 'beatmapId'
-                ? 'по Beatmap ID'
+                ? 'by Beatmap ID'
                 : data.matchedBy === 'setId'
-                  ? 'по Set ID'
-                  : 'по названию';
+                  ? 'by Set ID'
+                  : 'by name';
           await downloadBeatmapSet(data.beatmapset, data.beatmapId, hints.md5, hints.version, label);
         }
       } catch (err) {
         if (!isAbortError(err)) {
-          setReplayError('Ошибка сети при поиске карты для реплея.');
+          setReplayError('Network error while looking up the map for the replay.');
         }
       } finally {
         if (lookupAbortRef.current === controller) {
@@ -866,7 +866,7 @@ export default function App() {
         if (lower.endsWith('.osz') || lower.endsWith('.zip')) {
           const bytes = new Uint8Array(await file.arrayBuffer());
           const osz = unpackOsz(bytes);
-          if (osz.diffs.length === 0) throw new Error('В архиве нет файлов .osu.');
+          if (osz.diffs.length === 0) throw new Error('No .osu files in the archive.');
           setUnpackedOsz(osz);
           setAvailableDiffs(osz.diffs);
 
@@ -886,17 +886,17 @@ export default function App() {
 
           const built = buildBeatmapFromOsz(osz, chosen);
           await activateBeatmap(built, false);
-          flashNotice(`Импортирована карта: ${built.metadata.title} [${built.metadata.version}]`);
+          flashNotice(`Imported map: ${built.metadata.title} [${built.metadata.version}]`);
         } else if (lower.endsWith('.osu')) {
           const text = await file.text();
           setUnpackedOsz(null);
           setAvailableDiffs([]);
           const map = parseOsuBeatmap(text);
           await activateBeatmap(map, false);
-          flashNotice(`Открыт файл: ${map.metadata.title} [${map.metadata.version}]`);
+          flashNotice(`Opened file: ${map.metadata.title} [${map.metadata.version}]`);
         }
       } catch (err) {
-        setSearchError(err instanceof Error ? err.message : 'Ошибка разбора файла карты.');
+        setSearchError(err instanceof Error ? err.message : 'Failed to parse the beatmap file.');
       }
     },
     [activateBeatmap, flashNotice],
@@ -907,7 +907,7 @@ export default function App() {
     setAvailableDiffs([]);
     const demo = createDemoBeatmap();
     await activateBeatmap(demo, true);
-    flashNotice('Запущен демонстрационный паттерн');
+    flashNotice('Demo pattern started');
   }, [activateBeatmap, flashNotice]);
 
   const loadReplayByScoreInput = useCallback(
@@ -938,7 +938,7 @@ export default function App() {
         });
         if (!res.ok) {
           const err = (await res.json().catch(() => ({}))) as { error?: string };
-          throw new Error(err.error || 'Не удалось загрузить реплей.');
+          throw new Error(err.error || 'Failed to load the replay.');
         }
         const metaRaw = res.headers.get('X-Score-Meta');
         let extMeta:
@@ -999,12 +999,12 @@ export default function App() {
           ...(parsed.mods.length > 0 ? { mods: parsed.mods } : {}),
           ...(parsed.modSettings ? { modSettings: nextModSettings } : {}),
         });
-        flashNotice(`Загружен реплей: ${parsed.playerName}`);
+        flashNotice(`Replay loaded: ${parsed.playerName}`);
         await autoFindMapForReplay(parsed, mergedMeta.beatmapId);
         return true;
       } catch (err) {
         if (!isAbortError(err)) {
-          setReplayError(err instanceof Error ? err.message : 'Ошибка загрузки реплея.');
+          setReplayError(err instanceof Error ? err.message : 'Replay loading failed.');
         }
         return false;
       } finally {
@@ -1065,14 +1065,14 @@ export default function App() {
             (profRes && !profRes.ok
               ? ((await profRes.json().catch(() => ({}))) as { error?: string }).error
               : undefined) ||
-            'Игрок или скоры не найдены.';
+            'Player or scores not found.';
           throw new Error(errMsg);
         }
 
         setApiProfile(nextProfile);
         setApiScores(Array.from(mergedMap.values()));
       } catch (err) {
-        setApiError(err instanceof Error ? err.message : 'Ошибка osu!droid API v2.');
+        setApiError(err instanceof Error ? err.message : 'osu!droid API v2 error.');
       } finally {
         setIsLoadingApi(false);
       }
@@ -1083,7 +1083,7 @@ export default function App() {
   const handleLoadApiLeaderboard = useCallback(async () => {
     const hash = beatmapRef.current?.metadata.md5?.trim().toLowerCase();
     if (!hash || !/^[a-f0-9]{32}$/.test(hash)) {
-      setApiError('У текущей карты нет валидного MD5-хеша для таблицы лидеров.');
+      setApiError('The current map has no valid MD5 hash for the leaderboard.');
       return;
     }
     setIsLoadingApi(true);
@@ -1091,10 +1091,10 @@ export default function App() {
     try {
       const res = await fetch(`/api/osudroid/leaderboard?hash=${encodeURIComponent(hash)}&type=score`);
       const data = (await res.json()) as { scores?: OsuDroidApiScore[]; error?: string };
-      if (!res.ok) throw new Error(data.error || 'Не удалось загрузить лидерборд.');
+      if (!res.ok) throw new Error(data.error || 'Failed to load the leaderboard.');
       setApiScores(Array.isArray(data.scores) ? data.scores : []);
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Ошибка загрузки лидерборда.');
+      setApiError(err instanceof Error ? err.message : 'Leaderboard loading failed.');
     } finally {
       setIsLoadingApi(false);
     }
@@ -1106,10 +1106,10 @@ export default function App() {
     try {
       const res = await fetch('/api/osudroid/activity');
       const data = (await res.json()) as { items?: OsuDroidActivityItem[]; error?: string };
-      if (!res.ok) throw new Error(data.error || 'Не удалось загрузить ленту активности.');
+      if (!res.ok) throw new Error(data.error || 'Failed to load the activity feed.');
       setApiActivity(Array.isArray(data.items) ? data.items : []);
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Ошибка загрузки активности.');
+      setApiError(err instanceof Error ? err.message : 'Activity loading failed.');
     } finally {
       setIsLoadingApi(false);
     }
@@ -1176,10 +1176,10 @@ export default function App() {
           mods: nextMods,
           ...(parsed.modSettings ? { modSettings: nextModSettings } : {}),
         });
-        flashNotice(`Реплей: ${parsed.playerName}`);
+        flashNotice(`Replay: ${parsed.playerName}`);
         await autoFindMapForReplay(parsed);
       } catch (err) {
-        setReplayError(err instanceof Error ? err.message : 'Не удалось прочитать файл реплея.');
+        setReplayError(err instanceof Error ? err.message : 'Failed to read the replay file.');
       }
     },
     [updateSettings, autoFindMapForReplay, flashNotice],
@@ -1201,7 +1201,7 @@ export default function App() {
     skinAbortRef.current = controller;
 
     setIsLoadingSkin(true);
-    setSkinMessage('Загрузка официальных ассетов osudroid/osu-droid…');
+    setSkinMessage('Loading official osudroid/osu-droid assets...');
     setSkinProgress({ loaded: 0, total: 1 });
     const loadPromise = loadOfficialOsuDroidSkin(
       (loaded, total) => {
@@ -1222,12 +1222,12 @@ export default function App() {
       await applySkin(skin);
       setSkinMessage(
         skin.loadedImageCount > 0 || skin.loadedSoundCount > 0
-          ? `Загружено: ${skin.loadedImageCount} текстур, ${skin.loadedSoundCount} звуков.`
-          : 'GitHub недоступен — активен встроенный рендер.',
+          ? `Loaded: ${skin.loadedImageCount} textures, ${skin.loadedSoundCount} sounds.`
+          : 'GitHub is unavailable, using the built-in renderer.',
       );
     } catch (err) {
       if (!isAbortError(err)) {
-        setSkinMessage('Не удалось загрузить ассеты из репозитория.');
+        setSkinMessage('Failed to load assets from the repository.');
       }
     } finally {
       skinLoadPromiseRef.current = null;
@@ -1243,7 +1243,7 @@ export default function App() {
     async (file: File) => {
       setIsLoadingSkin(true);
       setSkinProgress({ loaded: 0, total: 1 });
-      setSkinMessage(`Распаковка «${file.name}»…`);
+      setSkinMessage(`Unpacking "${file.name}"...`);
       try {
         const skin = await importCustomSkinZip(file, (loaded, total) => {
           setSkinProgress({ loaded, total });
@@ -1258,10 +1258,10 @@ export default function App() {
               ? 'skin.json'
               : skin.config.hasSkinIni
                 ? 'skin.ini'
-                : 'без конфига';
-        setSkinMessage(`Скин «${skin.name}»: ${skin.loadedImageCount} текстур (${cfgTag}).`);
+                : 'no config';
+        setSkinMessage(`Skin "${skin.name}": ${skin.loadedImageCount} textures (${cfgTag}).`);
       } catch {
-        setSkinMessage('Не удалось распаковать архив скина (.zip / .osk).');
+        setSkinMessage('Failed to unpack the skin archive (.zip / .osk).');
       } finally {
         setIsLoadingSkin(false);
         setSkinProgress(null);
@@ -1278,7 +1278,7 @@ export default function App() {
         const loaded = await loadStoredSkin(id, (l, t) => setSkinProgress({ loaded: l, total: t }));
         if (loaded) {
           await applySkin(loaded);
-          setSkinMessage(`Активен скин «${loaded.name}».`);
+          setSkinMessage(`Skin "${loaded.name}" is active.`);
         }
       } finally {
         setIsLoadingSkin(false);
@@ -1366,7 +1366,7 @@ export default function App() {
           totalFrames: 0,
           elapsedSec: 0,
           etaSec: 0,
-          codecLabel: 'Ожидание ассетов osu!droid…',
+          codecLabel: 'Waiting for osu!droid assets...',
         });
         const loadedSkin = await skinLoadPromiseRef.current.catch(() => activeSkinRef.current);
         activeSkinRef.current = loadedSkin;
@@ -1393,7 +1393,7 @@ export default function App() {
         elapsedSec: 0,
         etaSec: 0,
         codecLabel: '',
-        error: err instanceof Error ? err.message : 'Ошибка во время кодирования видео.',
+        error: err instanceof Error ? err.message : 'Error while encoding video.',
       });
     } finally {
       exportAbortRef.current = null;
@@ -1545,16 +1545,16 @@ export default function App() {
     ) {
       const label =
         renderJob.status === 'preparing'
-          ? 'Подготовка экспорта видео'
+          ? 'Preparing video export'
           : renderJob.status === 'finalizing'
-            ? 'Финализация файла видео'
-            : 'Рендеринг видео';
+            ? 'Finalizing video file'
+            : 'Rendering video';
       list.push({
         id: 'export',
         label,
         detail:
           renderJob.totalFrames > 0
-            ? `${renderJob.currentFrame}/${renderJob.totalFrames} кадров · ~${formatTimeMs(renderJob.etaSec * 1000)}`
+            ? `${renderJob.currentFrame}/${renderJob.totalFrames} frames · ~${formatTimeMs(renderJob.etaSec * 1000)}`
             : renderJob.codecLabel,
         progress: renderJob.status === 'preparing' && renderJob.progress < 0.03 ? null : renderJob.progress,
         cancellable: true,
@@ -1565,7 +1565,7 @@ export default function App() {
       const prog = skinProgress ? skinProgress.loaded / Math.max(1, skinProgress.total) : null;
       list.push({
         id: 'skin',
-        label: 'Загрузка скина / ассетов',
+        label: 'Loading skin / assets',
         detail: skinProgress ? `${skinProgress.loaded} / ${skinProgress.total}` : undefined,
         progress: prog !== null && skinProgress && skinProgress.total > 1 ? prog : null,
         cancellable: Boolean(skinAbortRef.current),
@@ -1575,7 +1575,7 @@ export default function App() {
     if (downloadingSetId !== null) {
       list.push({
         id: 'map-download',
-        label: downloadLabel || 'Скачивание карты (.osz)',
+        label: downloadLabel || 'Downloading map (.osz)',
         progress: downloadProgress,
         cancellable: true,
         onCancel: cancelDownload,
@@ -1584,7 +1584,7 @@ export default function App() {
     if (isFetchingReplay) {
       list.push({
         id: 'replay-fetch',
-        label: 'Загрузка реплея',
+        label: 'Loading replay',
         detail: replayLookupInput.trim() || undefined,
         progress: null,
         cancellable: true,
@@ -1594,7 +1594,7 @@ export default function App() {
     if (isLookingUpMap) {
       list.push({
         id: 'replay-lookup',
-        label: 'Автопоиск карты по реплею',
+        label: 'Auto map lookup from replay',
         progress: null,
         cancellable: true,
         onCancel: cancelMapLookup,
@@ -1603,7 +1603,7 @@ export default function App() {
     if (isSearching) {
       list.push({
         id: 'map-search',
-        label: 'Поиск карт на зеркалах',
+        label: 'Searching mirrors for maps',
         detail: searchQuery.trim() || searchStatus,
         progress: null,
         cancellable: true,
@@ -2123,7 +2123,7 @@ export default function App() {
           }
         } catch (err) {
           if (!cancelled) {
-            setReplayError(err instanceof Error ? err.message : 'Ошибка загрузки файла реплея.');
+            setReplayError(err instanceof Error ? err.message : 'Failed to load the replay file.');
           }
         }
       } else if (scoreIdParam && !cancelled) {
@@ -2190,7 +2190,7 @@ export default function App() {
           }
         } catch (err) {
           if (!cancelled) {
-            setSearchError(err instanceof Error ? err.message : 'Ошибка разбора файла карты.');
+            setSearchError(err instanceof Error ? err.message : 'Failed to parse the beatmap file.');
           }
         }
       } else if (!cancelled && !beatmapRef.current && replayRef.current) {
@@ -2232,7 +2232,7 @@ export default function App() {
             elapsedSec: 0,
             etaSec: 0,
             codecLabel: '',
-            error: 'Карта не найдена для авторендера. Передай mapToken или setId/beatmapId.',
+            error: 'Map not found for auto render. Pass mapToken or setId/beatmapId.',
           });
         }
       }
@@ -2327,7 +2327,7 @@ export default function App() {
         })
         .catch((err) => {
           job.uploadPending = false;
-          job.uploadError = err instanceof Error ? err.message : 'Ошибка загрузки результата на сервер.';
+          job.uploadError = err instanceof Error ? err.message : 'Failed to upload the result to the server.';
           void fetch(`/api/bot/job/${encodeURIComponent(job.jobId)}/progress`, {
             method: 'POST',
             headers: {
@@ -2496,11 +2496,11 @@ export default function App() {
 
         <nav className="hidden sm:flex items-center gap-6 text-xs font-medium">
           {[
-            { id: 'maps' as const, label: 'Карты' },
-            { id: 'replay' as const, label: 'Реплей' },
-            { id: 'battle' as const, label: 'Баттл' },
-            { id: 'skins' as const, label: 'Скины' },
-            { id: 'settings' as const, label: 'Настройки' },
+            { id: 'maps' as const, label: 'Maps' },
+            { id: 'replay' as const, label: 'Replay' },
+            { id: 'battle' as const, label: 'Battle' },
+            { id: 'skins' as const, label: 'Skins' },
+            { id: 'settings' as const, label: 'Settings' },
           ].map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -2527,7 +2527,7 @@ export default function App() {
             className="h-8 px-4 flex items-center gap-1.5 rounded-md bg-[#F4A9C4] hover:bg-[#F9C1D5] text-[#14090E] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Film className="w-3.5 h-3.5" />
-            <span>Рендер</span>
+            <span>Render</span>
           </button>
         </div>
       </header>
@@ -2535,12 +2535,12 @@ export default function App() {
       {/* Mobile compact tabs */}
       <div className="flex sm:hidden items-center gap-1.5 px-3 py-2 border-b border-[#241B21] bg-[#0A080A] overflow-x-auto">
         {[
-          { id: 'maps' as const, label: 'Карты' },
-          { id: 'replay' as const, label: 'Реплей' },
-          { id: 'battle' as const, label: 'Баттл' },
-          { id: 'skins' as const, label: 'Скины' },
-          { id: 'settings' as const, label: 'Настройки' },
-          { id: 'export' as const, label: 'Рендер' },
+          { id: 'maps' as const, label: 'Maps' },
+          { id: 'replay' as const, label: 'Replay' },
+          { id: 'battle' as const, label: 'Battle' },
+          { id: 'skins' as const, label: 'Skins' },
+          { id: 'settings' as const, label: 'Settings' },
+          { id: 'export' as const, label: 'Render' },
         ].map((tab) => (
           <button
             key={tab.id}
@@ -2668,7 +2668,7 @@ export default function App() {
                 </>
               ) : (
                 <span className="text-xs text-[#9A8590]">
-                  Нет карты — выбери слева или перетащи файл
+                  No beatmap selected. Pick one on the left or drop a file.
                 </span>
               )}
             </div>
@@ -2684,12 +2684,12 @@ export default function App() {
                 {isPlaying ? (
                   <>
                     <Pause className="w-3.5 h-3.5 text-[#F4A9C4]" />
-                    <span>Пауза</span>
+                    <span>Pause</span>
                   </>
                 ) : (
                   <>
                     <Play className="w-3.5 h-3.5 text-[#F4A9C4]" />
-                    <span>Играть</span>
+                    <span>Play</span>
                   </>
                 )}
               </button>
@@ -2700,18 +2700,18 @@ export default function App() {
                 className="h-8 px-3 flex items-center gap-1.5 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-xs font-medium text-[#FAF4F7] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Disc3 className="w-3.5 h-3.5 text-[#F4A9C4]" />
-                <span>Демо</span>
+                <span>Demo</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => updateSettings({ useReplay: !settings.useReplay })}
                 disabled={!replay}
-                title={replay ? 'Переключить Auto / Реплей' : 'Реплей не загружен'}
+                title={replay ? 'Toggle Auto / Replay' : 'Replay not loaded'}
                 className="h-8 px-3 flex items-center gap-1.5 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-xs font-medium text-[#FAF4F7] disabled:opacity-35 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <User className="w-3.5 h-3.5 text-[#F4A9C4]" />
-                <span>{settings.useReplay && replay ? 'Реплей' : 'Auto'}</span>
+                <span>{settings.useReplay && replay ? 'Replay' : 'Auto'}</span>
               </button>
 
               <button
@@ -2721,7 +2721,7 @@ export default function App() {
                 className="h-8 px-3 hidden md:flex items-center gap-1.5 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-xs font-medium text-[#FAF4F7] disabled:opacity-35 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5 text-[#F4A9C4]" />
-                <span>Скин</span>
+                <span>Skin</span>
               </button>
 
               {isExportActive ? (
@@ -2731,7 +2731,7 @@ export default function App() {
                   className="h-8 px-3 flex items-center gap-1.5 rounded-md bg-[#2A1118] hover:bg-[#3A1620] border border-[#F28B9E]/40 text-xs font-semibold text-[#F9C7D1] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Square className="w-3 h-3" />
-                  <span>Отменить рендер</span>
+                  <span>Cancel render</span>
                 </button>
               ) : (
                 <button
@@ -2741,7 +2741,7 @@ export default function App() {
                   className="h-8 px-3.5 flex items-center gap-1.5 rounded-md bg-[#F4A9C4] hover:bg-[#F9C1D5] text-[#14090E] text-xs font-semibold disabled:opacity-35 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Film className="w-3.5 h-3.5" />
-                  <span>Экспорт</span>
+                  <span>Export</span>
                 </button>
               )}
 
@@ -2752,7 +2752,7 @@ export default function App() {
                   className="h-8 px-3 flex items-center gap-1.5 rounded-md bg-[#2A1118] hover:bg-[#3A1620] border border-[#F28B9E]/40 text-xs font-medium text-[#F9C7D1] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Square className="w-3 h-3" />
-                  <span>Отмена</span>
+                  <span>Cancel</span>
                 </button>
               )}
             </div>
@@ -2769,8 +2769,8 @@ export default function App() {
               <div className="absolute inset-0 flex items-center justify-center p-6 pointer-events-none">
                 <div className="pointer-events-auto text-center space-y-4">
                   <div className="font-display text-lg font-medium text-[#FAF4F7] tracking-tight">
-                    Перетащи <span className="font-mono text-[#F4A9C4]">.osz</span>,{' '}
-                    <span className="font-mono text-[#F4A9C4]">.odr / .edr</span> или{' '}
+                    Drop <span className="font-mono text-[#F4A9C4]">.osz</span>,{' '}
+                    <span className="font-mono text-[#F4A9C4]">.odr / .edr</span> or{' '}
                     <span className="font-mono text-[#F4A9C4]">.osk</span>
                   </div>
                   <div className="flex items-center justify-center gap-2">
@@ -2779,7 +2779,7 @@ export default function App() {
                       onClick={() => void handleLoadDemoBeatmap()}
                       className="h-9 px-4 rounded-md bg-[#F4A9C4] hover:bg-[#F9C1D5] text-[#14090E] text-xs font-semibold transition-colors cursor-pointer"
                     >
-                      Запустить демо
+                      Run demo
                     </button>
                     <button
                       type="button"
@@ -2787,7 +2787,7 @@ export default function App() {
                       className="h-9 px-4 flex items-center gap-1.5 rounded-md bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-[#FAF4F7] text-xs font-medium transition-colors cursor-pointer"
                     >
                       <Search className="w-3.5 h-3.5 text-[#F4A9C4]" />
-                      <span>Найти карту</span>
+                      <span>Find beatmap</span>
                     </button>
                   </div>
                 </div>
@@ -2804,7 +2804,7 @@ export default function App() {
               <div className="absolute inset-0 bg-[#000000]/85 border-2 border-dashed border-[#F4A9C4] flex flex-col items-center justify-center gap-2 z-20 pointer-events-none">
                 <Upload className="w-8 h-8 text-[#F4A9C4]" />
                 <div className="text-sm font-medium text-[#FAF4F7]">
-                  Отпусти .osz, .osu, .odr, .edr, .osr или .osk скин
+                  Drop .osz, .osu, .odr, .edr, .osr or a .osk skin
                 </div>
               </div>
             )}

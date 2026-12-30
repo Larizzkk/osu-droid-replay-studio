@@ -24,17 +24,17 @@ interface BattlePanelProps {
 }
 
 const BATTLE_MODES: Array<{ id: BattleMode; label: string; hint: string }> = [
-  { id: 'combo_break', label: 'Combo break', hint: 'Выбывание при срыве комбо' },
-  { id: 'max_combo', label: 'Max combo', hint: 'Выбывание на макс. комбо игрока' },
-  { id: 'x_replays', label: 'X replays', hint: 'Без выбывания, метки срывов' },
-  { id: 'vs', label: '1v1', hint: 'Сравнение с оценками попаданий' },
-  { id: 'ss_or_quit', label: 'SS or quit', hint: 'Выбывание на 100, 50 или мисс' },
+  { id: 'combo_break', label: 'Combo break', hint: 'Eliminated on combo break' },
+  { id: 'max_combo', label: 'Max combo', hint: 'Eliminated at the player max combo' },
+  { id: 'x_replays', label: 'X replays', hint: 'No elimination, combo breaks are marked' },
+  { id: 'vs', label: '1v1', hint: 'Compared by hit judgements' },
+  { id: 'ss_or_quit', label: 'SS or quit', hint: 'Eliminated on a 100, 50, or miss' },
 ];
 
 const SORT_OPTIONS: Array<{ id: BattleSortBy; label: string }> = [
-  { id: 'score', label: 'Счёт' },
+  { id: 'score', label: 'Score' },
   { id: 'pp', label: 'PP' },
-  { id: 'accuracy', label: 'Точность' },
+  { id: 'accuracy', label: 'Accuracy' },
 ];
 
 function parseApiMods(raw: string | undefined): ModKey[] {
@@ -71,7 +71,7 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
     const id = `lb-${score.scoreId}`;
     try {
       const res = await fetch(`/api/replays/fetch?scoreId=${encodeURIComponent(score.scoreId)}&hash=${encodeURIComponent(score.hash || '')}`);
-      if (!res.ok) throw new Error('Реплей недоступен');
+      if (!res.ok) throw new Error('Replay is unavailable');
       const buf = await res.arrayBuffer();
       const parsed = await parseReplayFile(new Uint8Array(buf), `${score.username}_${score.scoreId}.odr`);
       return {
@@ -101,7 +101,7 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
         targetPp: score.pp,
         targetAcc: score.accuracy,
         status: 'error',
-        error: 'Не удалось загрузить файл реплея',
+        error: 'Failed to load the replay file',
       };
     }
   };
@@ -157,7 +157,7 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
       .filter(Boolean);
     if (names.length === 0) return;
     if (!beatmap) {
-      setManualMsg('Сначала выберите карту.');
+      setManualMsg('Select a beatmap first.');
       return;
     }
 
@@ -221,9 +221,9 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
     setManualBusy(false);
     setManualNames('');
     if (missing.length > 0) {
-      setManualMsg(`Не найдены в топе карты: ${missing.join(', ')}`);
+      setManualMsg(`Not found on the beatmap leaderboard: ${missing.join(', ')}`);
     } else if (added.length > 0) {
-      setManualMsg(`Добавлено: ${added.length}`);
+      setManualMsg(`Added: ${added.length}`);
     }
   };
 
@@ -268,10 +268,10 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="font-display font-semibold text-[15px] text-[#FAF4F7] leading-tight">
-            Баттл
+            Battle
           </div>
           <div className="text-[12px] text-[#9A8B94] mt-0.5">
-            Режим Knockout в стиле danser-go
+            Knockout mode in the danser-go style
           </div>
         </div>
         <button
@@ -283,13 +283,13 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
               : 'bg-[#171216] text-[#D8C8D2] hover:bg-[#221A20]'
           }`}
         >
-          {battle.enabled ? 'Включён' : 'Включить'}
+          {battle.enabled ? 'On' : 'Enable'}
         </button>
       </div>
 
       {/* Knockout mode & sort */}
       <div className="pt-4 border-t border-[#241B21] space-y-3">
-        <div className="text-[12px] text-[#9A8B94]">Правила</div>
+        <div className="text-[12px] text-[#9A8B94]">Rules</div>
         <div className="grid grid-cols-2 gap-1.5">
           {BATTLE_MODES.map((m) => {
             const active = battle.mode === m.id;
@@ -312,7 +312,7 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
         <p className="text-[12px] text-[#8E7F88]">{activeModeMeta.hint}</p>
 
         <div className="flex items-center justify-between gap-2 pt-1">
-          <span className="text-[12px] text-[#9A8B94]">Сортировка</span>
+          <span className="text-[12px] text-[#9A8B94]">Sort</span>
           <div className="flex items-center gap-1 bg-[#120E11] p-0.5 rounded-md">
             {SORT_OPTIONS.map((opt) => (
               <button
@@ -337,7 +337,7 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
         <div className="flex items-center justify-between gap-2">
           <span className="text-[12px] text-[#9A8B94] flex items-center gap-1.5">
             <Trophy className="w-3.5 h-3.5" />
-            Топ карты
+            Beatmap leaderboard
           </span>
           <button
             type="button"
@@ -345,7 +345,7 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
             onClick={onFetchLeaderboard}
             className="text-[12px] text-[#F4A9C4] hover:text-[#FFD1E2] disabled:opacity-40 whitespace-nowrap shrink-0 transition-colors"
           >
-            {leaderboardLoading ? 'Загрузка…' : leaderboardScores.length > 0 ? 'Обновить' : 'Загрузить топ'}
+            {leaderboardLoading ? 'Loading…' : leaderboardScores.length > 0 ? 'Refresh' : 'Load leaderboard'}
           </button>
         </div>
 
@@ -394,13 +394,13 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
                 onClick={handleAddSelected}
                 className="w-full h-9 rounded-md bg-[#F4A9C4] text-[#0A080A] text-[12px] font-semibold hover:bg-[#FFC0D7] transition-colors"
               >
-                Добавить выбранных ({selectedIds.size})
+                Add selected ({selectedIds.size})
               </button>
             )}
           </>
         ) : (
           <p className="text-[12px] text-[#7E7079]">
-            {beatmap ? 'Нажмите «Загрузить топ», чтобы выбрать игроков прямо из рейтинга карты.' : 'Выберите карту, чтобы загрузить её таблицу лидеров.'}
+            {beatmap ? 'Press "Load leaderboard" to pick players straight from the beatmap ranking.' : 'Select a beatmap to load its leaderboard.'}
           </p>
         )}
       </div>
@@ -409,13 +409,13 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
       <div className="pt-4 border-t border-[#241B21] space-y-2.5">
         <label className="text-[12px] text-[#9A8B94] flex items-center gap-1.5">
           <UserPlus className="w-3.5 h-3.5" />
-          Добавить по именам
+          Add by name
         </label>
         <textarea
           rows={2}
           value={manualNames}
           onChange={(e) => setManualNames(e.target.value)}
-          placeholder="Ники через запятую или с новой строки"
+          placeholder="Usernames separated by commas or new lines"
           className="w-full rounded-md bg-[#120E11] px-3 py-2 text-[12px] text-[#FAF4F7] placeholder:text-[#6B5D66] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#F4A9C4] resize-none"
         />
         <div className="flex items-center gap-2">
@@ -426,7 +426,7 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
             className="flex-1 h-8 rounded-md bg-[#1B151A] text-[#FAF4F7] text-[12px] font-medium hover:bg-[#261D24] disabled:opacity-40 flex items-center justify-center gap-1.5 transition-colors"
           >
             {manualBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-            Найти и добавить
+            Find and add
           </button>
           <button
             type="button"
@@ -434,7 +434,7 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
             className="h-8 px-3 rounded-md bg-[#120E11] text-[#C8B8C1] text-[12px] hover:bg-[#1B151A] flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
           >
             <Upload className="w-3.5 h-3.5" />
-            Файлы
+            Files
           </button>
           <input
             ref={fileInputRef}
@@ -453,7 +453,7 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
         <div className="flex items-center justify-between">
           <span className="text-[12px] text-[#9A8B94] flex items-center gap-1.5">
             <Users className="w-3.5 h-3.5" />
-            Участники ({players.length + (battle.addDanser ? 1 : 0)})
+            Players ({players.length + (battle.addDanser ? 1 : 0)})
           </span>
           {players.length > 0 && (
             <button
@@ -462,13 +462,13 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
               className="text-[12px] text-[#8E7F88] hover:text-[#F4A9C4] flex items-center gap-1 transition-colors"
             >
               <Trash2 className="w-3 h-3" />
-              Очистить
+              Clear
             </button>
           )}
         </div>
 
         <label className="flex items-center justify-between py-1.5 cursor-pointer">
-          <span className="text-[12px] text-[#C8B8C1]">Добавить авто-курсор «danser»</span>
+          <span className="text-[12px] text-[#C8B8C1]">Add the danser auto-cursor</span>
           <input
             type="checkbox"
             checked={battle.addDanser}
@@ -497,14 +497,14 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
                   {p.status === 'loading' && <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F4A9C4]" />}
                   {p.status === 'error' && (
                     <span className="text-[11px] text-[#F28B9E]" title={p.error}>
-                      ошибка
+                      error
                     </span>
                   )}
                   <button
                     type="button"
                     onClick={() => onChangePlayers((prev) => prev.filter((item) => item.id !== p.id))}
                     className="text-[#7E7079] hover:text-[#FAF4F7] p-0.5 transition-colors"
-                    aria-label={`Удалить ${p.name}`}
+                    aria-label={`Remove ${p.name}`}
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -522,14 +522,14 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
           onClick={() => setShowAdvanced((v) => !v)}
           className="w-full flex items-center justify-between text-[12px] text-[#9A8B94] hover:text-[#FAF4F7] py-1 transition-colors"
         >
-          <span>Дополнительные параметры</span>
+          <span>Extra options</span>
           {showAdvanced ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
         </button>
 
         {showAdvanced && (
           <div className="mt-3 space-y-3 text-[12px]">
             <label className="flex items-center justify-between">
-              <span className="text-[#C8B8C1]">Живая сортировка</span>
+              <span className="text-[#C8B8C1]">Live sorting</span>
               <input
                 type="checkbox"
                 checked={battle.liveSort}
@@ -538,7 +538,7 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
               />
             </label>
             <label className="flex items-center justify-between">
-              <span className="text-[#C8B8C1]">Воскрешать в конце</span>
+              <span className="text-[#C8B8C1]">Revive at the end</span>
               <input
                 type="checkbox"
                 checked={battle.revivePlayersAtEnd}
@@ -547,7 +547,7 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
               />
             </label>
             <label className="flex items-center justify-between">
-              <span className="text-[#C8B8C1]">Скрывать список в паузах</span>
+              <span className="text-[#C8B8C1]">Hide the list during breaks</span>
               <input
                 type="checkbox"
                 checked={battle.hideOverlayOnBreaks}
@@ -558,8 +558,8 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
 
             <div className="space-y-1">
               <div className="flex justify-between text-[#9A8B94] font-mono tabular-nums">
-                <span>Защита старта</span>
-                <span>{battle.graceEndTimeSec} с</span>
+                <span>Start grace period</span>
+                <span>{battle.graceEndTimeSec} s</span>
               </div>
               <input
                 type="range"
@@ -574,7 +574,7 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
 
             <div className="space-y-1">
               <div className="flex justify-between text-[#9A8B94] font-mono tabular-nums">
-                <span>Мин. выживших</span>
+                <span>Min. survivors</span>
                 <span>{battle.minPlayers}</span>
               </div>
               <input
@@ -591,7 +591,7 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
             {battle.mode === 'x_replays' && (
               <div className="space-y-1">
                 <div className="flex justify-between text-[#9A8B94] font-mono tabular-nums">
-                  <span>Мин. комбо для метки</span>
+                  <span>Min. combo for a mark</span>
                   <span>{battle.bubbleMinimumCombo}x</span>
                 </div>
                 <input
@@ -608,7 +608,7 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
 
             <div className="space-y-1">
               <div className="flex justify-between text-[#9A8B94] font-mono tabular-nums">
-                <span>Мин. курсор</span>
+                <span>Min. cursor</span>
                 <span>{battle.minCursorSize.toFixed(1)}</span>
               </div>
               <input

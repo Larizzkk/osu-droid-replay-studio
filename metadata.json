@@ -1,6 +1,6 @@
 {
   "name": "osu!droid Replay Studio",
-  "description": "Оптимизированный студийный рендерер реплеев osu!droid с автопоиском карт через зеркала, загрузкой ассетов osudroid, поддержкой пользовательских скинов, предпросмотром и экспортом видео в MP4/WebM.",
+  "description": "Browser-based osu!droid replay renderer with beatmap search across mirrors, osudroid asset loading, custom skin support, preview, and MP4/WebM video export.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
