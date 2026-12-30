@@ -32,22 +32,22 @@ function findLastEocdOffset(bytes: Uint8Array): number {
 }
 
 function detectNonZipError(bytes: Uint8Array): string | null {
-  if (bytes.length === 0) return 'Пустой файл архива.';
+  if (bytes.length === 0) return 'Empty archive file.';
   if (bytes.length >= 4 && bytes[0] === 0x52 && bytes[1] === 0x61 && bytes[2] === 0x72 && bytes[3] === 0x21) {
-    return 'Файл является архивом RAR. Перепакуйте его в стандартный ZIP (.osz / .osk).';
+    return 'The file is a RAR archive. Repack it as a standard ZIP (.osz / .osk).';
   }
   if (bytes.length >= 6 && bytes[0] === 0x37 && bytes[1] === 0x7a && bytes[2] === 0xbc && bytes[3] === 0xaf) {
-    return 'Файл является архивом 7z. Перепакуйте его в стандартный ZIP (.osz / .osk).';
+    return 'The file is a 7z archive. Repack it as a standard ZIP (.osz / .osk).';
   }
   const head = new TextDecoder('utf-8', { fatal: false })
     .decode(bytes.subarray(0, Math.min(256, bytes.length)))
     .trimStart()
     .toLowerCase();
   if (head.startsWith('<!doctype') || head.startsWith('<html') || head.startsWith('<?xml')) {
-    return 'Получена HTML-страница вместо ZIP-архива (ошибка зеркала или доступ ограничен).';
+    return 'Received an HTML page instead of a ZIP archive (mirror error or access denied).';
   }
   if (head.startsWith('{') && (head.includes('"error"') || head.includes('"message"') || head.includes('"status"'))) {
-    return 'Зеркало вернуло JSON-ответ об ошибке вместо архива.';
+    return 'The mirror returned a JSON error response instead of an archive.';
   }
   return null;
 }
@@ -142,7 +142,7 @@ function parseLocalHeadersFallback(bytes: Uint8Array): Record<string, Uint8Array
   }
 
   if (recoveredCount === 0) {
-    throw new Error('Некорректный или повреждённый ZIP-архив (invalid zip data).');
+    throw new Error('Invalid or corrupted ZIP archive (invalid zip data).');
   }
   return out;
 }
@@ -193,7 +193,7 @@ export function safeUnzipSync(rawBytes: Uint8Array): Record<string, Uint8Array> 
       return parseLocalHeadersFallback(candidate);
     } catch {
       const msg = primaryErr instanceof Error ? primaryErr.message : 'invalid zip data';
-      throw new Error(`Ошибка распаковки архива: ${msg}`);
+      throw new Error(`Archive extraction failed: ${msg}`);
     }
   }
 }

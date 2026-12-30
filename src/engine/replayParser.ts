@@ -1167,8 +1167,8 @@ function unwrapOdrStreamBytes(rawBytes: Uint8Array): {
       if (!next) {
         throw new Error(
           isEdrContainer
-            ? 'В архиве .edr отсутствует файл данных реплея (.odr / data).'
-            : 'В архиве .odr отсутствует файл data.',
+            ? 'The .edr archive has no replay data file (.odr / data).'
+            : 'The .odr archive has no data file.',
         );
       }
       current = next;
@@ -1208,7 +1208,7 @@ function unwrapOdrStreamBytes(rawBytes: Uint8Array): {
  */
 export function parseOdrReplay(
   rawBytes: Uint8Array,
-  sourceLabel = 'Локальный .odr',
+  sourceLabel = 'Local .odr',
   externalMeta?: {
     id?: string;
     username?: string;
@@ -1329,14 +1329,14 @@ export function parseOdrReplay(
   const frames: ReplayCursorFrame[] = [];
   const rawPointerCount = ois.readInt();
   if (rawPointerCount < 0 || rawPointerCount > 32) {
-    throw new Error(`Некорректное число указателей в реплее: ${rawPointerCount}`);
+    throw new Error(`Invalid pointer count in the replay: ${rawPointerCount}`);
   }
   const pointerCount = rawPointerCount;
 
   for (let pId = 0; pId < pointerCount; pId++) {
     const rawSize = ois.readInt();
     if (rawSize < 0 || rawSize > 2_000_000) {
-      throw new Error(`Некорректное число кадров курсора в реплее: ${rawSize}`);
+      throw new Error(`Invalid cursor frame count in the replay: ${rawSize}`);
     }
     const size = rawSize;
     let lastX = 256;
@@ -1462,7 +1462,7 @@ export function parseOdrReplay(
   }
 
   const fallbackLabel = sourceLabel
-    .replace(/^Локальный\s+\.(odr|edr|osr)$/i, '')
+    .replace(/^Local\s+\.(odr|edr|osr)$/i, '')
     .replace(/\.(odr|edr|osr|zip)$/i, '')
     .replace(/\s*\(\d+\)\s*$/, '')
     .trim();
@@ -1470,7 +1470,7 @@ export function parseOdrReplay(
     beatmapName ||
     beatmapsetName ||
     asCleanText(fallbackLabel) ||
-    (beatmapMd5 ? `Карта (${beatmapMd5.slice(0, 8)})` : 'Без названия');
+    (beatmapMd5 ? `Beatmap (${beatmapMd5.slice(0, 8)})` : 'Untitled');
 
   return {
     format: 'odr',
@@ -1499,13 +1499,13 @@ export function parseOdrReplay(
     frames,
     pointerCount: Math.max(1, pointerCount),
     judgementEvents,
-    sourceLabel: isEdrContainer && sourceLabel === 'Локальный .odr' ? 'Локальный .edr' : sourceLabel,
+    sourceLabel: isEdrContainer && sourceLabel === 'Local .odr' ? 'Local .edr' : sourceLabel,
   };
 }
 
 export function parseEdrReplay(
   rawBytes: Uint8Array,
-  sourceLabel = 'Локальный .edr',
+  sourceLabel = 'Local .edr',
 ): ReplayData {
   return parseOdrReplay(rawBytes, sourceLabel);
 }
@@ -1513,7 +1513,7 @@ export function parseEdrReplay(
 /**
  * Parses an osu!standard .osr replay header (and extracts metadata/MD5 for auto-lookup).
  */
-export function parseOsrReplay(rawBytes: Uint8Array, sourceLabel = 'Локальный .osr'): ReplayData {
+export function parseOsrReplay(rawBytes: Uint8Array, sourceLabel = 'Local .osr'): ReplayData {
   const reader = new BinaryCursor(rawBytes);
   const mode = reader.readUint8();
   const version = reader.readInt32LE();
@@ -1656,7 +1656,7 @@ export function extractReplayMapHints(replay: ReplayData): {
   }
   if (!query) {
     const fallbackName = asCleanText(replay.mapName);
-    if (fallbackName && !fallbackName.startsWith('Beatmap (') && !fallbackName.startsWith('Карта (')) {
+    if (fallbackName && !fallbackName.startsWith('Beatmap (')) {
       query = fallbackName.replace(/\.(osu|odr|edr)$/i, '').replace(/\[[^\]]+\]\s*$/, '').trim();
     }
   }

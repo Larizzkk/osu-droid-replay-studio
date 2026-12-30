@@ -1154,8 +1154,8 @@ export function parseOsuBeatmap(rawText: string, fallbackFilename?: string): Bea
 
   // Resolve missing metadata from Unicode fields or the .osu filename (never emit "Unknown")
   const fnMeta = parseMetadataFromOsuFilename(fallbackFilename);
-  metadata.title = metadata.title || metadata.titleUnicode || fnMeta.title || 'Без названия';
-  metadata.artist = metadata.artist || metadata.artistUnicode || fnMeta.artist || 'Неизвестный автор';
+  metadata.title = metadata.title || metadata.titleUnicode || fnMeta.title || 'Untitled';
+  metadata.artist = metadata.artist || metadata.artistUnicode || fnMeta.artist || 'Unknown artist';
   metadata.creator = metadata.creator || fnMeta.creator || '-';
   metadata.version = metadata.version || fnMeta.version || 'Normal';
 

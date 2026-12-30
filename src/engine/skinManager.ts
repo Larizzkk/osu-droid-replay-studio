@@ -553,7 +553,7 @@ async function decodeImage(bytes: Uint8Array, mime: string): Promise<ImageBitmap
 export function createProceduralSkin(): SkinAssets {
   return {
     id: 'procedural',
-    name: 'Векторный (Студия)',
+    name: 'Vector (Studio)',
     source: 'procedural',
     config: {
       name: 'Studio Vector',

@@ -273,7 +273,7 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
     totalFrames,
     elapsedSec: 0,
     etaSec: outputDurationSec,
-    codecLabel: 'Подготовка шрифтов и кодека…',
+    codecLabel: 'Preparing fonts and codec…',
   });
 
   if (typeof document !== 'undefined' && document.fonts?.ready) {
@@ -460,7 +460,7 @@ async function exportWithWebCodecsMp4(
       : 'H.264';
   const codecLabel = hasValidAudio
     ? `MP4 (${profileLabel} + ${audioLabel} · ${fps} FPS)`
-    : `MP4 (${profileLabel} · без звука · ${fps} FPS)`;
+    : `MP4 (${profileLabel} · no audio · ${fps} FPS)`;
 
   const canvas: HTMLCanvasElement | OffscreenCanvas =
     typeof OffscreenCanvas !== 'undefined'
@@ -473,7 +473,7 @@ async function exportWithWebCodecsMp4(
         })();
   const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true }) as CanvasRenderingContext2D | null;
   if (!ctx) {
-    throw new Error('Не удалось создать контекст холста для экспорта.');
+    throw new Error('Failed to create a canvas context for export.');
   }
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'medium';
@@ -664,7 +664,7 @@ async function exportWithWebCodecsMp4(
         totalFrames,
         elapsedSec: (performance.now() - startTs) / 1000,
         etaSec: totalFrames / Math.max(15, fps),
-        codecLabel: `Микширование аудио (${audioLabel})…`,
+        codecLabel: `Mixing audio (${audioLabel})…`,
       });
 
       const mutedCurve = renderer.getMutedAudioCurve(settings);
@@ -768,7 +768,7 @@ async function exportWithWebCodecsMp4(
       mixedBuffer = null;
       if (encodeError) throw encodeError;
       if (audioChunksWritten === 0) {
-        throw new Error('Аудиокодировщик не выдал ни одного аудиопакета. Попробуй формат WebM.');
+        throw new Error('The audio encoder produced no audio packets. Try the WebM format.');
       }
     }
 
@@ -903,7 +903,7 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
-  if (!ctx) throw new Error('Не удалось создать холст для записи.');
+  if (!ctx) throw new Error('Failed to create a canvas for recording.');
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'medium';
 
