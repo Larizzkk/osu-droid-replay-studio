@@ -1,4 +1,5 @@
 import { safeUnzipSync } from './zipUtils';
+import { fetchOsuDroidFile, fetchOsuDroidManifest } from '../lib/backendless';
 import type { SkinAssets, SkinJsonConfig, StoredSkinMeta } from '../types/osu';
 
 const DB_NAME = 'osudroid_replay_studio_skins';
@@ -627,8 +628,9 @@ const CORE_PRIORITY_KEYS = new Set([
 ]);
 
 /**
- * Loads official osu!droid textures, skin.json/skin.ini and hitsounds via cached server proxy
- * targeting https://github.com/osudroid/osu-droid. Supports real AbortSignal cancellation.
+ * Loads official osu!droid textures, skin.json/skin.ini and hitsounds via the
+ * server proxy, or straight from osudroid/osu-droid when no server is present.
+ * Supports real AbortSignal cancellation.
  */
 export async function loadOfficialOsuDroidSkin(
   onProgress?: (loaded: number, total: number, currentKey?: string) => void,
@@ -659,12 +661,11 @@ export async function loadOfficialOsuDroidSkin(
   };
 
   let manifestFiles: string[] = [];
+  let assetBranch = 'master';
   try {
-    const res = await fetch('/api/assets/osudroid/list', { signal });
-    if (res.ok) {
-      const data = (await res.json()) as { files?: string[] };
-      manifestFiles = Array.isArray(data.files) ? data.files : [];
-    }
+    const manifest = await fetchOsuDroidManifest(signal);
+    manifestFiles = manifest.files;
+    assetBranch = manifest.branch;
   } catch (err) {
     if (signal?.aborted) throw err;
   }
@@ -682,7 +683,7 @@ export async function loadOfficialOsuDroidSkin(
     // Check for official skin.json / skin.ini in assets
     if (file.toLowerCase() === 'skin.json' || file.toLowerCase() === 'skin.ini') {
       try {
-        const cfgRes = await fetch(`/api/assets/osudroid/file?path=${encodeURIComponent(fullPath)}`, { signal });
+        const cfgRes = await fetchOsuDroidFile(fullPath, assetBranch, signal);
         if (cfgRes.ok) {
           const text = await cfgRes.text();
           const parsed = file.toLowerCase() === 'skin.json' ? parseSkinJson(text) : parseSkinIni(text);
@@ -751,7 +752,7 @@ export async function loadOfficialOsuDroidSkin(
       if (signal?.aborted) return;
       const task = tasks[cursor++];
       try {
-        const res = await fetch(`/api/assets/osudroid/file?path=${encodeURIComponent(task.path)}`, { signal });
+        const res = await fetchOsuDroidFile(task.path, assetBranch, signal);
         if (!res.ok) continue;
         const ab = await res.arrayBuffer();
         if (ab.byteLength < 64) continue;

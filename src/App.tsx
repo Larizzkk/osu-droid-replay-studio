@@ -36,6 +36,8 @@ import {
   loadStoredSkin,
 } from './engine/skinManager';
 import { exportReplayVideo } from './engine/videoExporter';
+import { downloadOsz, searchBeatmaps } from './lib/backendless';
+import { MIRRORS_UNREACHABLE_MESSAGE } from '../shared/mirrorSearch';
 import { ActivityBar } from './components/ActivityBar';
 import { LeftPanel, type OsuDroidActivityItem } from './components/LeftPanel';
 import { BattlePanel } from './components/BattlePanel';
@@ -201,45 +203,6 @@ function loadInitialSettings(): RenderSettings {
   } catch {
     return DEFAULT_SETTINGS;
   }
-}
-
-async function fetchBytesWithProgress(
-  url: string,
-  signal: AbortSignal,
-  onProgress: (loaded: number, total: number | null) => void,
-): Promise<Uint8Array> {
-  const res = await fetch(url, { signal });
-  if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(err.error || `HTTP ${res.status}`);
-  }
-  const totalHeader = res.headers.get('Content-Length');
-  const total = totalHeader ? Number(totalHeader) : null;
-  const body = res.body;
-  if (!body || typeof body.getReader !== 'function') {
-    const ab = await res.arrayBuffer();
-    onProgress(ab.byteLength, ab.byteLength);
-    return new Uint8Array(ab);
-  }
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let loaded = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      loaded += value.byteLength;
-      onProgress(loaded, total && Number.isFinite(total) && total > 0 ? total : null);
-    }
-  }
-  const out = new Uint8Array(loaded);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
 }
 
 function isAbortError(err: unknown): boolean {
@@ -565,25 +528,24 @@ export default function App() {
       setIsSearching(true);
       setSearchError(null);
       try {
-        const params = new URLSearchParams({ q, status, mirror });
-        const res = await fetch(`/api/maps/search?${params.toString()}`, {
+        const data = await searchBeatmaps({
+          q,
+          status,
+          mirror,
           signal: controller.signal,
         });
-        const data = (await res.json()) as {
-          results?: MirrorBeatmapSet[];
-          source?: string;
-          error?: string;
-        };
         if (controller.signal.aborted) return;
-        if (!res.ok) {
-          setSearchError(data.error || 'Failed to fetch maps from mirrors.');
+        if (data.source === null) {
+          setSearchError(MIRRORS_UNREACHABLE_MESSAGE);
           setSearchResults([]);
         } else {
           setSearchResults(Array.isArray(data.results) ? data.results : []);
         }
       } catch (err) {
         if (!isAbortError(err)) {
-          setSearchError('Search server is temporarily unavailable.');
+          setSearchError(
+            err instanceof Error && err.message ? err.message : 'Beatmap search failed.',
+          );
         }
       } finally {
         if (searchAbortRef.current === controller) {
@@ -694,21 +656,17 @@ export default function App() {
       setDownloadLabel(`Download: ${set.title}`);
       setSearchError(null);
       try {
-        const bytes = await fetchBytesWithProgress(
-          `/api/maps/download/${set.id}`,
-          controller.signal,
-          (loaded, total) => {
-            if (controller.signal.aborted) return;
-            const mbLoaded = (loaded / (1024 * 1024)).toFixed(1);
-            if (total) {
-              setDownloadProgress(loaded / total);
-              setDownloadLabel(`${set.title} (${mbLoaded} / ${(total / (1024 * 1024)).toFixed(1)} MB)`);
-            } else {
-              setDownloadProgress(null);
-              setDownloadLabel(`${set.title} (${mbLoaded} MB)`);
-            }
-          },
-        );
+        const bytes = await downloadOsz(set.id, controller.signal, (loaded, total) => {
+          if (controller.signal.aborted) return;
+          const mbLoaded = (loaded / (1024 * 1024)).toFixed(1);
+          if (total) {
+            setDownloadProgress(loaded / total);
+            setDownloadLabel(`${set.title} (${mbLoaded} / ${(total / (1024 * 1024)).toFixed(1)} MB)`);
+          } else {
+            setDownloadProgress(null);
+            setDownloadLabel(`${set.title} (${mbLoaded} MB)`);
+          }
+        });
         if (controller.signal.aborted) return;
         setDownloadLabel('Unpacking .osz archive...');
         const osz = unpackOsz(bytes);
