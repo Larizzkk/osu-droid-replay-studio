@@ -4,6 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import {
+  finiteNum,
+  MIRRORS_UNREACHABLE_MESSAGE,
+  normalizeMirrorSet,
+  pickCleanStr,
+  searchMirrors,
+  type NormalizedBeatmapDiff,
+  type NormalizedBeatmapSet,
+} from './shared/mirrorSearch.ts';
 
 dotenv.config();
 
@@ -142,152 +151,6 @@ function setCache(key: string, data: Buffer, contentType: string, ttlMs = 30 * 6
   assetCache.set(key, { data, contentType, expiresAt: Date.now() + ttlMs });
 }
 
-interface NormalizedBeatmapDiff {
-  id: number;
-  version: string;
-  difficultyRating: number;
-  ar: number;
-  cs: number;
-  od: number;
-  hp: number;
-  bpm: number;
-  totalLength: number;
-  mode: number;
-  checksum?: string;
-}
-
-interface NormalizedBeatmapSet {
-  id: number;
-  title: string;
-  artist: string;
-  creator: string;
-  status: string;
-  bpm: number;
-  source: string;
-  coverUrl: string;
-  beatmaps: NormalizedBeatmapDiff[];
-}
-
-function pickCleanStr(...values: unknown[]): string {
-  for (const v of values) {
-    if (typeof v !== 'string') continue;
-    const s = v.trim();
-    if (!s) continue;
-    const lower = s.toLowerCase();
-    if (
-      lower === 'null' ||
-      lower === 'undefined' ||
-      lower === '[object object]' ||
-      lower === 'unknown' ||
-      lower === 'unknown title' ||
-      lower === 'unknown artist' ||
-      lower === 'unknown mapper' ||
-      lower === 'unknown beatmap'
-    ) {
-      continue;
-    }
-    return s;
-  }
-  return '';
-}
-
-function finiteNum(val: unknown, fallback = 0): number {
-  const n = Number(val);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-function normalizeMirrorSet(raw: Record<string, unknown>, mirrorName: string): NormalizedBeatmapSet | null {
-  const id = Math.trunc(finiteNum(raw.id ?? raw.SetID ?? raw.beatmapset_id ?? raw.sid, 0));
-  if (!Number.isInteger(id) || id <= 0) return null;
-
-  const rawMaps = Array.isArray(raw.beatmaps)
-    ? raw.beatmaps
-    : Array.isArray(raw.ChildrenBeatmaps)
-      ? raw.ChildrenBeatmaps
-      : Array.isArray(raw.bid_data)
-        ? raw.bid_data
-        : [];
-
-  const beatmaps: NormalizedBeatmapDiff[] = rawMaps
-    .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
-    .map((m) => ({
-      id: Math.trunc(finiteNum(m.id ?? m.BeatmapID ?? m.bid, 0)),
-      version: pickCleanStr(m.version, m.DiffName) || 'Normal',
-      difficultyRating: finiteNum(m.difficulty_rating ?? m.DifficultyRating ?? m.star, 0),
-      ar: finiteNum(m.ar ?? m.AR, 0),
-      cs: finiteNum(m.cs ?? m.CS, 0),
-      od: finiteNum(m.accuracy ?? m.od ?? m.OD, 0),
-      hp: finiteNum(m.drain ?? m.hp ?? m.HP, 0),
-      bpm: finiteNum(m.bpm ?? raw.bpm, 0),
-      totalLength: finiteNum(m.total_length ?? m.TotalLength ?? m.length, 0),
-      mode: Math.trunc(finiteNum(m.mode_int ?? m.Mode ?? m.mode, 0)),
-      checksum: pickCleanStr(m.checksum, m.FileMD5, m.md5).toLowerCase() || undefined,
-    }))
-    .filter((m) => m.id > 0 && m.mode === 0)
-    .sort((a, b) => a.difficultyRating - b.difficultyRating);
-
-  const rawStatus = raw.status ?? raw.RankedStatus ?? raw.approved;
-  let status = 'pending';
-  if (typeof rawStatus === 'string' && rawStatus.trim()) {
-    const low = rawStatus.trim().toLowerCase();
-    status = low === 'unknown' ? 'pending' : low;
-  } else if (typeof rawStatus === 'number') {
-    const map: Record<number, string> = {
-      [-2]: 'graveyard',
-      [-1]: 'wip',
-      [0]: 'pending',
-      [1]: 'ranked',
-      [2]: 'approved',
-      [3]: 'qualified',
-      [4]: 'loved',
-    };
-    status = map[rawStatus] ?? 'pending';
-  }
-
-  const userObj = raw.user && typeof raw.user === 'object' ? (raw.user as Record<string, unknown>) : undefined;
-  return {
-    id,
-    title: pickCleanStr(raw.title, raw.Title, raw.title_unicode, raw.name) || `Beatmap #${id}`,
-    artist: pickCleanStr(raw.artist, raw.Artist, raw.artist_unicode) || '-',
-    creator: pickCleanStr(raw.creator, raw.Creator, raw.creator_name, raw.author, userObj?.username) || '-',
-    status,
-    bpm: finiteNum(raw.bpm ?? beatmaps[0]?.bpm, 0),
-    source: mirrorName,
-    coverUrl: `/api/maps/cover/${id}`,
-    beatmaps,
-  };
-}
-
-function statusToMirrorParam(status: string, mirror: 'nerinyan' | 'catboy' | 'osudirect'): string | null {
-  const s = status.toLowerCase();
-  if (s === 'all' || s === '') return null;
-  if (mirror === 'nerinyan') {
-    const codes: Record<string, string> = {
-      ranked: '1',
-      approved: '2',
-      qualified: '3',
-      loved: '4',
-      pending: '0',
-      wip: '-1',
-      graveyard: '-2',
-    };
-    return codes[s] ?? null;
-  }
-  if (mirror === 'catboy') {
-    const codes: Record<string, string> = {
-      ranked: '1',
-      approved: '2',
-      qualified: '3',
-      loved: '4',
-      pending: '0',
-      wip: '-1',
-      graveyard: '-2',
-    };
-    return codes[s] ?? null;
-  }
-  return s;
-}
-
 function parseScoreIdInput(rawInput: string): string | null {
   const trimmed = rawInput.trim();
   if (!trimmed) return null;
@@ -344,83 +207,27 @@ app.get('/api/maps/search', async (req, res) => {
   const preferredMirror = String(req.query.mirror ?? 'auto').trim().toLowerCase();
   const offset = Math.max(0, Math.min(200, Number(req.query.offset ?? 0) || 0));
 
-  const errors: string[] = [];
-  const allMirrors: Array<'nerinyan' | 'catboy' | 'osudirect'> =
-    preferredMirror === 'catboy'
-      ? ['catboy', 'osudirect', 'nerinyan']
-      : preferredMirror === 'nerinyan'
-        ? ['nerinyan', 'osudirect', 'catboy']
-        : ['osudirect', 'catboy', 'nerinyan'];
-
-  for (const mirror of allMirrors) {
-    try {
-      let url = '';
-      if (mirror === 'nerinyan') {
-        const params = new URLSearchParams({
-          m: '0',
-          ps: '24',
-          p: String(Math.floor(offset / 24)),
-          sort: 'plays_desc',
-        });
-        if (q) params.set('q', q);
-        const s = statusToMirrorParam(status, 'nerinyan');
-        if (s !== null) params.set('s', s);
-        url = `https://api.nerinyan.moe/search?${params.toString()}`;
-      } else if (mirror === 'catboy') {
-        const params = new URLSearchParams({
-          mode: '0',
-          limit: '24',
-          offset: String(offset),
-        });
-        if (q) params.set('query', q);
-        const s = statusToMirrorParam(status, 'catboy');
-        if (s !== null) params.set('status', s);
-        url = `https://catboy.best/api/v2/search?${params.toString()}`;
-      } else {
-        const params = new URLSearchParams({
-          mode: '0',
-          amount: '24',
-          offset: String(offset),
-        });
-        if (q) params.set('q', q);
-        const s = statusToMirrorParam(status, 'osudirect');
-        if (s !== null) params.set('status', s);
-        url = `https://osu.direct/api/v2/search?${params.toString()}`;
-      }
-
-      const response = await safeFetch(url, { timeoutMs: 12_000 });
-      if (!response.ok) {
-        errors.push(`${mirror}: HTTP ${response.status}`);
-        continue;
-      }
-
-      const payload = (await response.json()) as unknown;
-      const list = Array.isArray(payload)
-        ? payload
-        : payload && typeof payload === 'object' && Array.isArray((payload as Record<string, unknown>).beatmapsets)
-          ? ((payload as Record<string, unknown>).beatmapsets as unknown[])
-          : [];
-
-      const normalized = list
-        .map((item) =>
-          item && typeof item === 'object'
-            ? normalizeMirrorSet(item as Record<string, unknown>, mirror)
-            : null,
-        )
-        .filter((item): item is NormalizedBeatmapSet => item !== null && item.beatmaps.length > 0);
-
-      res.json({ results: normalized, source: mirror, errors });
+  try {
+    const result = await searchMirrors({
+      q,
+      status,
+      preferredMirror,
+      offset,
+      fetchImpl: (url, options) =>
+        safeFetch(url, { timeoutMs: options?.timeoutMs, headers: options?.headers }),
+    });
+    if (result.source === null) {
+      res.status(502).json({ error: MIRRORS_UNREACHABLE_MESSAGE, errors: result.errors, results: [] });
       return;
-    } catch (err) {
-      errors.push(`${mirror}: ${err instanceof Error ? err.message : 'failed'}`);
     }
+    res.json({ results: result.results, source: result.source, errors: result.errors });
+  } catch (err) {
+    res.status(502).json({
+      error: MIRRORS_UNREACHABLE_MESSAGE,
+      errors: [err instanceof Error ? err.message : 'failed'],
+      results: [],
+    });
   }
-
-  res.status(502).json({
-    error: 'Could not reach the beatmap mirrors. Try again later or upload the .osz/.osu manually.',
-    errors,
-    results: [],
-  });
 });
 
 function scoreSetCandidate(
