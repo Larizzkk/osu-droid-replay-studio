@@ -61,7 +61,7 @@ Copy `.env.example` to `.env` and adjust:
 
 ## GitHub Pages
 
-`.github/workflows/pages.yml` installs dependencies with Bun, type-checks, builds the frontend, and deploys `dist/` to GitHub Pages on every push to `main`. The deployed site is the client half of the app: local replays, beatmaps, skins, preview, and video export all work without a server, and beatmap search, .osz downloads, and the official osu!droid skin fall back to the mirrors and GitHub directly when `/api/health` does not answer. osu!droid profiles, leaderboards, replay fetching, battle, and the bot API need the Express server.
+`.github/workflows/pages.yml` installs dependencies with Bun, snapshots the o!rdr skin catalog, type-checks, builds the frontend, and deploys `dist/` to GitHub Pages on every push to `main`. The deployed site is the client half of the app: local replays, beatmaps, skins, preview, and video export all work without a server, and beatmap search, .osz downloads, the official osu!droid skin, and the o!rdr catalog fall back to the mirrors, GitHub, and the CDN directly when `/api/health` does not answer. osu!droid profiles, leaderboards, replay fetching, battle, custom o!rdr skin lookup, and the bot API need the Express server.
 
 The workflow sets `BASE_PATH=/osu-droid-replay-studio/` so Vite emits correct asset URLs for the project page. Update it if the repository is renamed.
 

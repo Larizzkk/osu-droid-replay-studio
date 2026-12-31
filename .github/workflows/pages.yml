@@ -24,6 +24,9 @@ jobs:
           bun-version: latest
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      - name: Snapshot the o!rdr catalog
+        run: bun scripts/snapshot-ordr-catalog.ts
+        continue-on-error: true
       - name: Type-check
         run: bun run lint
       - name: Build

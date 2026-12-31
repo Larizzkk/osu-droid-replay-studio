@@ -5,6 +5,7 @@
  * tree API and the beatmap mirrors all send Access-Control-Allow-Origin: *).
  */
 import { searchMirrors, type MirrorSearchResult } from '../../shared/mirrorSearch';
+import type { OsuDroidSkinCatalogItem } from '../types/osu';
 
 const RAW_BASE = 'https://raw.githubusercontent.com/osudroid/osu-droid';
 const REPO_API = 'https://api.github.com/repos/osudroid/osu-droid';
@@ -127,6 +128,67 @@ export async function fetchOsuDroidFile(
     }
   }
   return fetch(`${RAW_BASE}/${branch}/${filePath}`, { signal });
+}
+
+function safeHttpsUrl(raw: unknown): string {
+  if (typeof raw !== 'string' || !raw.trim()) return '';
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' || u.protocol === 'http:' ? raw : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The osudroid/Skin-Website index straight from GitHub, which sends CORS
+ * headers, so the static build does not need the /api proxy for it.
+ */
+export async function fetchSkinWebsiteIndex(signal?: AbortSignal): Promise<OsuDroidSkinCatalogItem[]> {
+  const listRes = await fetch('https://api.github.com/repos/osudroid/Skin-Website/contents/static/skinJson', {
+    headers: { Accept: 'application/vnd.github+json' },
+    signal,
+  });
+  if (!listRes.ok) {
+    throw new Error(`GitHub API HTTP ${listRes.status}`);
+  }
+  const files = (await listRes.json()) as Array<{ name?: string }>;
+  const jsonFiles = files
+    .filter((f) => typeof f.name === 'string' && f.name.endsWith('.json') && f.name.toLowerCase() !== 'example.json')
+    .slice(0, 24);
+
+  const items: OsuDroidSkinCatalogItem[] = [];
+  await Promise.all(
+    jsonFiles.map(async (f) => {
+      const safeName = String(f.name).replace(/[^a-zA-Z0-9._\-()]/g, '');
+      if (!safeName) return;
+      try {
+        const itemRes = await fetch(
+          `https://raw.githubusercontent.com/osudroid/Skin-Website/main/static/skinJson/${encodeURIComponent(safeName)}`,
+          { signal },
+        );
+        if (!itemRes.ok) return;
+        const data = (await itemRes.json()) as Record<string, unknown>;
+        const downloadLink = safeHttpsUrl(data.downloadSkinLink);
+        if (!downloadLink) return;
+        items.push({
+          name:
+            (typeof data.skinName === 'string' && data.skinName.trim()) ||
+            safeName.replace(/\.json$/i, ''),
+          jsonName: (typeof data.jsonName === 'string' && data.jsonName.trim()) || safeName,
+          version: (typeof data.skinVersion === 'string' && data.skinVersion.trim()) || '1.0',
+          lastUpdated: (typeof data.lastUpdated === 'string' && data.lastUpdated.trim()) || '',
+          downloadLink,
+          previewLink: safeHttpsUrl(data.previewImagesDownloadLink),
+        });
+      } catch {
+        // Skip broken single entry
+      }
+    }),
+  );
+
+  items.sort((a, b) => a.name.localeCompare(b.name, 'en'));
+  return items;
 }
 
 export interface BeatmapSearchOptions {

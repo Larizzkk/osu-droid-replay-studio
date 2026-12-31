@@ -1,5 +1,6 @@
 import { safeUnzipSync } from './zipUtils';
-import { fetchOsuDroidFile, fetchOsuDroidManifest } from '../lib/backendless';
+import { fetchOsuDroidFile, fetchOsuDroidManifest, fetchSkinWebsiteIndex, isBackendUp } from '../lib/backendless';
+import { queryOrdrCatalog, type OrdrCatalogSnapshot, type OrdrSkinEntry } from '../../shared/ordrCatalog';
 import type {
   CustomOrdrSkinInfo,
   OsuDroidSkinCatalogItem,
@@ -1009,6 +1010,71 @@ export interface SkinLibraryResponse {
   error?: string;
 }
 
+/** Reads a JSON body, turning HTML error pages into a readable message. */
+async function readJsonResponse<T>(res: Response, what: string): Promise<T> {
+  const contentType = res.headers.get('content-type') ?? '';
+  if (!contentType.includes('json')) {
+    throw new Error(`${what} is unavailable (HTTP ${res.status}).`);
+  }
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new Error(`${what} returned an unreadable response.`);
+  }
+}
+
+let staticCatalog: OrdrSkinEntry[] | null = null;
+
+/** The deploy-time catalog snapshot the static build ships instead of the API. */
+async function fetchStaticOrdrCatalog(signal?: AbortSignal): Promise<OrdrSkinEntry[]> {
+  if (staticCatalog) return staticCatalog;
+  const base = import.meta.env.BASE_URL || '/';
+  const res = await fetch(`${base}catalog/ordr-skins.json`, { signal });
+  const snapshot = await readJsonResponse<OrdrCatalogSnapshot>(res, 'The skin catalog snapshot');
+  if (!Array.isArray(snapshot.items)) {
+    throw new Error('The skin catalog snapshot is malformed.');
+  }
+  staticCatalog = snapshot.items;
+  return staticCatalog;
+}
+
+async function fetchStaticSkinLibrary(params: {
+  q?: string;
+  sort?: 'popular' | 'name' | 'newest';
+  page?: number;
+  pageSize?: number;
+  signal?: AbortSignal;
+}): Promise<SkinLibraryResponse> {
+  const items = await fetchStaticOrdrCatalog(params.signal);
+  const page = queryOrdrCatalog(items, {
+    q: params.q,
+    sort: params.sort,
+    page: params.page,
+    pageSize: params.pageSize,
+  });
+  return {
+    source: 'ordr',
+    total: page.total,
+    catalogTotal: items.length,
+    page: page.page,
+    pageSize: page.pageSize,
+    totalPages: page.totalPages,
+    items: page.items.map((entry) => ({
+      id: entry.id,
+      slug: entry.slug,
+      name: entry.name,
+      author: entry.author,
+      version: entry.version,
+      timesUsed: entry.timesUsed,
+      hasCursorMiddle: entry.hasCursorMiddle,
+      modified: entry.modified,
+      previewUrl: entry.lowResPreviewUrl || entry.gridPreviewUrl,
+      gridPreviewUrl: entry.gridPreviewUrl || entry.lowResPreviewUrl,
+      downloadUrl: entry.sourceUrl,
+    })),
+  };
+}
+
 export async function fetchSkinLibrary(params: {
   q?: string;
   sort?: 'popular' | 'name' | 'newest';
@@ -1016,17 +1082,20 @@ export async function fetchSkinLibrary(params: {
   pageSize?: number;
   signal?: AbortSignal;
 }): Promise<SkinLibraryResponse> {
-  const sp = new URLSearchParams();
-  if (params.q?.trim()) sp.set('q', params.q.trim());
-  sp.set('sort', params.sort ?? 'popular');
-  sp.set('page', String(params.page ?? 1));
-  sp.set('pageSize', String(params.pageSize ?? 12));
-  const res = await fetch(`/api/skins/library?${sp.toString()}`, { signal: params.signal });
-  const data = (await res.json()) as SkinLibraryResponse;
-  if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+  if (await isBackendUp(params.signal)) {
+    const sp = new URLSearchParams();
+    if (params.q?.trim()) sp.set('q', params.q.trim());
+    sp.set('sort', params.sort ?? 'popular');
+    sp.set('page', String(params.page ?? 1));
+    sp.set('pageSize', String(params.pageSize ?? 12));
+    const res = await fetch(`/api/skins/library?${sp.toString()}`, { signal: params.signal });
+    const data = await readJsonResponse<SkinLibraryResponse>(res, 'The skin catalog');
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    return data;
   }
-  return data;
+  return fetchStaticSkinLibrary(params);
 }
 
 export async function downloadOrdrSkin(
@@ -1083,8 +1152,11 @@ export async function downloadOrdrSkin(
 
 export async function lookupCustomOrdrSkin(id: string, signal?: AbortSignal): Promise<CustomOrdrSkinInfo> {
   const cleanId = id.trim();
+  if (!(await isBackendUp(signal))) {
+    throw new Error('Custom skin lookup needs the app server, so it is unavailable on the static site.');
+  }
   const res = await fetch(`/api/skins/custom/${encodeURIComponent(cleanId)}`, { signal });
-  const data = (await res.json()) as CustomOrdrSkinInfo & { error?: string };
+  const data = await readJsonResponse<CustomOrdrSkinInfo & { error?: string }>(res, 'Custom skin lookup');
   if (!res.ok) {
     throw new Error(data.error || `HTTP ${res.status}`);
   }
@@ -1092,12 +1164,18 @@ export async function lookupCustomOrdrSkin(id: string, signal?: AbortSignal): Pr
 }
 
 export async function fetchOsuDroidSkinIndex(signal?: AbortSignal): Promise<OsuDroidSkinCatalogItem[]> {
-  const res = await fetch('/api/skins/osudroid-index', { signal });
-  const data = (await res.json()) as { items?: OsuDroidSkinCatalogItem[]; error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+  if (await isBackendUp(signal)) {
+    const res = await fetch('/api/skins/osudroid-index', { signal });
+    const data = await readJsonResponse<{ items?: OsuDroidSkinCatalogItem[]; error?: string }>(
+      res,
+      'The osudroid skin index',
+    );
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    return Array.isArray(data.items) ? data.items : [];
   }
-  return Array.isArray(data.items) ? data.items : [];
+  return fetchSkinWebsiteIndex(signal);
 }
 
 export async function loadStoredSkin(
