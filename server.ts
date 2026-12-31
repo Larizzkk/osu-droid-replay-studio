@@ -35,9 +35,12 @@ const ALLOWED_HOSTS = new Set([
   'osudroid.moe',
   'raw.githubusercontent.com',
   'api.github.com',
+  'apis.issou.best',
+  'dl.issou.best',
 ]);
 
 const MAX_OSZ_BYTES = 90 * 1024 * 1024; // 90 MB
+const MAX_OSK_BYTES = 75 * 1024 * 1024; // 75 MB
 const MAX_REPLAY_BYTES = 12 * 1024 * 1024; // 12 MB
 const MAX_ASSET_BYTES = 12 * 1024 * 1024; // 12 MB
 const REQUEST_TIMEOUT_MS = 18_000;
@@ -2316,6 +2319,366 @@ app.get('/api/assets/osudroid/file', async (req, res) => {
   }
 
   res.status(404).end();
+});
+
+// ================= Skin Library API Proxy (o!rdr + osudroid/Skin-Website) =================
+
+interface OrdrSkinEntry {
+  id: number;
+  slug: string;
+  name: string;
+  author: string;
+  version: string;
+  timesUsed: number;
+  hasCursorMiddle: boolean;
+  modified: boolean;
+  sourceUrl: string;
+  lowResPreviewUrl: string;
+  gridPreviewUrl: string;
+  highResPreviewUrl: string;
+}
+
+interface OrdrCatalogCache {
+  items: OrdrSkinEntry[];
+  bySlug: Map<string, OrdrSkinEntry>;
+  expiresAt: number;
+}
+
+let ordrCatalogCache: OrdrCatalogCache | null = null;
+let osuDroidCatalogCache: { items: unknown[]; expiresAt: number } | null = null;
+
+function isSafeHttpsUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedSkinCdnUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' && u.hostname === 'dl.issou.best' && u.pathname.startsWith('/ordr/');
+  } catch {
+    return false;
+  }
+}
+
+function hasValidZipStructure(buffer: Buffer): boolean {
+  if (buffer.byteLength < 100 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) return false;
+  const minEocd = Math.max(0, buffer.byteLength - 65558);
+  for (let i = buffer.byteLength - 22; i >= minEocd; i--) {
+    if (buffer[i] === 0x50 && buffer[i + 1] === 0x4b && buffer[i + 2] === 0x05 && buffer[i + 3] === 0x06) {
+      const commentLen = buffer.readUInt16LE(i + 20);
+      const cdSize = buffer.readUInt32LE(i + 12);
+      const cdOffset = buffer.readUInt32LE(i + 16);
+      if (
+        i + 22 + commentLen <= buffer.byteLength &&
+        (cdOffset === 0xffffffff ||
+          (cdOffset + cdSize <= i &&
+            cdOffset + 4 <= buffer.byteLength &&
+            buffer[cdOffset] === 0x50 &&
+            buffer[cdOffset + 1] === 0x4b))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+async function getOrdrSkinCatalog(forceRefresh = false): Promise<OrdrCatalogCache> {
+  if (!forceRefresh && ordrCatalogCache && ordrCatalogCache.expiresAt > Date.now()) {
+    return ordrCatalogCache;
+  }
+  const r = await safeFetch('https://apis.issou.best/ordr/skins?pageSize=500&page=1', { timeoutMs: 12_000 });
+  if (!r.ok) {
+    throw new Error(`o!rdr API HTTP ${r.status}`);
+  }
+  const json = (await r.json()) as { skins?: unknown[] };
+  const rawList = Array.isArray(json.skins) ? json.skins : [];
+  const items: OrdrSkinEntry[] = [];
+  const bySlug = new Map<string, OrdrSkinEntry>();
+
+  for (const raw of rawList) {
+    if (!raw || typeof raw !== 'object') continue;
+    const o = raw as Record<string, unknown>;
+    const slug = typeof o.skin === 'string' ? o.skin.trim() : '';
+    if (!slug || slug.length > 140 || !/^[a-zA-Z0-9._\-()+\s]+$/.test(slug)) continue;
+    if (!isAllowedSkinCdnUrl(o.url)) continue;
+    const entry: OrdrSkinEntry = {
+      id: Math.trunc(finiteNum(o.id, 0)),
+      slug,
+      name: pickCleanStr(o.presentationName, slug) || slug,
+      author: pickCleanStr(o.author) || '-',
+      version: pickCleanStr(o.version) || 'Normal',
+      timesUsed: Math.max(0, Math.trunc(finiteNum(o.timesUsed, 0))),
+      hasCursorMiddle: Boolean(o.hasCursorMiddle),
+      modified: Boolean(o.modified),
+      sourceUrl: o.url,
+      lowResPreviewUrl: isAllowedSkinCdnUrl(o.lowResPreview) ? o.lowResPreview : '',
+      gridPreviewUrl: isAllowedSkinCdnUrl(o.gridPreview) ? o.gridPreview : '',
+      highResPreviewUrl: isAllowedSkinCdnUrl(o.highResPreview) ? o.highResPreview : '',
+    };
+    if (!bySlug.has(slug)) {
+      bySlug.set(slug, entry);
+      items.push(entry);
+    }
+  }
+
+  ordrCatalogCache = {
+    items,
+    bySlug,
+    expiresAt: Date.now() + 30 * 60 * 1000,
+  };
+  return ordrCatalogCache;
+}
+
+app.get('/api/skins/library', async (req, res) => {
+  const q = String(req.query.q ?? '').trim().toLowerCase().slice(0, 80);
+  const sort = String(req.query.sort ?? 'popular').trim().toLowerCase();
+  const page = Math.max(1, Math.min(100, Math.trunc(Number(req.query.page ?? 1) || 1)));
+  const pageSize = Math.max(6, Math.min(48, Math.trunc(Number(req.query.pageSize ?? 18) || 18)));
+
+  try {
+    const catalog = await getOrdrSkinCatalog();
+    let list = catalog.items;
+    if (q) {
+      const tokens = q.split(/\s+/).filter(Boolean);
+      list = list.filter((s) => {
+        const hay = `${s.name} ${s.slug} ${s.author}`.toLowerCase();
+        return tokens.every((t) => hay.includes(t));
+      });
+    }
+
+    const sorted = [...list];
+    if (sort === 'name') {
+      sorted.sort((a, b) => a.name.localeCompare(b.name, 'en'));
+    } else if (sort === 'newest') {
+      sorted.sort((a, b) => b.id - a.id);
+    } else {
+      sorted.sort((a, b) => b.timesUsed - a.timesUsed);
+    }
+
+    const total = sorted.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * pageSize;
+    const pageItems = sorted.slice(start, start + pageSize).map((s) => ({
+      id: s.id,
+      slug: s.slug,
+      name: s.name,
+      author: s.author,
+      version: s.version,
+      timesUsed: s.timesUsed,
+      hasCursorMiddle: s.hasCursorMiddle,
+      modified: s.modified,
+      previewUrl: `/api/skins/preview/${encodeURIComponent(s.slug)}`,
+      gridPreviewUrl: `/api/skins/preview/${encodeURIComponent(s.slug)}?variant=grid`,
+      downloadUrl: `/api/skins/download/${encodeURIComponent(s.slug)}`,
+    }));
+
+    res.json({
+      source: 'ordr',
+      total,
+      catalogTotal: catalog.items.length,
+      page: safePage,
+      pageSize,
+      totalPages,
+      items: pageItems,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Failed to load the o!rdr skin catalog.',
+      items: [],
+      total: 0,
+      catalogTotal: 0,
+      page: 1,
+      pageSize,
+      totalPages: 1,
+    });
+  }
+});
+
+app.get('/api/skins/preview/:slug', async (req, res) => {
+  const slug = String(req.params.slug ?? '').trim();
+  const variant = String(req.query.variant ?? 'low').trim().toLowerCase();
+  if (!slug || slug.length > 140) {
+    res.status(400).end();
+    return;
+  }
+  const cacheKey = `skin-preview:${variant}:${slug}`;
+  const cached = assetCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.setHeader('Content-Type', cached.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(cached.data);
+    return;
+  }
+  try {
+    const catalog = await getOrdrSkinCatalog();
+    const entry = catalog.bySlug.get(slug);
+    if (!entry) {
+      res.status(404).end();
+      return;
+    }
+    const candidates =
+      variant === 'grid'
+        ? [entry.gridPreviewUrl, entry.lowResPreviewUrl]
+        : variant === 'high'
+          ? [entry.highResPreviewUrl, entry.lowResPreviewUrl]
+          : [entry.lowResPreviewUrl, entry.gridPreviewUrl];
+    for (const url of candidates) {
+      if (!url || !isAllowedSkinCdnUrl(url)) continue;
+      const r = await safeFetch(url, { timeoutMs: 8_000 });
+      if (!r.ok) continue;
+      const ct = (r.headers.get('content-type') || '').toLowerCase();
+      if (!ct.startsWith('image/')) continue;
+      const buf = await readBoundedBuffer(r, 3 * 1024 * 1024);
+      setCache(cacheKey, buf, ct, 6 * 60 * 60 * 1000);
+      res.setHeader('Content-Type', ct);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(buf);
+      return;
+    }
+    res.status(404).end();
+  } catch {
+    res.status(502).end();
+  }
+});
+
+app.get('/api/skins/download/:slug', async (req, res) => {
+  const slug = String(req.params.slug ?? '').trim();
+  if (!slug || slug.length > 140) {
+    res.status(400).json({ error: 'Invalid skin ID.' });
+    return;
+  }
+  try {
+    const catalog = await getOrdrSkinCatalog();
+    const entry = catalog.bySlug.get(slug);
+    if (!entry || !isAllowedSkinCdnUrl(entry.sourceUrl)) {
+      res.status(404).json({ error: 'Skin not found in the o!rdr catalog.' });
+      return;
+    }
+    const r = await safeFetch(entry.sourceUrl, { timeoutMs: 45_000 });
+    if (!r.ok) {
+      res.status(502).json({ error: `Failed to download the skin (HTTP ${r.status}).` });
+      return;
+    }
+    const buffer = await readBoundedBuffer(r, MAX_OSK_BYTES);
+    if (!hasValidZipStructure(buffer)) {
+      res.status(502).json({ error: 'The server returned a corrupt or incomplete .osk archive.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/x-osu-skin-archive');
+    res.setHeader('Content-Length', String(buffer.byteLength));
+    res.setHeader('X-Skin-Name', encodeURIComponent(entry.name));
+    res.setHeader('X-Skin-Author', encodeURIComponent(entry.author));
+    res.send(buffer);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Skin download failed.';
+    res.status(502).json({
+      error: msg.includes('size limit')
+        ? 'The skin exceeds the 75 MB limit. Pick a lighter skin or import a local .osk.'
+        : msg,
+    });
+  }
+});
+
+app.get('/api/skins/custom/:id', async (req, res) => {
+  const id = String(req.params.id ?? '').trim();
+  if (!/^\d{1,9}$/.test(id)) {
+    res.status(400).json({ error: 'Enter a numeric o!rdr custom skin ID.' });
+    return;
+  }
+  try {
+    const r = await safeFetch(`https://apis.issou.best/ordr/skins/custom?id=${id}`, { timeoutMs: 8_000 });
+    if (!r.ok) {
+      res.status(r.status === 404 ? 404 : 502).json({ error: `o!rdr API HTTP ${r.status}` });
+      return;
+    }
+    const data = (await r.json()) as Record<string, unknown>;
+    const rawLink = data.downloadLink;
+    res.json({
+      found: Boolean(data.found),
+      removed: Boolean(data.removed),
+      message: typeof data.message === 'string' ? data.message : '',
+      skinName: typeof data.skinName === 'string' ? data.skinName : undefined,
+      skinAuthor: typeof data.skinAuthor === 'string' ? data.skinAuthor : undefined,
+      downloadLink: isSafeHttpsUrl(rawLink) ? rawLink : undefined,
+    });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'The o!rdr API request failed.' });
+  }
+});
+
+app.get('/api/skins/osudroid-index', async (_req, res) => {
+  if (osuDroidCatalogCache && osuDroidCatalogCache.expiresAt > Date.now()) {
+    res.json({ items: osuDroidCatalogCache.items, source: 'osudroid/Skin-Website' });
+    return;
+  }
+  try {
+    const listRes = await safeFetch('https://api.github.com/repos/osudroid/Skin-Website/contents/static/skinJson', {
+      timeoutMs: 10_000,
+    });
+    if (!listRes.ok) {
+      res.status(502).json({ error: `GitHub API HTTP ${listRes.status}`, items: [] });
+      return;
+    }
+    const files = (await listRes.json()) as Array<{ name?: string; download_url?: string }>;
+    const jsonFiles = files
+      .filter((f) => typeof f.name === 'string' && f.name.endsWith('.json') && f.name.toLowerCase() !== 'example.json')
+      .slice(0, 24);
+
+    const items: Array<{
+      name: string;
+      jsonName: string;
+      version: string;
+      lastUpdated: string;
+      downloadLink: string;
+      previewLink: string;
+    }> = [];
+
+    await Promise.all(
+      jsonFiles.map(async (f) => {
+        const safeName = String(f.name).replace(/[^a-zA-Z0-9._\-()]/g, '');
+        if (!safeName) return;
+        try {
+          const itemRes = await safeFetch(
+            `https://raw.githubusercontent.com/osudroid/Skin-Website/main/static/skinJson/${encodeURIComponent(safeName)}`,
+            { timeoutMs: 7_000 },
+          );
+          if (!itemRes.ok) return;
+          const data = (await itemRes.json()) as Record<string, unknown>;
+          const dl = isSafeHttpsUrl(data.downloadSkinLink) ? data.downloadSkinLink : '';
+          const prev = isSafeHttpsUrl(data.previewImagesDownloadLink) ? data.previewImagesDownloadLink : '';
+          if (!dl) return;
+          items.push({
+            name: pickCleanStr(data.skinName, safeName.replace(/\.json$/i, '')) || safeName,
+            jsonName: pickCleanStr(data.jsonName) || safeName,
+            version: pickCleanStr(data.skinVersion) || '1.0',
+            lastUpdated: pickCleanStr(data.lastUpdated) || '',
+            downloadLink: dl,
+            previewLink: prev,
+          });
+        } catch {
+          // Skip broken single entry
+        }
+      }),
+    );
+
+    items.sort((a, b) => a.name.localeCompare(b.name, 'en'));
+    osuDroidCatalogCache = { items, expiresAt: Date.now() + 60 * 60 * 1000 };
+    res.json({ items, source: 'osudroid/Skin-Website' });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Failed to load the osudroid/Skin-Website index.',
+      items: [],
+    });
+  }
 });
 
 async function start() {
