@@ -15,6 +15,14 @@ const CLIENT_ASSET_FILES: Record<string, string> = {
   'ranking-B': '/client/ranking-b.png',
   'ranking-C': '/client/ranking-c.png',
   'ranking-D': '/client/ranking-d.png',
+  'menu-button-background': '/client/menu-button-background.png',
+  'score-d': '/client/score-d.png',
+  'score-p': '/client/score-p.png',
+  'play-skip': '/client/play-skip.png',
+  'play-unranked': '/client/play-unranked.png',
+  'emptyavatar': '/client/emptyavatar.png',
+  'star': '/client/star.png',
+  'star2': '/client/star2.png',
 };
 
 const imageCache = new Map<string, HTMLImageElement>();
