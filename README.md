@@ -11,7 +11,7 @@ Live demo: https://larizzkk.github.io/osu-droid-replay-studio/
 
 ## Features
 
-**Replays.** Reads osu!droid `.odr` and `.edr` files (Replay.java v0 through v10+) and osu!standard `.osr` files, including multi-touch cursor tracks, per-object hit offsets, and K1/K2 tap counts. With no replay loaded, Auto mode plays the map with the danser-go dance movers (Spline, Flower, Bezier, Circular, ExGon, Pippi, and the others ported in `danserMovers.ts`).
+**Replays.** Reads osu!droid `.odr` and `.edr` files (Replay.java v0 through v10+) and osu!standard `.osr` files, including multi-touch cursor tracks, per-object hit offsets, and K1/K2 tap counts. A Score ID fetch tries the official osu!droid hosts first and then the relax server (v4rx.me); the player card shows which server served the score. With no replay loaded, Auto mode plays the map with the danser-go dance movers (Spline, Flower, Bezier, Circular, ExGon, Pippi, and the others ported in `danserMovers.ts`).
 
 **Beatmaps.** Searches the osudirect, catboy, and nerinyan mirrors, finds the map behind a replay by MD5 or beatmap ID, and accepts manual `.osz` / `.osu` uploads when lookup misses. A built-in demo map keeps the renderer usable offline.
 

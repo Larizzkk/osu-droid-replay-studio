@@ -682,8 +682,21 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 <div className="rounded-md bg-[#000000] border border-[#241B21] p-3.5 space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[#FAF4F7] truncate">
-                        {props.replay.playerName}
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-sm font-semibold text-[#FAF4F7] truncate">
+                          {props.replay.playerName}
+                        </span>
+                        {props.replay.scoreServer && (
+                          <span
+                            className={`shrink-0 text-[9px] font-mono uppercase tracking-wider px-1.5 py-px rounded border ${
+                              props.replay.scoreServer === 'relax'
+                                ? 'text-[#F4A9C4] border-[#F4A9C4]/40 bg-[#F4A9C4]/10'
+                                : 'text-[#9A8590] border-[#3A2D35] bg-[#241B21]'
+                            }`}
+                          >
+                            {props.replay.scoreServer}
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] text-[#9A8590] truncate mt-0.5">
                         {props.replay.format.toUpperCase()} v{props.replay.version} · {props.replay.sourceLabel}

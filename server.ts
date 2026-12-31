@@ -39,6 +39,7 @@ const ALLOWED_HOSTS = new Set([
   'assets.ppy.sh',
   'new.osudroid.moe',
   'osudroid.moe',
+  'v4rx.me',
   'raw.githubusercontent.com',
   'api.github.com',
   'apis.issou.best',
@@ -164,9 +165,10 @@ function parseScoreIdInput(rawInput: string): string | null {
   const trimmed = rawInput.trim();
   if (!trimmed) return null;
   if (/^\d{1,12}$/.test(trimmed)) return trimmed;
-  // Support osudroid.moe / new.osudroid.moe score links
+  // Support osudroid.moe / new.osudroid.moe / v4rx.me score and replay links
   const match = trimmed.match(/(?:score|replay|leaderboard|scoreid)[=/:-]?(\d{4,12})/i)
     ?? trimmed.match(/[?&](?:id|scoreId|score_id)=(\d{4,12})/i)
+    ?? trimmed.match(/\/upload\/(\d{1,12})(?:\.odr)?(?:$|[/?#])/i)
     ?? trimmed.match(/\/(\d{5,12})(?:$|[/?#])/);
   return match ? match[1] : null;
 }
@@ -711,18 +713,23 @@ app.get('/api/replays/fetch', async (req, res) => {
   const scoreId = parseScoreIdInput(rawInput);
   if (!scoreId) {
     res.status(400).json({
-      error: 'Provide a numeric Score ID or an osudroid.moe score link.',
+      error: 'Provide a numeric Score ID or a score link (osudroid.moe / v4rx.me).',
     });
     return;
   }
 
-  // Try official osu!droid replay download endpoints in order
-  const replayUrls = [
+  // Official osu!droid endpoints first, then the relax server (od!rx on v4rx.me).
+  const officialReplayUrls = [
     `https://new.osudroid.moe/api2/frontend/score/${scoreId}/replay`,
     `https://osudroid.moe/api/upload/${scoreId}.odr`,
     `https://new.osudroid.moe/api/upload/${scoreId}.odr`,
     `https://osudroid.moe/api2/frontend/score/${scoreId}/replay`,
   ];
+  const relaxReplayUrl = `https://v4rx.me/api/upload/${scoreId}.odr`;
+  // A pasted relax link points at that server, so try it before the official hosts.
+  const replayUrls = /v4rx\.me/i.test(rawInput)
+    ? [relaxReplayUrl, ...officialReplayUrls]
+    : [...officialReplayUrls, relaxReplayUrl];
 
   const metaUrls = [
     `https://new.osudroid.moe/api2/frontend/score/${scoreId}`,
@@ -763,6 +770,7 @@ app.get('/api/replays/fetch', async (req, res) => {
       }
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader('X-Score-Id', scoreId);
+      res.setHeader('X-Score-Server', new URL(url).hostname === 'v4rx.me' ? 'relax' : 'vanilla');
       if (scoreMeta) {
         const metaHeader = Buffer.from(
           JSON.stringify({
@@ -790,7 +798,7 @@ app.get('/api/replays/fetch', async (req, res) => {
   }
 
   res.status(404).json({
-    error: `Replay #${scoreId} not found on the osudroid.moe servers. You can upload a local .odr / .osr file.`,
+    error: `Replay #${scoreId} not found on the osudroid.moe or v4rx.me servers. You can upload a local .odr / .osr file.`,
     scoreId,
     errors,
   });

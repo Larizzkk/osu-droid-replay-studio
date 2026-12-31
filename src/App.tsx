@@ -916,6 +916,7 @@ export default function App() {
           const err = (await res.json().catch(() => ({}))) as { error?: string };
           throw new Error(err.error || 'Failed to load the replay.');
         }
+        const scoreServerHeader = res.headers.get('X-Score-Server');
         const metaRaw = res.headers.get('X-Score-Meta');
         let extMeta:
           | {
@@ -950,6 +951,9 @@ export default function App() {
         const bytes = new Uint8Array(await res.arrayBuffer());
         if (controller.signal.aborted) return false;
         const parsed = parseOdrReplay(bytes, `Score #${mergedMeta.id}`, mergedMeta);
+        if (scoreServerHeader === 'relax' || scoreServerHeader === 'vanilla') {
+          parsed.scoreServer = scoreServerHeader;
+        }
         setReplay(parsed);
         replayRef.current = parsed;
 

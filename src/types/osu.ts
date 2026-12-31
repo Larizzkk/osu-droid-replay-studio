@@ -302,6 +302,8 @@ export interface ReplayData {
     y: number;
   }>;
   sourceLabel: string;
+  /** Score server that served the replay: the official osu!droid servers or a relax server. */
+  scoreServer?: 'vanilla' | 'relax';
 }
 
 export interface HudElementLayoutConfig {
