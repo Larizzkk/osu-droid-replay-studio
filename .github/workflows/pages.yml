@@ -33,6 +33,7 @@ jobs:
         run: bun run build
         env:
           BASE_PATH: /osu-droid-replay-studio/
+          VITE_API_BASE: https://replay.148.116.66.138.nip.io
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
