@@ -750,7 +750,13 @@ app.get('/api/replays/fetch', async (req, res) => {
         errors.push(`${new URL(url).hostname}: HTTP ${r.status}`);
         continue;
       }
+      const contentType = r.headers.get('content-type') ?? '';
       const buffer = await readBoundedBuffer(r, MAX_REPLAY_BYTES);
+      // Some hosts answer 200 with an HTML error page instead of replay bytes.
+      if (contentType.includes('text/html') || buffer.byteLength === 0 || buffer[0] === 0x3c) {
+        errors.push(`${new URL(url).hostname}: not a replay file`);
+        continue;
+      }
       if (buffer.byteLength < 16) {
         errors.push(`${new URL(url).hostname}: empty replay`);
         continue;
