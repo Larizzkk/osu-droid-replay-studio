@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Loader2, Trash2, Trophy, Upload, UserPlus, Users, X } from 'lucide-react';
 import { parseReplayFile } from '../engine/replayParser';
 import { getBattlePlayerColor } from '../engine/battleEngine';
+import { apiUrl } from '../lib/http';
 import type {
   BattleMode,
   BattlePlayerEntry,
@@ -70,7 +71,7 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
   const fetchReplayForScore = async (score: OsuDroidApiScore, fallbackColor: string): Promise<BattlePlayerEntry> => {
     const id = `lb-${score.scoreId}`;
     try {
-      const res = await fetch(`/api/replays/fetch?scoreId=${encodeURIComponent(score.scoreId)}&hash=${encodeURIComponent(score.hash || '')}`);
+      const res = await fetch(apiUrl(`/api/replays/fetch?scoreId=${encodeURIComponent(score.scoreId)}&hash=${encodeURIComponent(score.hash || '')}`));
       if (!res.ok) throw new Error('Replay is unavailable');
       const buf = await res.arrayBuffer();
       const parsed = await parseReplayFile(new Uint8Array(buf), `${score.username}_${score.scoreId}.odr`);
@@ -166,7 +167,7 @@ export const BattlePanel: React.FC<BattlePanelProps> = ({
     let sourceBoard = leaderboardScores;
     if (sourceBoard.length === 0 && beatmap.metadata.md5) {
       try {
-        const res = await fetch(`/api/osudroid/leaderboard?hash=${encodeURIComponent(beatmap.metadata.md5)}&limit=100`);
+        const res = await fetch(apiUrl(`/api/osudroid/leaderboard?hash=${encodeURIComponent(beatmap.metadata.md5)}&limit=100`));
         if (res.ok) {
           const data = (await res.json()) as { scores?: OsuDroidApiScore[] };
           if (Array.isArray(data.scores)) sourceBoard = data.scores;

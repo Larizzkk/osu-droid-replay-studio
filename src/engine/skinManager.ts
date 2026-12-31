@@ -1,6 +1,6 @@
 import { safeUnzipSync } from './zipUtils';
 import { fetchOsuDroidFile, fetchOsuDroidManifest, fetchSkinWebsiteIndex, isBackendUp } from '../lib/backendless';
-import { readJsonResponse } from '../lib/http';
+import { apiUrl, readJsonResponse } from '../lib/http';
 import { queryOrdrCatalog, type OrdrCatalogSnapshot, type OrdrSkinEntry } from '../../shared/ordrCatalog';
 import type {
   CustomOrdrSkinInfo,
@@ -1076,7 +1076,7 @@ export async function fetchSkinLibrary(params: {
     sp.set('sort', params.sort ?? 'popular');
     sp.set('page', String(params.page ?? 1));
     sp.set('pageSize', String(params.pageSize ?? 12));
-    const res = await fetch(`/api/skins/library?${sp.toString()}`, { signal: params.signal });
+    const res = await fetch(apiUrl(`/api/skins/library?${sp.toString()}`), { signal: params.signal });
     const data = await readJsonResponse<SkinLibraryResponse>(res, 'The skin catalog');
     if (!res.ok) {
       throw new Error(data.error || `HTTP ${res.status}`);
@@ -1143,7 +1143,7 @@ export async function lookupCustomOrdrSkin(id: string, signal?: AbortSignal): Pr
   if (!(await isBackendUp(signal))) {
     throw new Error('Custom skin lookup needs the app server, so it is unavailable on the static site.');
   }
-  const res = await fetch(`/api/skins/custom/${encodeURIComponent(cleanId)}`, { signal });
+  const res = await fetch(apiUrl(`/api/skins/custom/${encodeURIComponent(cleanId)}`), { signal });
   const data = await readJsonResponse<CustomOrdrSkinInfo & { error?: string }>(res, 'Custom skin lookup');
   if (!res.ok) {
     throw new Error(data.error || `HTTP ${res.status}`);
@@ -1153,7 +1153,7 @@ export async function lookupCustomOrdrSkin(id: string, signal?: AbortSignal): Pr
 
 export async function fetchOsuDroidSkinIndex(signal?: AbortSignal): Promise<OsuDroidSkinCatalogItem[]> {
   if (await isBackendUp(signal)) {
-    const res = await fetch('/api/skins/osudroid-index', { signal });
+    const res = await fetch(apiUrl('/api/skins/osudroid-index'), { signal });
     const data = await readJsonResponse<{ items?: OsuDroidSkinCatalogItem[]; error?: string }>(
       res,
       'The osudroid skin index',

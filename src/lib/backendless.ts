@@ -1,11 +1,13 @@
 /**
- * Data paths for the static GitHub Pages build, which ships no Express
- * backend. Every helper probes /api/health once and, when the API is missing,
- * talks to the upstream hosts directly (raw.githubusercontent.com, GitHub's
- * tree API and the beatmap mirrors all send Access-Control-Allow-Origin: *).
+ * Data paths for the browser build. Every helper probes the configured API
+ * (/api/health, see VITE_API_BASE in ./http.ts) once and, when the API is
+ * missing, talks to the upstream hosts directly (raw.githubusercontent.com,
+ * GitHub's tree API and the beatmap mirrors all send
+ * Access-Control-Allow-Origin: *).
  */
 import { searchMirrors, type MirrorSearchResult } from '../../shared/mirrorSearch';
 import type { OsuDroidSkinCatalogItem } from '../types/osu';
+import { apiUrl, hasApiBase } from './http';
 
 const RAW_BASE = 'https://raw.githubusercontent.com/osudroid/osu-droid';
 const REPO_API = 'https://api.github.com/repos/osudroid/osu-droid';
@@ -20,16 +22,17 @@ function isAbortError(err: unknown): boolean {
   return Boolean(err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError');
 }
 
-/** True when the Express API (dev server or `npm start`) answers /api/health. */
+/** True when the Express API (configured server, dev server or `npm start`) answers /api/health. */
 export async function isBackendUp(signal?: AbortSignal): Promise<boolean> {
   if (backendState !== 'unknown') return backendState === 'up';
-  // GitHub Pages is static-only; probing it would only produce a 404.
-  if (typeof location !== 'undefined' && location.hostname.endsWith('.github.io')) {
+  // Without an API base the GitHub Pages build is static-only; probing it
+  // would only produce a 404.
+  if (!hasApiBase() && typeof location !== 'undefined' && location.hostname.endsWith('.github.io')) {
     backendState = 'down';
     return false;
   }
   try {
-    const res = await fetch('/api/health', { signal });
+    const res = await fetch(apiUrl('/api/health'), { signal });
     const contentType = res.headers.get('content-type') ?? '';
     backendState = res.ok && contentType.includes('application/json') ? 'up' : 'down';
   } catch (err) {
@@ -68,7 +71,7 @@ export async function fetchOsuDroidManifest(
 
   if (await isBackendUp(signal)) {
     try {
-      const res = await fetch('/api/assets/osudroid/list', { signal });
+      const res = await fetch(apiUrl('/api/assets/osudroid/list'), { signal });
       if (res.ok) {
         const data = (await res.json()) as { branch?: unknown; files?: unknown };
         if (Array.isArray(data.files)) {
@@ -120,7 +123,7 @@ export async function fetchOsuDroidFile(
 ): Promise<Response> {
   if (await isBackendUp(signal)) {
     try {
-      return await fetch(`/api/assets/osudroid/file?path=${encodeURIComponent(filePath)}`, {
+      return await fetch(apiUrl(`/api/assets/osudroid/file?path=${encodeURIComponent(filePath)}`), {
         signal,
       });
     } catch (err) {
@@ -212,7 +215,9 @@ export async function searchBeatmaps(options: BeatmapSearchOptions): Promise<Mir
         mirror: options.mirror,
       });
       if (options.offset) params.set('offset', String(options.offset));
-      const res = await fetch(`/api/maps/search?${params.toString()}`, { signal: options.signal });
+      const res = await fetch(apiUrl(`/api/maps/search?${params.toString()}`), {
+        signal: options.signal,
+      });
       if (res.ok) {
         const data = (await res.json()) as MirrorSearchResult;
         if (Array.isArray(data.results)) return data;
@@ -288,7 +293,7 @@ export async function downloadOsz(
 ): Promise<Uint8Array> {
   if (await isBackendUp(signal)) {
     try {
-      return await fetchBytesWithProgress(`/api/maps/download/${setId}`, signal, onProgress);
+      return await fetchBytesWithProgress(apiUrl(`/api/maps/download/${setId}`), signal, onProgress);
     } catch (err) {
       if (signal?.aborted) throw err;
     }

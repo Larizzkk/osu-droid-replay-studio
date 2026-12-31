@@ -43,6 +43,7 @@ import type {
   StoredSkinMeta,
 } from '../types/osu';
 import { calculateBaseTrackRate } from '../engine/osuParser';
+import { apiOrigin } from '../lib/http';
 import { HUD_PRESETS, getHudPresetPatch, resolveHudPreset } from '../engine/hudPresets';
 import { BUILTIN_SKIN_PRESETS } from '../engine/skinPresets';
 import { getModIconUrl } from '../engine/modIcons';
@@ -2838,7 +2839,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
               </button>
 
               {showBotPanel && (() => {
-                const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+                const origin = apiOrigin();
                 const p = new URLSearchParams();
                 if (props.replay?.scoreId) p.set('scoreId', props.replay.scoreId);
                 if (props.activeSetId) p.set('setId', String(props.activeSetId));

@@ -40,7 +40,7 @@ import {
 import { buildPresetSkin } from './engine/skinPresets';
 import { exportReplayVideo } from './engine/videoExporter';
 import { downloadOsz, isBackendUp, searchBeatmaps } from './lib/backendless';
-import { readJsonResponse } from './lib/http';
+import { apiUrl, readJsonResponse } from './lib/http';
 import { MIRRORS_UNREACHABLE_MESSAGE } from '../shared/mirrorSearch';
 import { ActivityBar } from './components/ActivityBar';
 import { LeftPanel, type OsuDroidActivityItem } from './components/LeftPanel';
@@ -777,7 +777,7 @@ export default function App() {
         if (hints.version) params.set('version', hints.version);
         if (hints.creator) params.set('creator', hints.creator);
 
-        const res = await fetch(`/api/maps/lookup?${params.toString()}`, {
+        const res = await fetch(apiUrl(`/api/maps/lookup?${params.toString()}`), {
           signal: controller.signal,
         });
         if (controller.signal.aborted) return;
@@ -909,7 +909,7 @@ export default function App() {
         if (!(await isBackendUp(controller.signal))) {
           throw new Error('Replay fetching needs the app server, so it is unavailable on the static site.');
         }
-        const res = await fetch(`/api/replays/fetch?input=${encodeURIComponent(trimmed)}`, {
+        const res = await fetch(apiUrl(`/api/replays/fetch?input=${encodeURIComponent(trimmed)}`), {
           signal: controller.signal,
         });
         if (!res.ok) {
@@ -959,7 +959,7 @@ export default function App() {
 
         const avatar =
           apiHint?.avatarUrl ??
-          (extMeta?.uid ? `/api/osudroid/avatar/${extMeta.uid}` : undefined);
+          (extMeta?.uid ? apiUrl(`/api/osudroid/avatar/${extMeta.uid}`) : undefined);
         setPlayerAvatarUrl(avatar);
         playerAvatarUrlRef.current = avatar;
         rendererRef.current?.setPlayerAvatarUrl(avatar);
@@ -1017,8 +1017,8 @@ export default function App() {
         const qs = new URLSearchParams({ [paramKey]: q }).toString();
 
         const [profRes, scoresRes] = await Promise.all([
-          fetch(`/api/osudroid/profile?${qs}`).catch(() => null),
-          fetch(`/api/osudroid/scores?${qs}&order=date`).catch(() => null),
+          fetch(apiUrl(`/api/osudroid/profile?${qs}`)).catch(() => null),
+          fetch(apiUrl(`/api/osudroid/scores?${qs}&order=date`)).catch(() => null),
         ]);
 
         let nextProfile: OsuDroidApiProfile | null = null;
@@ -1075,7 +1075,9 @@ export default function App() {
       if (!(await isBackendUp())) {
         throw new Error('The osu!droid API needs the app server, so it is unavailable on the static site.');
       }
-      const res = await fetch(`/api/osudroid/leaderboard?hash=${encodeURIComponent(hash)}&type=score`);
+      const res = await fetch(
+        apiUrl(`/api/osudroid/leaderboard?hash=${encodeURIComponent(hash)}&type=score`),
+      );
       const data = await readJsonResponse<{ scores?: OsuDroidApiScore[]; error?: string }>(
         res,
         'The osu!droid leaderboard',
@@ -1096,7 +1098,7 @@ export default function App() {
       if (!(await isBackendUp())) {
         throw new Error('The osu!droid API needs the app server, so it is unavailable on the static site.');
       }
-      const res = await fetch('/api/osudroid/activity');
+      const res = await fetch(apiUrl('/api/osudroid/activity'));
       const data = await readJsonResponse<{ items?: OsuDroidActivityItem[]; error?: string }>(
         res,
         'The osu!droid activity feed',
@@ -1849,9 +1851,9 @@ export default function App() {
       let jobConfig: BotJobBootstrapConfig | null = null;
       if (jobIdParam) {
         try {
-          const jobUrl = `/api/bot/job/${encodeURIComponent(jobIdParam)}${
+          const jobUrl = apiUrl(`/api/bot/job/${encodeURIComponent(jobIdParam)}${
             workerTokenParam ? `?workerToken=${encodeURIComponent(workerTokenParam)}` : ''
-          }`;
+          }`);
           const jobRes = await fetch(jobUrl);
           if (jobRes.ok) {
             const jobJson = (await jobRes.json()) as { config?: BotJobBootstrapConfig };
@@ -1863,14 +1865,17 @@ export default function App() {
               lastSentAt: 0,
               lastStatus: 'queued',
             };
-            void fetch(`/api/bot/job/${encodeURIComponent(jobIdParam)}/progress`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(workerTokenParam ? { 'X-Worker-Token': workerTokenParam } : {}),
+            void fetch(
+              apiUrl(`/api/bot/job/${encodeURIComponent(jobIdParam)}/progress`),
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(workerTokenParam ? { 'X-Worker-Token': workerTokenParam } : {}),
+                },
+                body: JSON.stringify({ status: 'preparing', progress: 0.01 }),
               },
-              body: JSON.stringify({ status: 'preparing', progress: 0.01 }),
-            }).catch(() => {});
+            ).catch(() => {});
           }
         } catch {
           // ignore job fetch errors; fall back to direct query params
@@ -2182,7 +2187,7 @@ export default function App() {
         skinAbortRef.current?.abort();
         skinLoadPromiseRef.current = null;
         try {
-          const sRes = await fetch(`/api/bot/file/${encodeURIComponent(skinToken)}${fileAuthQs}`);
+          const sRes = await fetch(apiUrl(`/api/bot/file/${encodeURIComponent(skinToken)}${fileAuthQs}`));
           if (sRes.ok && !cancelled) {
             const skinName = safeDecodeHeaderFilename(sRes.headers.get('X-Filename'), 'bot-skin.osk');
             const sBytes = await sRes.arrayBuffer();
@@ -2205,7 +2210,7 @@ export default function App() {
 
       if (replayToken && !cancelled) {
         try {
-          const rRes = await fetch(`/api/bot/file/${encodeURIComponent(replayToken)}${fileAuthQs}`);
+          const rRes = await fetch(apiUrl(`/api/bot/file/${encodeURIComponent(replayToken)}${fileAuthQs}`));
           if (rRes.ok && !cancelled) {
             const replayName = safeDecodeHeaderFilename(rRes.headers.get('X-Filename'), 'replay.odr');
             const rBytes = new Uint8Array(await rRes.arrayBuffer());
@@ -2230,22 +2235,25 @@ export default function App() {
             rendererRef.current?.setReplay(parsed, settingsRef.current);
             updateSettings(modPatch);
             if (botJobRef.current) {
-              void fetch(`/api/bot/job/${encodeURIComponent(botJobRef.current.jobId)}/progress`, {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  ...(botJobRef.current.workerToken
-                    ? { 'X-Worker-Token': botJobRef.current.workerToken }
-                    : {}),
-                },
-                body: JSON.stringify({
-                  replayInfo: {
-                    playerName: parsed.playerName,
-                    beatmapMd5: parsed.beatmapMd5,
-                    mods: parsed.mods,
+              void fetch(
+                apiUrl(`/api/bot/job/${encodeURIComponent(botJobRef.current.jobId)}/progress`),
+                {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    ...(botJobRef.current.workerToken
+                      ? { 'X-Worker-Token': botJobRef.current.workerToken }
+                      : {}),
                   },
-                }),
-              }).catch(() => {});
+                  body: JSON.stringify({
+                    replayInfo: {
+                      playerName: parsed.playerName,
+                      beatmapMd5: parsed.beatmapMd5,
+                      mods: parsed.mods,
+                    },
+                  }),
+                },
+              ).catch(() => {});
             }
           }
         } catch (err) {
@@ -2279,7 +2287,7 @@ export default function App() {
 
       if (mapToken && !cancelled) {
         try {
-          const mRes = await fetch(`/api/bot/file/${encodeURIComponent(mapToken)}${fileAuthQs}`);
+          const mRes = await fetch(apiUrl(`/api/bot/file/${encodeURIComponent(mapToken)}${fileAuthQs}`));
           if (mRes.ok && !cancelled) {
             const mapName = safeDecodeHeaderFilename(mRes.headers.get('X-Filename'), 'beatmap.osz');
             const mBytes = new Uint8Array(await mRes.arrayBuffer());
@@ -2329,7 +2337,7 @@ export default function App() {
         const q = new URLSearchParams();
         if (beatmapIdParam) q.set('beatmapId', beatmapIdParam);
         if (setIdParam) q.set('setId', setIdParam);
-        const res = await fetch(`/api/maps/lookup?${q.toString()}`).catch(() => null);
+        const res = await fetch(apiUrl(`/api/maps/lookup?${q.toString()}`)).catch(() => null);
         if (res && res.ok) {
           const data = (await res.json()) as { beatmapset?: MirrorBeatmapSet; beatmapId?: number };
           if (data.beatmapset && !cancelled) {
@@ -2399,7 +2407,7 @@ export default function App() {
     ) {
       job.lastStatus = renderJob.status;
       job.lastSentAt = now;
-      void fetch(`/api/bot/job/${encodeURIComponent(job.jobId)}/progress`, {
+      void fetch(apiUrl(`/api/bot/job/${encodeURIComponent(job.jobId)}/progress`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -2432,7 +2440,7 @@ export default function App() {
       job.uploadPending = true;
       const blob = renderJob.outputBlob;
       const filename = renderJob.outputFilename || 'osudroid-replay.mp4';
-      void fetch(`/api/bot/job/${encodeURIComponent(job.jobId)}/result`, {
+      void fetch(apiUrl(`/api/bot/job/${encodeURIComponent(job.jobId)}/result`), {
         method: 'POST',
         headers: {
           'Content-Type': blob.type || 'video/mp4',
@@ -2449,23 +2457,26 @@ export default function App() {
           const data = (await res.json()) as { videoPath?: string };
           job.uploadPending = false;
           job.uploadDone = true;
-          job.uploadedUrl = data.videoPath;
+          job.uploadedUrl = data.videoPath ? apiUrl(data.videoPath) : undefined;
           setBotMetaVersion((v) => v + 1);
         })
         .catch((err) => {
           job.uploadPending = false;
           job.uploadError = err instanceof Error ? err.message : 'Failed to upload the result to the server.';
-          void fetch(`/api/bot/job/${encodeURIComponent(job.jobId)}/progress`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(job.workerToken ? { 'X-Worker-Token': job.workerToken } : {}),
+          void fetch(
+            apiUrl(`/api/bot/job/${encodeURIComponent(job.jobId)}/progress`),
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(job.workerToken ? { 'X-Worker-Token': job.workerToken } : {}),
+              },
+              body: JSON.stringify({
+                status: 'done',
+                progress: 1,
+              }),
             },
-            body: JSON.stringify({
-              status: 'done',
-              progress: 1,
-            }),
-          }).catch(() => {});
+          ).catch(() => {});
           setBotMetaVersion((v) => v + 1);
         });
     }
