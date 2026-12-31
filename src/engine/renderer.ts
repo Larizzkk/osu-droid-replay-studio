@@ -19,6 +19,8 @@ import {
 import { MOD_ICON_MAP, getBundledModIconImage } from './modIcons';
 import { getBundledClientImage } from './clientAssets';
 import { DanserBattleEngine } from './battleEngine';
+import { isTosuFullHudPreset, resolveHudPreset } from './hudPresets';
+import { drawTosuFullScreenHud, type KeyTrailSegment } from './tosuHudRenderers';
 import type {
   ActiveGameplayState,
   ApproachDifferentStyle,
@@ -28,6 +30,7 @@ import type {
   BeatmapData,
   HitObject,
   HudElementLayoutConfig,
+  ModKey,
   OsuDroidApiScore,
   RenderSettings,
   ReplayData,
@@ -122,7 +125,19 @@ export function getRenderTimeline(
   settings: Pick<RenderSettings, 'includeIntro' | 'includeOutro'>,
 ): RenderTimeline {
   const introMs = settings.includeIntro ? 2800 : 0;
-  const mapDurationMs = map ? Math.max(3000, map.metadata.duration) : 0;
+  // Exact danser-go player.go end timing: end shortly after the last hit object finishes
+  // (no dead empty 2.5s+ trailing silence after the last circle/slider/spinner).
+  let lastObjEnd = 0;
+  if (map && map.hitObjects.length > 0) {
+    for (let i = 0; i < map.hitObjects.length; i++) {
+      const e = map.hitObjects[i].endTime;
+      if (e > lastObjEnd) lastObjEnd = e;
+    }
+  } else if (map) {
+    lastObjEnd = map.metadata.duration;
+  }
+  const tailMs = settings.includeOutro ? 1250 : 950;
+  const mapDurationMs = map ? Math.max(1000, lastObjEnd + tailMs) : 0;
   const outroMs = settings.includeOutro ? 4200 : 0;
   return {
     introMs,
@@ -253,6 +268,55 @@ export class OsuReplayRenderer {
   private displayAcc = 1;
   private displayHp = 1;
   private displayPp = 0;
+  private displayFcPp = 0;
+  private displaySongProg = 0;
+  private displayLinearProg = 0;
+  private displayUr = 0;
+  private displayAvgOffset = 0;
+  private displayBpm = 120;
+  private displaySr = 0;
+  private displayNps = 0;
+  private displayTps = 0;
+  private displayErrorAvgFrac = 0;
+  private hasErrorAvgInit = false;
+  private displayPpPulse = 0;
+  private prevRoundedPp = 0;
+  private prevCount300 = 0;
+  private prevCount100 = 0;
+  private prevCount50 = 0;
+  private prevCountMiss = 0;
+  private prevComboVal = 0;
+  private hitPulse300 = 0;
+  private hitPulse100 = 0;
+  private hitPulse50 = 0;
+  private hitPulseMiss = 0;
+  private comboPulse = 0;
+  private comboBreakPulse = 0;
+  private k1PressAnim = 0;
+  private k2PressAnim = 0;
+  private k1CountPulse = 0;
+  private k2CountPulse = 0;
+  private prevK1CountVal = 0;
+  private prevK2CountVal = 0;
+  private k1Segments: KeyTrailSegment[] = [];
+  private k2Segments: KeyTrailSegment[] = [];
+  private prevK1SegDown = false;
+  private prevK2SegDown = false;
+  private prevGradeRaw = '';
+  private rankPopAnim = 0;
+  private displayRankR = 255;
+  private displayRankG = 251;
+  private displayRankB = 139;
+  private simplisticFcPillAnim = 0;
+  private lastHudPresetSeen = '';
+  private hudEnterAnim = 1;
+  private hudEnterLastWallMs = 0;
+  private odometerReels = new Map<string, { vals: number[]; initialized: boolean }>();
+  private tmpOdoDigits: number[] = [];
+  private odoFrameDt = 16;
+  private odoDidSeek = false;
+  private lastHudTopRightY = 120;
+  private lastHudBottomRightY = 640;
   private parallaxX = 0;
   private parallaxY = 0;
   private flX = OSU_WIDTH * 0.5;
@@ -263,6 +327,37 @@ export class OsuReplayRenderer {
   private pointerMotionMap = new Map<number, PointerMotionState>();
   private prevSelfRank = -1;
   private rankClimbAnimStartMs = -1e9;
+  private leaderboardAnimMap = new Map<
+    string,
+    {
+      y: number;
+      alpha: number;
+      r: number;
+      g: number;
+      b: number;
+      a: number;
+      rank: number;
+      initialized: boolean;
+    }
+  >();
+  private leaderboardAnimContextKey = '';
+  private leaderboardScratchVisible: Array<{
+    key: string;
+    rank: number;
+    name: string;
+    scoreLabel: string;
+    comboLabel: string;
+    isSelf: boolean;
+    isOwnScore: boolean;
+    y: number;
+    alpha: number;
+    r: number;
+    g: number;
+    b: number;
+    a: number;
+    flash: number;
+    scale: number;
+  }> = [];
 
   // Cached playfield geometry & SmoothCamera transform (GameScene.java)
   private pfX = 0;
@@ -358,6 +453,8 @@ export class OsuReplayRenderer {
   public setLeaderboard(scores: OsuDroidApiScore[]): void {
     this.leaderboardScores = Array.isArray(scores) ? scores : [];
     this.leaderboardCacheKey = '';
+    this.leaderboardAnimMap.clear();
+    this.leaderboardAnimContextKey = '';
   }
 
   private clearSliderCache(): void {
@@ -440,6 +537,8 @@ export class OsuReplayRenderer {
   public setReplay(replay: ReplayData | null, settings: RenderSettings): void {
     this.replay = replay;
     this.leaderboardCacheKey = '';
+    this.leaderboardAnimMap.clear();
+    this.leaderboardAnimContextKey = '';
     this.resetEphemeral();
     if (this.map) {
       this.recomputeModState(settings);
@@ -632,6 +731,42 @@ export class OsuReplayRenderer {
     this.displayAcc = 1;
     this.displayHp = 1;
     this.displayPp = 0;
+    this.displayFcPp = 0;
+    this.displaySongProg = 0;
+    this.displayLinearProg = 0;
+    this.displayUr = 0;
+    this.displayAvgOffset = 0;
+    this.displayBpm = 120;
+    this.displaySr = 0;
+    this.displayNps = 0;
+    this.displayTps = 0;
+    this.displayErrorAvgFrac = 0;
+    this.hasErrorAvgInit = false;
+    this.displayPpPulse = 0;
+    this.prevRoundedPp = 0;
+    this.prevCount300 = 0;
+    this.prevCount100 = 0;
+    this.prevCount50 = 0;
+    this.prevCountMiss = 0;
+    this.prevComboVal = 0;
+    this.hitPulse300 = 0;
+    this.hitPulse100 = 0;
+    this.hitPulse50 = 0;
+    this.hitPulseMiss = 0;
+    this.comboPulse = 0;
+    this.comboBreakPulse = 0;
+    this.k1PressAnim = 0;
+    this.k2PressAnim = 0;
+    this.k1CountPulse = 0;
+    this.k2CountPulse = 0;
+    this.prevK1CountVal = 0;
+    this.prevK2CountVal = 0;
+    this.prevGradeRaw = '';
+    this.rankPopAnim = 0;
+    this.simplisticFcPillAnim = 0;
+    this.lastHudPresetSeen = '';
+    this.hudEnterAnim = 1;
+    this.odometerReels.clear();
     this.parallaxX = 0;
     this.parallaxY = 0;
     this.flX = OSU_WIDTH * 0.5;
@@ -641,6 +776,8 @@ export class OsuReplayRenderer {
     this.pointerMotionMap.clear();
     this.prevSelfRank = -1;
     this.rankClimbAnimStartMs = -1e9;
+    this.leaderboardAnimMap.clear();
+    this.leaderboardAnimContextKey = '';
   }
 
   /** Frees all offscreen canvas backing stores immediately (critical on 1 GB RAM VMs). */
@@ -702,6 +839,9 @@ export class OsuReplayRenderer {
     this.pointerMotionMap.clear();
     this.leaderboardSortedOpponents = [];
     this.leaderboardCacheKey = '';
+    this.leaderboardAnimMap.clear();
+    this.leaderboardAnimContextKey = '';
+    this.leaderboardScratchVisible.length = 0;
   }
 
   public getMutedAudioCurve(
@@ -1494,13 +1634,53 @@ export class OsuReplayRenderer {
       this.displayScore = state.score;
       this.displayAcc = state.accuracy;
       this.displayHp = state.hp;
+      this.prevCount300 = state.count300;
+      this.prevCount100 = state.count100;
+      this.prevCount50 = state.count50;
+      this.prevCountMiss = state.countMiss;
+      this.prevComboVal = state.combo;
+      this.hitPulse300 = 0;
+      this.hitPulse100 = 0;
+      this.hitPulse50 = 0;
+      this.hitPulseMiss = 0;
+      this.comboPulse = 0;
+      this.comboBreakPulse = 0;
+      this.hasErrorAvgInit = false;
+      this.prevK1CountVal = state.k1Count;
+      this.prevK2CountVal = state.k2Count;
+      this.k1CountPulse = 0;
+      this.k2CountPulse = 0;
+      this.displayPpPulse = 0;
     } else {
-      const lerpScore = 1 - Math.exp(-frameDt / 120);
-      const lerpHp = 1 - Math.exp(-frameDt / 90);
+      const lerpScore = 1 - Math.exp(-frameDt / 115);
+      const lerpHp = 1 - Math.exp(-frameDt / 85);
       this.displayScore += (state.score - this.displayScore) * lerpScore;
       this.displayAcc += (state.accuracy - this.displayAcc) * lerpScore;
       this.displayHp += (state.hp - this.displayHp) * lerpHp;
       if (Math.abs(state.score - this.displayScore) < 1) this.displayScore = state.score;
+
+      const decayFast = Math.exp(-frameDt / 135);
+      const decayMed = Math.exp(-frameDt / 185);
+      this.hitPulse300 *= decayFast;
+      this.hitPulse100 *= decayMed;
+      this.hitPulse50 *= decayMed;
+      this.hitPulseMiss *= Math.exp(-frameDt / 220);
+      this.comboPulse *= decayFast;
+      this.comboBreakPulse *= Math.exp(-frameDt / 240);
+      this.displayPpPulse *= decayMed;
+      this.rankPopAnim *= Math.exp(-frameDt / 210);
+
+      if (state.count300 > this.prevCount300) this.hitPulse300 = 1;
+      if (state.count100 > this.prevCount100) this.hitPulse100 = 1;
+      if (state.count50 > this.prevCount50) this.hitPulse50 = 1;
+      if (state.countMiss > this.prevCountMiss) this.hitPulseMiss = 1;
+      if (state.combo > this.prevComboVal) this.comboPulse = 1;
+      else if (state.combo === 0 && this.prevComboVal >= 5) this.comboBreakPulse = 1;
+      this.prevCount300 = state.count300;
+      this.prevCount100 = state.count100;
+      this.prevCount50 = state.count50;
+      this.prevCountMiss = state.countMiss;
+      this.prevComboVal = state.combo;
     }
 
     // 4. Sample active pointers / Auto cursor (including Danser dance movers) + tap stats
@@ -1520,6 +1700,13 @@ export class OsuReplayRenderer {
         preempt,
         speed: speedMult,
         circleRadius,
+        breaks: this.map.breaks,
+        sliderDanceMode: settings.autoSliderDance ?? 'off',
+        spinnerMover: settings.autoSpinnerMover ?? 'circle',
+        spinnerRadius: settings.autoSpinnerRadius ?? 100,
+        breakStyle: settings.autoBreakStyle ?? 'center',
+        linearChoppyLongObjects: Boolean(settings.linearChoppyLongObjects),
+        resolve2B: settings.resolve2BObjects !== false,
       });
       pointers = [
         {
@@ -1548,6 +1735,34 @@ export class OsuReplayRenderer {
     state.activePointers = pointers;
     state.k1Count = this.k1Count;
     state.k2Count = this.k2Count;
+
+    if (didSeek) {
+      this.k1Segments.length = 0;
+      this.k2Segments.length = 0;
+      this.prevK1SegDown = state.k1Pressed;
+      this.prevK2SegDown = state.k2Pressed;
+      if (state.k1Pressed) this.k1Segments.push({ start: timeMs, end: null });
+      if (state.k2Pressed) this.k2Segments.push({ start: timeMs, end: null });
+    } else {
+      if (state.k1Pressed && !this.prevK1SegDown) {
+        this.k1Segments.push({ start: timeMs, end: null });
+      } else if (!state.k1Pressed && this.prevK1SegDown && this.k1Segments.length > 0) {
+        this.k1Segments[this.k1Segments.length - 1].end = timeMs;
+      }
+      if (state.k2Pressed && !this.prevK2SegDown) {
+        this.k2Segments.push({ start: timeMs, end: null });
+      } else if (!state.k2Pressed && this.prevK2SegDown && this.k2Segments.length > 0) {
+        this.k2Segments[this.k2Segments.length - 1].end = timeMs;
+      }
+      this.prevK1SegDown = state.k1Pressed;
+      this.prevK2SegDown = state.k2Pressed;
+      while (this.k1Segments.length > 24 || (this.k1Segments.length > 0 && this.k1Segments[0].end !== null && timeMs - this.k1Segments[0].end > 2500)) {
+        this.k1Segments.shift();
+      }
+      while (this.k2Segments.length > 24 || (this.k2Segments.length > 0 && this.k2Segments[0].end !== null && timeMs - this.k2Segments[0].end > 2500)) {
+        this.k2Segments.shift();
+      }
+    }
 
     // Update smooth osu!droid+ cursor-driven background parallax
     // Keep last parallax position when finger lifts between taps (never snap back to 0,0)
@@ -1812,7 +2027,14 @@ export class OsuReplayRenderer {
             settings.longTrailLength,
             settings.longTrailDensity,
           );
-          this.battleEngine.update(timeMs, frameDt, hardRock, activeBreak, didSeek);
+          this.battleEngine.update(timeMs, frameDt, hardRock, activeBreak, didSeek, settings.autoPlayStyle ?? 'spline', {
+            sliderDanceMode: settings.autoSliderDance ?? 'off',
+            spinnerMover: settings.autoSpinnerMover ?? 'circle',
+            spinnerRadius: settings.autoSpinnerRadius ?? 100,
+            breakStyle: settings.autoBreakStyle ?? 'center',
+            linearChoppyLongObjects: Boolean(settings.linearChoppyLongObjects),
+            resolve2B: settings.resolve2BObjects !== false,
+          });
           this.battleEngine.drawPlayfieldLayer(
             ctx,
             timeMs,
@@ -1901,17 +2123,20 @@ export class OsuReplayRenderer {
     this.drawCountdownAndWarnings(ctx, hitObjects, canvasW, canvasH, timeMs, state, settings.mods, activeBreak, settings);
     this.drawComboBurst(ctx, canvasW, canvasH, state, lastJudgIdx, timeMs);
 
+    const hudPreset = resolveHudPreset(settings);
     const isBattleHud = Boolean(settings.battle?.enabled && this.battleEngine.getPlayerCount() > 0);
     if (isBattleHud) {
       this.battleEngine.drawHud(ctx, canvasW, canvasH, timeMs, this.skin);
-    } else if (settings.showHud) {
-      this.drawHud(ctx, canvasW, canvasH, state, lastJudgIdx, settings, useRealReplay, activeBreak, startIdx, endIdx, timeMs);
-    } else if (settings.showHitErrorBar) {
+    } else if (hudPreset !== 'off') {
+      this.drawHud(ctx, canvasW, canvasH, state, lastJudgIdx, settings, useRealReplay, activeBreak, startIdx, endIdx, timeMs, frameDt, didSeek);
+    } else {
       const hudScale = Math.min(canvasW / 1280, canvasH / 720);
-      this.drawHitErrorBar(ctx, canvasW, canvasH, hudScale, canvasW * 0.5, canvasH, 'BottomCenter', state.recentHitOffsets, timeMs);
+      this.lastHudTopRightY = 12 * hudScale;
+      this.lastHudBottomRightY = canvasH - 12 * hudScale;
     }
-    if (!isBattleHud && settings.showKeyOverlay) {
-      this.drawKeyOverlay(ctx, canvasW, canvasH, state);
+    const presetShowsKeys = hudPreset === 'osudroid' || hudPreset === 'osudroid-full';
+    if (!isBattleHud && hudPreset !== 'off' && (presetShowsKeys && settings.showKeyOverlay !== false)) {
+      this.drawKeyOverlay(ctx, canvasW, canvasH, state, frameDt, didSeek);
     }
 
     return state;
@@ -2200,9 +2425,9 @@ export class OsuReplayRenderer {
     // GameScene.java sceneBorder around zoomed camera viewport when playfieldSize < 1.0 (no extra 512x384 inner box)
     if (this.camZoom < 0.995) {
       const brightness = Math.max(0, Math.min(1, 1 - backgroundDim));
-      const borderAlpha = 0.2 + (0.8 - 0.2) * brightness;
+      const borderAlpha = 0.08 + 0.18 * brightness;
       ctx.strokeStyle = `rgba(255, 255, 255, ${borderAlpha.toFixed(3)})`;
-      ctx.lineWidth = Math.max(1.5, 2.5 * this.scale);
+      ctx.lineWidth = Math.max(1, 1.4 * this.scale);
       ctx.strokeRect(0, 0, canvasW, canvasH);
     }
   }
@@ -2475,7 +2700,7 @@ export class OsuReplayRenderer {
 
     // Authentic GameScene.java play-skip button during long intro (> 4.5s before first object)
     if (firstTime > 4500 && timeMs < firstTime - 2500) {
-      const skipImg = this.skin.images['play-skip'];
+      const skipImg = this.skin.images['play-skip'] ?? getBundledClientImage('play-skip', this.onAssetReady);
       const pulse = 0.8 + 0.2 * Math.sin(timeMs * 0.008);
       if (skipImg) {
         const { w: iw, h: ih } = this.getImageLogicalSize('play-skip', skipImg);
@@ -4520,8 +4745,12 @@ export class OsuReplayRenderer {
       else if (ch === ',') key = this.skin.images[`${prefix}-comma`] ? `${prefix}-comma` : 'score-comma';
       else if (ch === '%') key = this.skin.images[`${prefix}-percent`] ? `${prefix}-percent` : 'score-percent';
       else if (ch === 'x' || ch === 'X') key = this.skin.images[`${prefix}-x`] ? `${prefix}-x` : 'score-x';
+      else if (ch === 'd' || ch === 'D') key = 'score-d';
+      else if (ch === 'p' || ch === 'P') key = 'score-p';
       else if (ch >= '0' && ch <= '9') key = this.skin.images[`${prefix}-${ch}`] ? `${prefix}-${ch}` : `score-${ch}`;
-      const im = key ? this.skin.images[key] : undefined;
+      const im = key
+        ? this.skin.images[key] ?? (key === 'score-d' || key === 'score-p' ? getBundledClientImage(key, this.onAssetReady) : undefined)
+        : undefined;
       if (!im) return { ok: false, width: 0, maxDigitW: 0 };
       this.tmpImgs[i] = im;
       const { w: iw, h: ih } = this.getImageLogicalSize(key, im);
@@ -4541,6 +4770,140 @@ export class OsuReplayRenderer {
     return { ok: true, width: totalW, maxDigitW };
   }
 
+  private stepOdometerSlot(
+    key: string,
+    slotFromRight: number,
+    targetDigit: number,
+    tauMs = 88,
+  ): number {
+    let entry = this.odometerReels.get(key);
+    if (!entry) {
+      entry = { vals: [], initialized: false };
+      this.odometerReels.set(key, entry);
+    }
+    while (entry.vals.length <= slotFromRight) entry.vals.push(targetDigit);
+    if (this.odoDidSeek || !entry.initialized) {
+      entry.vals[slotFromRight] = targetDigit;
+      return targetDigit;
+    }
+    const baseCurr = ((entry.vals[slotFromRight] % 10) + 10) % 10;
+    let diff = targetDigit - baseCurr;
+    if (diff > 5) diff -= 10;
+    else if (diff < -5) diff += 10;
+    if (Math.abs(diff) < 0.004) {
+      entry.vals[slotFromRight] = targetDigit;
+      return targetDigit;
+    }
+    const next = baseCurr + diff * (1 - Math.exp(-this.odoFrameDt / tauMs));
+    const wrapped = ((next % 10) + 10) % 10;
+    entry.vals[slotFromRight] = wrapped;
+    return wrapped;
+  }
+
+  /**
+   * Draws a string with true tosu/odometer.js vertical rolling reels for every digit 0-9.
+   * Non-digit characters (spaces, '.', ',', '%', 'x', 'pp', 'UR', 'ms') remain rock-steady.
+   * Idle digits skip clipping completely for sharpness & low CPU overhead.
+   */
+  private drawOdometerText(
+    ctx: CanvasRenderingContext2D,
+    reelKey: string,
+    text: string,
+    x: number,
+    y: number,
+    fontPx: number,
+    align: 'left' | 'right' | 'center' = 'left',
+    baseline: 'top' | 'middle' | 'bottom' | 'alphabetic' = 'alphabetic',
+    tauMs = 88,
+  ): number {
+    const n = text.length;
+    if (n === 0) return 0;
+
+    // Assign right-to-left digit indices & compute fixed tabular advance widths
+    const digitW = ctx.measureText('0').width;
+    let totalW = 0;
+    let digitSlot = 0;
+    for (let i = n - 1; i >= 0; i--) {
+      const code = text.charCodeAt(i);
+      if (code >= 48 && code <= 57) {
+        this.tmpOdoDigits[i] = digitSlot++;
+        totalW += digitW;
+      } else {
+        this.tmpOdoDigits[i] = -1;
+        totalW += ctx.measureText(text[i]).width;
+      }
+    }
+
+    const startX = align === 'right' ? x - totalW : align === 'center' ? x - totalW * 0.5 : x;
+    const clipH = Math.max(8, fontPx * 1.18);
+    // Compute vertical top of the digit reel box based on baseline
+    let slotTop = y;
+    let drawBaseY = y;
+    if (baseline === 'middle') {
+      slotTop = y - clipH * 0.5;
+      drawBaseY = y;
+    } else if (baseline === 'bottom') {
+      slotTop = y - clipH;
+      drawBaseY = y;
+    } else if (baseline === 'alphabetic') {
+      slotTop = y - fontPx * 0.88;
+      drawBaseY = y;
+    } else {
+      // 'top'
+      slotTop = y - fontPx * 0.08;
+      drawBaseY = y;
+    }
+
+    const prevAlign = ctx.textAlign;
+    const prevBaseline = ctx.textBaseline;
+    const baseAlpha = ctx.globalAlpha;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = baseline;
+
+    let curX = startX;
+    for (let i = 0; i < n; i++) {
+      const ch = text[i];
+      const slotIdx = this.tmpOdoDigits[i];
+      if (slotIdx < 0) {
+        const w = ctx.measureText(ch).width;
+        ctx.fillText(ch, curX + w * 0.5, drawBaseY);
+        curX += w;
+        continue;
+      }
+
+      const targetDigit = text.charCodeAt(i) - 48;
+      const reelVal = this.stepOdometerSlot(reelKey, slotIdx, targetDigit, tauMs);
+      const val = ((reelVal % 10) + 10) % 10;
+      const d0 = Math.floor(val) % 10;
+      const d1 = (d0 + 1) % 10;
+      const frac = val - Math.floor(val);
+      const cx = curX + digitW * 0.5;
+
+      if (frac <= 0.01 || frac >= 0.99) {
+        ctx.fillText(String(frac >= 0.99 ? d1 : d0), cx, drawBaseY);
+      } else {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(curX - 1, slotTop, digitW + 2, clipH);
+        ctx.clip();
+        ctx.globalAlpha = baseAlpha * Math.max(0, Math.pow(1 - frac, 1.45));
+        ctx.fillText(String(d0), cx, drawBaseY - frac * clipH);
+        ctx.globalAlpha = baseAlpha * Math.min(1, Math.pow(frac, 1.45));
+        ctx.fillText(String(d1), cx, drawBaseY + (1 - frac) * clipH);
+        ctx.restore();
+      }
+      curX += digitW;
+    }
+
+    const entry = this.odometerReels.get(reelKey);
+    if (entry) entry.initialized = true;
+
+    ctx.globalAlpha = baseAlpha;
+    ctx.textAlign = prevAlign;
+    ctx.textBaseline = prevBaseline;
+    return totalW;
+  }
+
   private drawScoreSpriteText(
     ctx: CanvasRenderingContext2D,
     text: string,
@@ -4550,6 +4913,9 @@ export class OsuReplayRenderer {
     align: 'left' | 'right' | 'center',
     prefix: 'score' | 'combo' = 'score',
     fixedDigitCell = false,
+    tintCss?: string,
+    reelKey?: string,
+    reelTauMs = 82,
   ): { drawn: boolean; left: number; width: number } {
     const measured = this.measureScoreSpriteText(text, height, prefix, fixedDigitCell);
     if (!measured.ok) return { drawn: false, left: x, width: 0 };
@@ -4562,6 +4928,15 @@ export class OsuReplayRenderer {
     let curX = align === 'right' ? x - measured.width : align === 'center' ? x - measured.width * 0.5 : x;
     const startLeft = curX;
 
+    if (reelKey) {
+      let digitSlot = 0;
+      for (let i = text.length - 1; i >= 0; i--) {
+        const code = text.charCodeAt(i);
+        this.tmpOdoDigits[i] = code >= 48 && code <= 57 ? digitSlot++ : -1;
+      }
+    }
+
+    const baseAlpha = ctx.globalAlpha;
     for (let i = 0; i < text.length; i++) {
       const ch = text[i];
       const cellW = this.tmpWidths[i];
@@ -4575,13 +4950,62 @@ export class OsuReplayRenderer {
               ? this.skin.images[`${prefix}-percent`] ? `${prefix}-percent` : 'score-percent'
               : ch === 'x' || ch === 'X'
                 ? this.skin.images[`${prefix}-x`] ? `${prefix}-x` : 'score-x'
-                : this.skin.images[`${prefix}-${ch}`] ? `${prefix}-${ch}` : `score-${ch}`;
-      const { w: iw, h: ih } = this.getImageLogicalSize(glyphKey, im);
-      const naturalW = height * (iw / Math.max(1, ih));
-      const drawX = curX + (cellW - naturalW) * 0.5;
-      ctx.drawImage(im, drawX, y, naturalW, height);
+                : ch === 'd' || ch === 'D'
+                  ? 'score-d'
+                  : ch === 'p' || ch === 'P'
+                    ? 'score-p'
+                    : this.skin.images[`${prefix}-${ch}`] ? `${prefix}-${ch}` : `score-${ch}`;
+
+      const drawGlyph = (img: ImageBitmap | HTMLImageElement, gKey: string, dy: number) => {
+        const { w: iw, h: ih } = this.getImageLogicalSize(gKey, img);
+        const naturalW = height * (iw / Math.max(1, ih));
+        const drawX = curX + (cellW - naturalW) * 0.5;
+        if (tintCss) {
+          this.drawTintedImage(ctx, img, drawX, dy, naturalW, height, tintCss);
+        } else {
+          ctx.drawImage(img, drawX, dy, naturalW, height);
+        }
+      };
+
+      const slotIdx = reelKey ? this.tmpOdoDigits[i] : -1;
+      if (reelKey && slotIdx >= 0) {
+        const targetDigit = text.charCodeAt(i) - 48;
+        const reelVal = this.stepOdometerSlot(reelKey, slotIdx, targetDigit, reelTauMs);
+        const val = ((reelVal % 10) + 10) % 10;
+        const d0 = Math.floor(val) % 10;
+        const d1 = (d0 + 1) % 10;
+        const frac = val - Math.floor(val);
+        if (frac <= 0.01 || frac >= 0.99) {
+          const dk = frac >= 0.99 ? d1 : d0;
+          const k = this.skin.images[`${prefix}-${dk}`] ? `${prefix}-${dk}` : `score-${dk}`;
+          const imgD = this.skin.images[k] ?? im;
+          drawGlyph(imgD, k, y);
+        } else {
+          const k0 = this.skin.images[`${prefix}-${d0}`] ? `${prefix}-${d0}` : `score-${d0}`;
+          const k1 = this.skin.images[`${prefix}-${d1}`] ? `${prefix}-${d1}` : `score-${d1}`;
+          const im0 = this.skin.images[k0] ?? im;
+          const im1 = this.skin.images[k1] ?? im;
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(curX - 2, y - 1, cellW + 4, height + 2);
+          ctx.clip();
+          ctx.globalAlpha = baseAlpha * Math.max(0, Math.pow(1 - frac, 1.45));
+          drawGlyph(im0, k0, y - frac * height);
+          ctx.globalAlpha = baseAlpha * Math.min(1, Math.pow(frac, 1.45));
+          drawGlyph(im1, k1, y + (1 - frac) * height);
+          ctx.restore();
+        }
+      } else {
+        drawGlyph(im, glyphKey, y);
+      }
       curX += cellW - overlap;
     }
+
+    if (reelKey) {
+      const entry = this.odometerReels.get(reelKey);
+      if (entry) entry.initialized = true;
+    }
+    ctx.globalAlpha = baseAlpha;
     return { drawn: true, left: startLeft, width: measured.width };
   }
 
@@ -4667,6 +5091,50 @@ export class OsuReplayRenderer {
     return Math.max(0, baseMaxPp * modBonus * accFactor * missPenalty * comboFactor * progressFactor);
   }
 
+  private estimateTosuStats(
+    lastJudgIdx: number,
+    state: ActiveGameplayState,
+    settings: RenderSettings,
+    useRealReplay: boolean,
+  ): { livePp: number; fcPp: number; sr: number } {
+    if (!this.map || !this.diff) return { livePp: 0, fcPp: 0, sr: 0 };
+    const totalObjs = Math.max(1, this.map.hitObjects.length);
+    const drainSec = Math.max(
+      10,
+      ((this.map.hitObjects[totalObjs - 1]?.endTime ?? this.map.metadata.duration) -
+        (this.map.hitObjects[0]?.time ?? 0)) /
+        1000 /
+        this.diff.speedMultiplier,
+    );
+    const nps = totalObjs / drainSec;
+    const sr = Math.max(
+      1.2,
+      Math.min(11.5, 1.45 * Math.pow(nps, 0.56) * (0.88 + this.diff.cs * 0.03) * (0.9 + this.diff.od * 0.02)),
+    );
+    const livePp = this.estimateLivePp(lastJudgIdx, state, settings, useRealReplay);
+    const baseMaxPp = Math.pow(Math.max(0.5, 5 * Math.max(1, sr / 0.0675) - 4), 2.2) / 10000;
+    const flRaw = Math.max(1.02, Math.min(1.2, 1.2 - 0.2 * ((settings.modSettings?.flSizeMultiplier ?? 1.0) - 1)));
+    const flMult = settings.modSettings?.flComboBasedSize === false ? 1 + (flRaw - 1) / 5 : flRaw;
+    const flFinal = settings.mods.includes('FR') ? 1 + (flMult - 1) / 2 : flMult;
+    const hdMult = settings.mods.includes('HD')
+      ? settings.modSettings?.hdOnlyFadeApproach ? 1.03 : 1.06
+      : 1;
+    const modBonus =
+      hdMult *
+      (settings.mods.includes('HR') ? 1.04 : 1) *
+      (settings.mods.includes('FL') ? flFinal : 1);
+    const replayTargetPp =
+      useRealReplay && this.replay && this.replay.scoreId
+        ? this.leaderboardScores.find((s) => s.scoreId === this.replay?.scoreId)?.pp
+        : undefined;
+    const noMissDenom = Math.max(1, state.count300 + state.count100 + state.count50 + state.countMiss);
+    const fcAcc = (state.count300 + state.countMiss + state.count100 / 3 + state.count50 / 6) / noMissDenom;
+    const fcPp = replayTargetPp && replayTargetPp > 0
+      ? Math.max(livePp, replayTargetPp * Math.pow(Math.max(0.1, fcAcc / Math.max(0.25, state.accuracy)), 2.2))
+      : Math.max(0, baseMaxPp * modBonus * Math.pow(Math.max(0.1, fcAcc), 4.2));
+    return { livePp, fcPp, sr };
+  }
+
   private ensureAimMeterBgCache(sizePx: number): HTMLCanvasElement {
     const sz = Math.max(64, Math.min(360, Math.round(sizePx)));
     if (this.aimMeterBgCache && this.aimMeterBgSize === sz) return this.aimMeterBgCache;
@@ -4718,69 +5186,319 @@ export class OsuReplayRenderer {
     startIdx: number,
     endIdx: number,
     timeMs: number,
+    frameDt = 16,
+    didSeek = false,
   ): void {
     // Authentic 1280x720 virtual coordinate system (Config.RES_HEIGHT = 720, GameplayHUD.kt)
     const hudScale = Math.min(w / 1280, h / 720);
+    const preset = resolveHudPreset(settings);
+    if (preset === 'off') return;
+
+    const firstObjTime = this.map?.hitObjects[0]?.time ?? 0;
+    const lastObjEndTime = this.map?.hitObjects[this.map.hitObjects.length - 1]?.endTime ?? this.map?.metadata.duration ?? 1;
+    this.odoFrameDt = frameDt;
+    this.odoDidSeek = didSeek;
+
+    // Smooth wall-clock preset switch enter animation (works even while paused!)
+    const wallNow = typeof performance !== 'undefined' ? performance.now() : timeMs;
+    const wallDt = this.hudEnterLastWallMs > 0 ? Math.min(80, Math.max(1, wallNow - this.hudEnterLastWallMs)) : 16;
+    this.hudEnterLastWallMs = wallNow;
+    if (!this.lastHudPresetSeen) {
+      this.lastHudPresetSeen = preset;
+      this.hudEnterAnim = 1;
+    } else if (this.lastHudPresetSeen !== preset) {
+      this.lastHudPresetSeen = preset;
+      this.hudEnterAnim = 0;
+    } else if (this.hudEnterAnim < 1) {
+      this.hudEnterAnim = Math.min(1, this.hudEnterAnim + wallDt / 280);
+    }
+    const enterEase = 1 - Math.pow(1 - this.hudEnterAnim, 3);
+
+    // Smooth springy K1/K2 press interpolation & tap count pop (shared by SimpleOverlay & drawKeyOverlay)
+    if (didSeek) {
+      this.k1PressAnim = state.k1Pressed ? 1 : 0;
+      this.k2PressAnim = state.k2Pressed ? 1 : 0;
+      this.prevK1CountVal = state.k1Count;
+      this.prevK2CountVal = state.k2Count;
+      this.k1CountPulse = 0;
+      this.k2CountPulse = 0;
+    } else {
+      const k1Rate = state.k1Pressed ? 38 : 115;
+      const k2Rate = state.k2Pressed ? 38 : 115;
+      this.k1PressAnim += ((state.k1Pressed ? 1 : 0) - this.k1PressAnim) * (1 - Math.exp(-frameDt / k1Rate));
+      this.k2PressAnim += ((state.k2Pressed ? 1 : 0) - this.k2PressAnim) * (1 - Math.exp(-frameDt / k2Rate));
+      this.k1CountPulse *= Math.exp(-frameDt / 130);
+      this.k2CountPulse *= Math.exp(-frameDt / 130);
+      if (state.k1Count > this.prevK1CountVal) this.k1CountPulse = 1;
+      if (state.k2Count > this.prevK2CountVal) this.k2CountPulse = 1;
+      this.prevK1CountVal = state.k1Count;
+      this.prevK2CountVal = state.k2Count;
+    }
+
+    // Shared smooth raw UR / song progress / BPM values for all presets
+    const rawSongProg = Math.max(0, Math.min(1, state.time / Math.max(1, lastObjEndTime)));
+    const rawLinearProg = state.time < firstObjTime && firstObjTime > 0
+      ? Math.max(0, Math.min(1, state.time / Math.max(1, firstObjTime)))
+      : Math.max(0, Math.min(1, (state.time - firstObjTime) / Math.max(1, lastObjEndTime - firstObjTime)));
+    const sharedJudgEv = lastJudgIdx >= 0 ? this.judgementEvents[lastJudgIdx] : null;
+    const sharedN = sharedJudgEv?.hitCount ?? 0;
+    const sharedMean = sharedJudgEv?.offsetMean ?? 0;
+    const sharedVar = sharedN > 1 ? (sharedJudgEv?.offsetM2 ?? 0) / sharedN : 0;
+    const rawUr = Math.sqrt(Math.max(0, sharedVar)) * 10;
+
+    if (didSeek) {
+      this.displaySongProg = rawSongProg;
+      this.displayLinearProg = rawLinearProg;
+      this.displayUr = rawUr;
+      this.displayAvgOffset = sharedMean;
+      this.displayTps = this.tapsPerSec;
+    } else {
+      const progLerp = 1 - Math.exp(-frameDt / 140);
+      const statLerp = 1 - Math.exp(-frameDt / 160);
+      this.displaySongProg += (rawSongProg - this.displaySongProg) * progLerp;
+      this.displayLinearProg += (rawLinearProg - this.displayLinearProg) * progLerp;
+      this.displayUr += (rawUr - this.displayUr) * statLerp;
+      this.displayAvgOffset += (sharedMean - this.displayAvgOffset) * statLerp;
+      this.displayTps += (this.tapsPerSec - this.displayTps) * (1 - Math.exp(-frameDt / 180));
+    }
+
+    // Full-screen standalone tosuapp/counters HUD presets (every tosu-* preset replaces base HUD 100%)
+    if (isTosuFullHudPreset(preset) && this.map && this.diff) {
+      const tosu = this.estimateTosuStats(lastJudgIdx, state, settings, useRealReplay);
+      const effTrackRate = calculateEffectiveTrackRate(
+        settings.mods,
+        settings.modSettings,
+        state.time,
+        firstObjTime,
+        lastObjEndTime,
+      );
+      let beatLen = 60000 / Math.max(40, this.map.metadata.bpmMain || 120);
+      for (let t = 0; t < this.map.timingPoints.length; t++) {
+        const tp = this.map.timingPoints[t];
+        if (tp.time <= state.time && tp.uninherited && tp.beatLength > 0) beatLen = tp.beatLength;
+        else if (tp.time > state.time) break;
+      }
+      const effBeatMs = Math.max(120, beatLen / Math.max(0.25, effTrackRate));
+      const rawBpmNow = 60000 / effBeatMs;
+
+      if (didSeek) {
+        this.displayPp = tosu.livePp;
+        this.displayFcPp = tosu.fcPp;
+        this.displaySr = tosu.sr;
+        this.displayBpm = rawBpmNow;
+        this.prevRoundedPp = Math.round(tosu.livePp);
+      } else {
+        this.displayPp += (tosu.livePp - this.displayPp) * (1 - Math.exp(-frameDt / 180));
+        this.displayFcPp += (tosu.fcPp - this.displayFcPp) * (1 - Math.exp(-frameDt / 220));
+        this.displaySr += (tosu.sr - this.displaySr) * (1 - Math.exp(-frameDt / 200));
+        this.displayBpm += (rawBpmNow - this.displayBpm) * (1 - Math.exp(-frameDt / 180));
+        const curRoundedPp = Math.round(this.displayPp);
+        if (curRoundedPp > this.prevRoundedPp + 1) this.displayPpPulse = Math.min(1, this.displayPpPulse + 0.55);
+        this.prevRoundedPp = curRoundedPp;
+      }
+
+      // Smooth average hit error triangle indicator for UR meters
+      const maxWin = this.diff.hitWindow50 || 140;
+      let wSum = 0;
+      let wTot = 0;
+      for (let i = 0; i < state.recentHitOffsets.length; i++) {
+        const ev = state.recentHitOffsets[i];
+        if (ev.judgement === 0) continue;
+        const age = 1 - Math.max(0, state.time - ev.time) / 3200;
+        if (age <= 0.02) continue;
+        wSum += Math.max(-1, Math.min(1, ev.offset / maxWin)) * age;
+        wTot += age;
+      }
+      if (wTot > 0.1) {
+        const targetFrac = wSum / wTot;
+        if (didSeek || !this.hasErrorAvgInit) {
+          this.displayErrorAvgFrac = targetFrac;
+          this.hasErrorAvgInit = true;
+        } else {
+          this.displayErrorAvgFrac += (targetFrac - this.displayErrorAvgFrac) * (1 - Math.exp(-frameDt / 130));
+        }
+      }
+
+      const gradeRaw = this.computeGradeKey(state, settings.mods)
+        .replace('ranking-', '')
+        .replace('-small', '')
+        .toUpperCase();
+      const gradeText = gradeRaw.replace('X', 'SS').replace('H', '');
+      if (this.prevGradeRaw !== gradeRaw) {
+        if (this.prevGradeRaw && !didSeek) this.rankPopAnim = 1;
+        this.prevGradeRaw = gradeRaw;
+      }
+      const targetRankRgb: [number, number, number] =
+        preset === 'tosu-simplistic'
+          ? (gradeRaw === 'XH' || gradeRaw === 'SH' ? [224, 224, 224]
+            : gradeRaw === 'X' || gradeRaw === 'S' ? [214, 194, 83]
+            : gradeRaw === 'A' ? [126, 214, 83]
+            : gradeRaw === 'B' ? [83, 212, 214]
+            : gradeRaw === 'C' ? [214, 83, 142]
+            : [240, 72, 72])
+          : (gradeRaw === 'XH' || gradeRaw === 'SH' ? [228, 228, 228]
+            : gradeRaw === 'X' || gradeRaw === 'S' ? [255, 251, 139]
+            : gradeRaw === 'A' ? [157, 249, 170]
+            : gradeRaw === 'B' ? [157, 172, 249]
+            : gradeRaw === 'C' ? [237, 157, 249]
+            : [249, 157, 157]);
+      if (didSeek || this.hudEnterAnim === 0) {
+        this.displayRankR = targetRankRgb[0];
+        this.displayRankG = targetRankRgb[1];
+        this.displayRankB = targetRankRgb[2];
+      } else {
+        const rcLerp = 1 - Math.exp(-frameDt / 200);
+        this.displayRankR += (targetRankRgb[0] - this.displayRankR) * rcLerp;
+        this.displayRankG += (targetRankRgb[1] - this.displayRankG) * rcLerp;
+        this.displayRankB += (targetRankRgb[2] - this.displayRankB) * rcLerp;
+      }
+      const smoothRankColor = `rgb(${Math.round(this.displayRankR)},${Math.round(this.displayRankG)},${Math.round(this.displayRankB)})`;
+      const fcPillTarget = state.countMiss >= 1 ? 1 : 0;
+      if (didSeek) this.simplisticFcPillAnim = fcPillTarget;
+      else this.simplisticFcPillAnim += (fcPillTarget - this.simplisticFcPillAnim) * (1 - Math.exp(-frameDt / 160));
+
+      const playerName = useRealReplay && this.replay ? this.replay.playerName : 'Autoplay';
+      const liveScoreId = this.replay?.scoreId ?? '';
+      const lbKey = `${this.leaderboardScores.length}:${liveScoreId}`;
+      if (this.leaderboardCacheKey !== lbKey) {
+        this.leaderboardCacheKey = lbKey;
+        const opp: Array<{ scoreId: string; name: string; score: number; combo: number; scoreLabel: string }> = [];
+        for (let sIdx = 0; sIdx < this.leaderboardScores.length; sIdx++) {
+          const sc = this.leaderboardScores[sIdx];
+          if (liveScoreId && sc.scoreId === liveScoreId) continue;
+          opp.push({
+            scoreId: sc.scoreId,
+            name: sc.username,
+            score: sc.score,
+            combo: sc.combo,
+            scoreLabel: sc.score.toLocaleString('en-US'),
+          });
+        }
+        opp.sort((a, b) => b.score - a.score);
+        this.leaderboardSortedOpponents = opp;
+      }
+
+      const bounds = drawTosuFullScreenHud({
+        ctx,
+        w,
+        h,
+        preset,
+        map: this.map,
+        diff: this.diff,
+        settings,
+        state,
+        playerName,
+        bgImage: this.bgImage,
+        lastJudgIdx,
+        judgementEvents: this.judgementEvents,
+        recentHits: state.recentHitOffsets,
+        leaderboardOpponents: this.leaderboardSortedOpponents,
+        k1Segments: this.k1Segments,
+        k2Segments: this.k2Segments,
+        frameDt,
+        didSeek,
+        enterEase,
+        firstObjTime,
+        lastObjEndTime,
+        displayHp: this.displayHp,
+        displayAcc: this.displayAcc,
+        displayScore: this.displayScore,
+        displayPp: this.displayPp,
+        displayFcPp: this.displayFcPp,
+        displaySr: this.displaySr,
+        displayBpm: this.displayBpm,
+        displayUr: this.displayUr,
+        displaySongProg: this.displaySongProg,
+        displayErrorAvgFrac: this.displayErrorAvgFrac,
+        hitPulse300: this.hitPulse300,
+        hitPulse100: this.hitPulse100,
+        hitPulse50: this.hitPulse50,
+        hitPulseMiss: this.hitPulseMiss,
+        comboPulse: this.comboPulse,
+        comboBreakPulse: this.comboBreakPulse,
+        displayPpPulse: this.displayPpPulse,
+        rankPopAnim: this.rankPopAnim,
+        simplisticFcPillAnim: this.simplisticFcPillAnim,
+        k1PressAnim: this.k1PressAnim,
+        k2PressAnim: this.k2PressAnim,
+        k1CountPulse: this.k1CountPulse,
+        k2CountPulse: this.k2CountPulse,
+        gradeRaw,
+        gradeText,
+        smoothRankColor,
+        drawOdometerText: (c, rk, txt, x, y, px, al, bl, tau) => this.drawOdometerText(c, rk, txt, x, y, px, al, bl, tau),
+        traceRoundedRect: (c, x, y, rw, rh, rad) => this.traceRoundedRect(c, x, y, rw, rh, rad),
+        drawTruncatedText: (c, txt, x, y, mw) => this.drawTruncatedText(c, txt, x, y, mw),
+        getModIcon: (modCode: ModKey) => {
+          const ik = MOD_ICON_MAP[modCode] ?? '';
+          return ik ? this.skin.images[ik] ?? getBundledModIconImage(ik, this.onAssetReady) : undefined;
+        },
+        getStrainCanvases: (key, gW, gH, buildPair) => {
+          const pts = this.map?.strainPoints;
+          if (!pts || pts.length < 2) return null;
+          const fullKey = `${key}:${pts.length}:${this.map?.metadata.md5 ?? ''}`;
+          if (this.strainGraphCacheKey !== fullKey || !this.strainGraphInactiveCache || !this.strainGraphActiveCache) {
+            this.strainGraphCacheKey = fullKey;
+            const pair = buildPair(pts);
+            this.strainGraphInactiveCache = pair.inactive;
+            this.strainGraphActiveCache = pair.active;
+          }
+          return { inactive: this.strainGraphInactiveCache, active: this.strainGraphActiveCache };
+        },
+      });
+      this.lastHudTopRightY = bounds.topRightY;
+      this.lastHudBottomRightY = bounds.bottomRightY;
+      return;
+    }
+
+    const isOsudroidFull = preset === 'osudroid-full';
+
     const skinLayout =
       this.skin.config.hudLayout && this.skin.config.hudLayout.length > 0
         ? this.skin.config.hudLayout.filter((el) => el.type !== 'back_button')
         : DEFAULT_HUD_LAYOUT;
 
-    // Cache resolved HUD layout array to avoid per-frame allocations & repeated .some() scans
-    const hudKey = `${this.lastSkinId}:${this.lastSkinImageCount}:${skinLayout.length}:${settings.showUrCounter !== false ? 1 : 0}${settings.showPpCounter ? 1 : 0}${settings.showHitCounters ? 1 : 0}${settings.showSpeedCounters ? 1 : 0}${settings.showColorHitErrorMeter ? 1 : 0}${settings.showAimErrorMeter ? 1 : 0}${settings.showStrainOverlay ? 1 : 0}${settings.showLinearProgress ? 1 : 0}${settings.showLeaderboard ? 1 : 0}`;
+    // Cache resolved HUD layout array
+    const hudKey = `${preset}:${this.lastSkinId}:${this.lastSkinImageCount}:${skinLayout.length}`;
     let layout = this.hudLayoutCache;
     if (!layout || this.hudLayoutCacheKey !== hudKey) {
       layout = [...skinLayout];
       const hasType = (t: string) => layout!.some((el) => el.type === t);
+      if (!hasType('ur_counter')) layout.push({ type: 'ur_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -10, y: -32 });
+      if (!hasType('avg_offset_counter')) layout.push({ type: 'avg_offset_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -10, y: -59 });
+      if (!hasType('leaderboard')) layout.push({ type: 'leaderboard', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 0, y: 83 });
 
-      if (settings.showUrCounter !== false) {
-        if (!hasType('ur_counter')) layout.push({ type: 'ur_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -10, y: -32 });
-        if (!hasType('avg_offset_counter')) layout.push({ type: 'avg_offset_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -10, y: -59 });
-      }
-      if (settings.showPpCounter && !hasType('pp_counter')) {
-        layout.push({ type: 'pp_counter', anchor: 'TopRight', origin: 'TopRight', scale: 0.72, x: -10, y: 120 });
-      }
-      if (settings.showHitCounters) {
+      if (isOsudroidFull) {
+        if (!hasType('pp_counter')) layout.push({ type: 'pp_counter', anchor: 'TopRight', origin: 'TopRight', scale: 0.72, x: -10, y: 120 });
         if (!hasType('great_counter')) layout.push({ type: 'great_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -12, y: -164 });
         if (!hasType('ok_counter')) layout.push({ type: 'ok_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -12, y: -140 });
         if (!hasType('meh_counter')) layout.push({ type: 'meh_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -12, y: -116 });
         if (!hasType('miss_counter')) layout.push({ type: 'miss_counter', anchor: 'BottomRight', origin: 'BottomRight', scale: 1, x: -12, y: -92 });
-      }
-      if (settings.showSpeedCounters) {
         if (!hasType('bpm_counter')) layout.push({ type: 'bpm_counter', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 14, y: 78 });
         if (!hasType('notes_per_second_counter')) layout.push({ type: 'notes_per_second_counter', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 14, y: 98 });
         if (!hasType('taps_per_second_counter')) layout.push({ type: 'taps_per_second_counter', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 14, y: 118 });
-      }
-      if (settings.showColorHitErrorMeter && !hasType('color_hit_error_meter')) {
-        layout.push({ type: 'color_hit_error_meter', anchor: 'BottomCenter', origin: 'BottomCenter', scale: 1, x: 0, y: -30 });
-      }
-      if (settings.showAimErrorMeter && !hasType('aim_error_meter')) {
-        layout.push({ type: 'aim_error_meter', anchor: 'BottomLeft', origin: 'BottomLeft', scale: 1, x: 14, y: -88 });
-      }
-      if (settings.showStrainOverlay && !hasType('strain_graph')) {
-        layout.push({
-          type: 'strain_graph',
-          anchor: 'BottomLeft',
-          origin: 'BottomLeft',
-          scale: 1,
-          x: 14,
-          y: settings.showAimErrorMeter ? -224 : -82,
-        });
-      }
-      if (settings.showLinearProgress && !hasType('linear_song_progress')) {
-        layout.push({ type: 'linear_song_progress', anchor: 'BottomLeft', origin: 'BottomLeft', scale: 1, x: 0, y: 0 });
-      }
-      if (settings.showLeaderboard && !hasType('leaderboard')) {
-        layout.push({ type: 'leaderboard', anchor: 'TopLeft', origin: 'TopLeft', scale: 1, x: 0, y: 83 });
+        if (!hasType('color_hit_error_meter')) layout.push({ type: 'color_hit_error_meter', anchor: 'BottomCenter', origin: 'BottomCenter', scale: 1, x: 0, y: -30 });
+        if (!hasType('aim_error_meter')) layout.push({ type: 'aim_error_meter', anchor: 'BottomLeft', origin: 'BottomLeft', scale: 1, x: 14, y: -88 });
+        if (!hasType('strain_graph')) layout.push({ type: 'strain_graph', anchor: 'BottomLeft', origin: 'BottomLeft', scale: 1, x: 14, y: -224 });
+        if (!hasType('linear_song_progress')) layout.push({ type: 'linear_song_progress', anchor: 'BottomLeft', origin: 'BottomLeft', scale: 1, x: 0, y: 0 });
       }
       this.hudLayoutCache = layout;
       this.hudLayoutCacheKey = hudKey;
     }
 
-    const firstObjTime = this.map?.hitObjects[0]?.time ?? 0;
-    const lastObjEndTime = this.map?.hitObjects[this.map.hitObjects.length - 1]?.endTime ?? this.map?.metadata.duration ?? 1;
+    // Non-overlapping per-corner stack cursors
+    const isCustomSkinHud = Boolean(this.skin.config.hudLayout && this.skin.config.hudLayout.length > 0);
+    const hasBottomBar = isOsudroidFull;
+    const bottomBarH = hasBottomBar ? Math.max(3, 6 * hudScale) : 0;
+    const padEdge = 12 * hudScale;
 
-    // Precompute score height & accuracy left/center so pie_song_progress can dock to accuracy
+    let topLeftY = 8 * hudScale;
+    let topRightY = 6 * hudScale;
+    let bottomLeftY = h - bottomBarH - 8 * hudScale;
+    let bottomCenterY = h - bottomBarH - 4 * hudScale;
+    let bottomRightY = h - bottomBarH - 8 * hudScale;
+
+    // Precompute score height & accuracy left/center so pie_song_progress docks cleanly to accuracy
     const scoreCfg = layout.find((e) => e.type === 'score_counter');
     const scoreScale = scoreCfg?.scale ?? 0.96;
     const scoreZero = this.skin.images['score-0'];
@@ -4793,8 +5511,38 @@ export class OsuReplayRenderer {
     let accCenterY = scoreBottomY + 24 * hudScale;
     const judgEv = lastJudgIdx >= 0 ? this.judgementEvents[lastJudgIdx] : null;
 
-    for (let idx = 0; idx < layout.length; idx++) {
-      const el = layout[idx];
+    // Reserve BottomLeft widgets (combo -> aim_error_meter -> strain_graph) BEFORE leaderboard
+    // so HUDLeaderboard always fits cleanly in the exact remaining vertical band with zero overlap!
+    const orderRank = (t: string): number => {
+      switch (t) {
+        case 'health_bar': return 0;
+        case 'score_counter': return 1;
+        case 'accuracy_counter': return 2;
+        case 'pie_song_progress': return 3;
+        case 'linear_song_progress': return 4;
+        case 'combo_counter': return 5;
+        case 'aim_error_meter': return 6;
+        case 'strain_graph': return 7;
+        case 'hit_error_meter': return 8;
+        case 'color_hit_error_meter': return 9;
+        case 'ur_counter': return 10;
+        case 'avg_offset_counter': return 11;
+        case 'miss_counter': return 12;
+        case 'meh_counter': return 13;
+        case 'ok_counter': return 14;
+        case 'great_counter': return 15;
+        case 'pp_counter': return 16;
+        case 'leaderboard': return 17;
+        case 'bpm_counter': return 18;
+        case 'notes_per_second_counter': return 19;
+        case 'taps_per_second_counter': return 20;
+        default: return 30;
+      }
+    };
+    const orderedLayout = [...layout].sort((a, b) => orderRank(a.type) - orderRank(b.type));
+
+    for (let idx = 0; idx < orderedLayout.length; idx++) {
+      const el = orderedLayout[idx];
       const anchorPt = this.resolveAnchorPoint(el.anchor, w, h);
       const ex = anchorPt.x + el.x * hudScale;
       const ey = anchorPt.y + el.y * hudScale;
@@ -4804,13 +5552,13 @@ export class OsuReplayRenderer {
         // HUDHealthBar.kt: hidden during long breaks
         if (activeBreak && activeBreak.length > 1500) continue;
 
+        const hpVal = Math.max(0, Math.min(1, this.displayHp));
         const sbBg = this.skin.images['scorebar-bg'];
         const sbCol = this.skin.images['scorebar-colour'];
         const sbKi = this.skin.images['scorebar-ki'];
         const sbDanger = this.skin.images['scorebar-kidanger'];
         const sbDanger2 = this.skin.images['scorebar-kidanger2'];
         const sbMarker = this.skin.images['scorebar-marker'];
-        const hpVal = Math.max(0, Math.min(1, this.displayHp));
 
         if (sbBg && sbCol) {
           const { w: bgW, h: bgH } = this.getImageLogicalSize('scorebar-bg', sbBg);
@@ -4820,6 +5568,7 @@ export class OsuReplayRenderer {
           const { ox, oy } = this.originOffset(el.origin, drawW, drawH);
           const bx = ex - ox;
           const by = ey - oy;
+          topLeftY = Math.max(topLeftY, by + drawH + 8 * hudScale);
 
           ctx.drawImage(sbBg, bx, by, drawW, drawH);
 
@@ -4901,26 +5650,30 @@ export class OsuReplayRenderer {
           const { ox, oy } = this.originOffset(el.origin, drawW, drawH);
           const bx = ex - ox + 12 * hudScale;
           const by = ey - oy + 12 * hudScale;
+          topLeftY = Math.max(topLeftY, by + drawH + 12 * hudScale);
           ctx.fillStyle = 'rgba(255,255,255,0.14)';
           ctx.fillRect(bx, by, drawW, drawH);
           ctx.fillStyle = hpVal > 0.35 ? '#F4A9C4' : '#F28B9E';
           ctx.fillRect(bx, by, drawW * hpVal, drawH);
         }
       } else if (el.type === 'score_counter') {
-        const scoreStr = String(Math.max(0, Math.round(this.displayScore))).padStart(8, '0');
+        const scoreStr = String(Math.max(0, Math.round(state.score))).padStart(8, '0');
         const hPx = baseScoreH * hudScale * elScale;
         const align = el.origin.toLowerCase().includes('right')
           ? 'right'
           : el.origin.toLowerCase().includes('left')
             ? 'left'
             : 'center';
-        const res = this.drawScoreSpriteText(ctx, scoreStr, ex, ey, hPx, align, 'score', true);
+        const scoreDrawY = !isCustomSkinHud ? Math.max(ey, 6 * hudScale) : ey;
+        const res = this.drawScoreSpriteText(ctx, scoreStr, ex, scoreDrawY, hPx, align, 'score', true, undefined, 'hud-score', 72);
         if (!res.drawn) {
-          ctx.textAlign = align;
-          ctx.textBaseline = 'top';
+          const sfPx = Math.round(hPx * 0.9);
           ctx.fillStyle = '#FFFFFF';
-          ctx.font = `600 ${Math.round(hPx * 0.9)}px "JetBrains Mono", monospace`;
-          ctx.fillText(scoreStr, ex, ey);
+          ctx.font = `600 ${sfPx}px "JetBrains Mono", monospace`;
+          this.drawOdometerText(ctx, 'hud-score', scoreStr, ex, scoreDrawY, sfPx, align, 'top', 72);
+        }
+        if (el.anchor === 'TopRight') {
+          topRightY = Math.max(topRightY, scoreDrawY + hPx + 4 * hudScale);
         }
       } else if (el.type === 'accuracy_counter') {
         const accStr = `${(Math.max(0, Math.min(1, this.displayAcc)) * 100).toFixed(2)}%`;
@@ -4930,21 +5683,23 @@ export class OsuReplayRenderer {
           : el.origin.toLowerCase().includes('left')
             ? 'left'
             : 'center';
-        const isDefaultStack = el.anchor === 'TopRight' && el.y >= 0 && el.y <= 15;
-        const accY = isDefaultStack ? scoreBottomY + el.y * hudScale : ey;
-        const res = this.drawScoreSpriteText(ctx, accStr, ex, accY, hPx, align, 'score', true);
+        const isDefaultStack = !isCustomSkinHud && el.anchor === 'TopRight' && el.y >= 0 && el.y <= 15;
+        // GameplayHUD.kt applyDefaultLayout(): accuracyCounter.y += scoreCounter.y + scoreCounter.height
+        const accY = isDefaultStack ? scoreBottomY + Math.max(0, el.y * hudScale) : ey;
+        const res = this.drawScoreSpriteText(ctx, accStr, ex, accY, hPx, align, 'score', true, undefined, 'hud-acc', 82);
         if (res.drawn) {
           accLeftX = res.left;
           accCenterY = accY + hPx * 0.5;
         } else {
-          ctx.textAlign = align;
-          ctx.textBaseline = 'top';
+          const afPx = Math.round(hPx * 0.9);
           ctx.fillStyle = 'rgba(250,244,247,0.94)';
-          ctx.font = `500 ${Math.round(hPx * 0.9)}px "JetBrains Mono", monospace`;
-          ctx.fillText(accStr, ex, accY);
-          const tw = ctx.measureText(accStr).width;
+          ctx.font = `500 ${afPx}px "JetBrains Mono", monospace`;
+          const tw = this.drawOdometerText(ctx, 'hud-acc', accStr, ex, accY, afPx, align, 'top', 82);
           accLeftX = align === 'right' ? ex - tw : ex;
           accCenterY = accY + hPx * 0.5;
+        }
+        if (el.anchor === 'TopRight') {
+          topRightY = Math.max(topRightY, accY + hPx + 8 * hudScale);
         }
       } else if (el.type === 'pie_song_progress') {
         // HUDPieSongProgress.kt: 33px ring, 30px pie, 4px dot beside accuracy
@@ -4954,14 +5709,8 @@ export class OsuReplayRenderer {
         const cx = isDefaultDocked ? accLeftX - 18 * hudScale - r : ex - r;
         const cy = isDefaultDocked ? accCenterY : ey;
 
-        let prog = 0;
-        let inIntroLead = false;
-        if (state.time < firstObjTime && firstObjTime > 0) {
-          inIntroLead = true;
-          prog = Math.max(0, Math.min(1, 1 - state.time / firstObjTime));
-        } else {
-          prog = Math.max(0, Math.min(1, (state.time - firstObjTime) / Math.max(1, lastObjEndTime - firstObjTime)));
-        }
+        const inIntroLead = state.time < firstObjTime && firstObjTime > 0;
+        const prog = inIntroLead ? 1 - this.displayLinearProg : this.displayLinearProg;
 
         ctx.beginPath();
         ctx.arc(cx, cy, r * 0.92, 0, Math.PI * 2);
@@ -4992,16 +5741,23 @@ export class OsuReplayRenderer {
         ctx.fillStyle = '#FFFFFF';
         ctx.fill();
       } else if (el.type === 'linear_song_progress') {
-        // HUDSongProgress.kt: full-width 7px bottom bar (green rgb(153,204,51) during lead-in, yellow rgb(255,255,150) during song)
+        // HUDSongProgress.kt (smoothed fill + soft glowing leading edge)
         const barH = Math.max(3, 7 * hudScale * elScale);
         const inLead = state.time < firstObjTime && firstObjTime > 0;
-        const prog = inLead
-          ? Math.max(0, Math.min(1, state.time / Math.max(1, firstObjTime)))
-          : Math.max(0, Math.min(1, (state.time - firstObjTime) / Math.max(1, lastObjEndTime - firstObjTime)));
+        const prog = this.displayLinearProg;
         ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
         ctx.fillRect(0, h - barH, w, barH);
+        const fillW = w * prog;
         ctx.fillStyle = inLead ? 'rgb(153, 204, 51)' : 'rgb(255, 255, 150)';
-        ctx.fillRect(0, h - barH, w * prog, barH);
+        ctx.fillRect(0, h - barH, fillW, barH);
+        if (fillW > 2) {
+          ctx.save();
+          ctx.shadowColor = inLead ? 'rgb(153, 204, 51)' : 'rgb(255, 255, 180)';
+          ctx.shadowBlur = 10 * hudScale;
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(fillW - 2, h - barH, 3, barH);
+          ctx.restore();
+        }
       } else if (el.type === 'combo_counter') {
         // HUDComboCounter.kt: scale 1.28 * comboTextScale, 0.3s 1.56->1.0 ghost echo + 0.1s 1.0->1.1->1.0 pop
         const comboStr = `${state.combo}x`;
@@ -5020,8 +5776,8 @@ export class OsuReplayRenderer {
               comboPop = p < 0.5 ? 1 + 0.1 * (p / 0.5) : 1.1 - 0.1 * ((p - 0.5) / 0.5);
             }
             const ep = sinceLast / 300;
-            echoPop = 1.56 - 0.56 * ep;
-            echoAlpha = 0.6 * (1 - ep);
+            echoPop = 1.4 - 0.4 * ep;
+            echoAlpha = 0.4 * (1 - ep);
           }
         }
 
@@ -5031,31 +5787,38 @@ export class OsuReplayRenderer {
             ? 'left'
             : 'center';
 
+        const drawComboY = !isCustomSkinHud ? bottomLeftY : ey;
         if (echoAlpha > 0.02) {
           const echoH = baseComboH * hudScale * cScale * echoPop;
           ctx.globalAlpha = echoAlpha;
-          const resE = this.drawScoreSpriteText(ctx, comboStr, ex, ey - echoH, echoH, align, 'combo', false);
+          const resE = this.drawScoreSpriteText(ctx, comboStr, ex, drawComboY - echoH, echoH, align, 'combo', false);
           if (!resE.drawn) {
             ctx.textAlign = align;
             ctx.textBaseline = 'bottom';
             ctx.fillStyle = '#FFFFFF';
             ctx.font = `700 ${Math.round(echoH)}px "JetBrains Mono", monospace`;
-            ctx.fillText(comboStr, ex, ey);
+            ctx.fillText(comboStr, ex, drawComboY);
           }
           ctx.globalAlpha = 1;
         }
 
         const comboH = baseComboH * hudScale * cScale * comboPop;
-        const resC = this.drawScoreSpriteText(ctx, comboStr, ex, ey - comboH, comboH, align, 'combo', false);
+        const resC = this.drawScoreSpriteText(ctx, comboStr, ex, drawComboY - comboH, comboH, align, 'combo', false, undefined, 'hud-combo', 78);
         if (!resC.drawn) {
-          ctx.textAlign = align;
-          ctx.textBaseline = 'bottom';
+          const cfPx = Math.round(comboH);
           ctx.fillStyle = '#FFFFFF';
-          ctx.font = `700 ${Math.round(comboH)}px "JetBrains Mono", monospace`;
-          ctx.fillText(comboStr, ex, ey);
+          ctx.font = `700 ${cfPx}px "JetBrains Mono", monospace`;
+          this.drawOdometerText(ctx, 'hud-combo', comboStr, ex, drawComboY, cfPx, align, 'bottom', 78);
         }
-      } else if (el.type === 'hit_error_meter' && settings.showHitErrorBar) {
-        this.drawHitErrorBar(ctx, w, h, hudScale * elScale, ex, ey, el.origin, state.recentHitOffsets, state.time);
+        if (el.anchor === 'BottomLeft') {
+          bottomLeftY = Math.min(bottomLeftY, drawComboY - baseComboH * hudScale * cScale * 1.15 - 12 * hudScale);
+        }
+      } else if (el.type === 'hit_error_meter' && settings.showHitErrorBar !== false) {
+        const meterY = !isCustomSkinHud ? bottomCenterY : ey;
+        this.drawHitErrorBar(ctx, w, h, hudScale * elScale, ex, meterY, el.origin, state.recentHitOffsets, state.time, frameDt, didSeek);
+        if (el.anchor === 'BottomCenter') {
+          bottomCenterY = Math.min(bottomCenterY, meterY - 24 * hudScale * elScale - 6 * hudScale);
+        }
       } else if (el.type === 'color_hit_error_meter') {
         // HUDColorHitErrorMeter.kt: 20 squares over 0.6 alpha black strip fading by 0.05 per hit
         const maxBars = 20;
@@ -5064,8 +5827,9 @@ export class OsuReplayRenderer {
         const stripW = maxBars * sq + (maxBars - 1) * gap + gap * 2;
         const stripH = sq + gap * 2;
         const { ox, oy } = this.originOffset(el.origin, stripW, stripH);
+        const targetY = !isCustomSkinHud && el.anchor === 'BottomCenter' ? bottomCenterY : ey;
         const bx = ex - ox;
-        const by = ey - oy;
+        const by = targetY - oy;
         ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
         ctx.fillRect(bx, by, stripW, stripH);
 
@@ -5073,7 +5837,11 @@ export class OsuReplayRenderer {
         for (let b = 0; b < count; b++) {
           const ev = state.recentHitOffsets[b];
           const slot = maxBars - 1 - b;
-          const barAlpha = Math.max(0.05, 1 - b * 0.05);
+          const ageMs = Math.max(0, state.time - ev.time);
+          const pop = ageMs < 130 ? 0.55 + 0.45 * (1 - Math.pow(1 - ageMs / 130, 3)) : 1;
+          const barAlpha = Math.max(0.05, 1 - b * 0.05) * (ageMs < 90 ? 0.4 + 0.6 * (ageMs / 90) : 1);
+          const drawSq = sq * pop;
+          const sqOff = (sq - drawSq) * 0.5;
           ctx.globalAlpha = barAlpha;
           ctx.fillStyle =
             ev.judgement === 300
@@ -5083,19 +5851,26 @@ export class OsuReplayRenderer {
                 : ev.judgement === 50
                   ? 'rgb(200, 180, 110)'
                   : 'rgb(255, 0, 0)';
-          ctx.fillRect(bx + gap + slot * (sq + gap), by + gap, sq, sq);
+          ctx.fillRect(bx + gap + slot * (sq + gap) + sqOff, by + gap + sqOff, drawSq, drawSq);
         }
         ctx.globalAlpha = 1;
+        if (!isCustomSkinHud && el.anchor === 'BottomCenter') {
+          bottomCenterY = Math.min(bottomCenterY, by - 6 * hudScale);
+        }
       } else if (el.type === 'aim_error_meter') {
         // HUDAimErrorMeter.kt: 125x125 radar plotting cursor-to-object error markers & exponential moving average
         const size = Math.max(68, Math.round(125 * hudScale * elScale));
         const { ox, oy } = this.originOffset(el.origin, size, size);
-        const bx = ex - ox;
-        const by = ey - oy;
+        const targetY = !isCustomSkinHud && el.anchor === 'BottomLeft' ? bottomLeftY : ey;
+        const bx = !isCustomSkinHud && el.anchor === 'BottomLeft' ? padEdge : ex - ox;
+        const by = targetY - oy;
         const cx = bx + size * 0.5;
         const cy = by + size * 0.5;
         const bgCanvas = this.ensureAimMeterBgCache(size);
         ctx.drawImage(bgCanvas, bx, by, size, size);
+        if (!isCustomSkinHud && el.anchor === 'BottomLeft') {
+          bottomLeftY = Math.min(bottomLeftY, by - 10 * hudScale);
+        }
 
         const cr = Math.max(12, this.diff?.circleRadius ?? 32);
         const radarScale = (size * 0.44) / cr;
@@ -5155,10 +5930,8 @@ export class OsuReplayRenderer {
         }
       } else if (el.type === 'ur_counter' || el.type === 'avg_offset_counter') {
         if (settings.showUrCounter === false && !this.skin.config.hudLayout?.length) continue;
-        const n = judgEv?.hitCount ?? 0;
-        const mean = judgEv?.offsetMean ?? 0;
-        const variance = n > 1 ? (judgEv?.offsetM2 ?? 0) / n : 0;
-        const ur = Math.sqrt(Math.max(0, variance)) * 10;
+        const mean = this.displayAvgOffset;
+        const ur = this.displayUr;
         const label =
           el.type === 'avg_offset_counter'
             ? `${mean >= 0 ? '+' : ''}${mean.toFixed(1)}ms`
@@ -5168,16 +5941,26 @@ export class OsuReplayRenderer {
           : el.origin.toLowerCase().includes('left')
             ? 'left'
             : 'center';
+        const fontPx = Math.max(11, Math.round(17 * hudScale * elScale));
+        const useStacked = !isCustomSkinHud && el.anchor === 'BottomRight';
+        const drawY = useStacked ? bottomRightY : ey;
         ctx.save();
         ctx.fillStyle = 'rgba(250, 244, 247, 0.88)';
-        ctx.font = `600 ${Math.max(11, Math.round(18 * hudScale * elScale))}px "JetBrains Mono", monospace`;
-        ctx.textAlign = align;
-        ctx.textBaseline = el.origin.toLowerCase().includes('bottom') ? 'bottom' : 'middle';
-        ctx.fillText(label, ex, ey);
+        ctx.font = `600 ${fontPx}px "JetBrains Mono", monospace`;
+        const urBase = el.origin.toLowerCase().includes('bottom') ? 'bottom' : 'middle';
+        this.drawOdometerText(ctx, el.type === 'avg_offset_counter' ? 'hud-offset' : 'hud-ur', label, useStacked ? w - padEdge : ex, drawY, fontPx, align, urBase, 92);
         ctx.restore();
+        if (useStacked) {
+          bottomRightY = Math.min(bottomRightY, drawY - fontPx - 5 * hudScale);
+        }
       } else if (el.type === 'pp_counter') {
+        // HUDPPCounter.kt: RollingDoubleCounter (rollingDuration = 1f) + SpriteFont(scorePrefix) with dpp/pp suffix
         const targetPp = this.estimateLivePp(lastJudgIdx, state, settings, useRealReplay);
-        this.displayPp += (targetPp - this.displayPp) * 0.22;
+        if (didSeek) {
+          this.displayPp = targetPp;
+        } else {
+          this.displayPp += (targetPp - this.displayPp) * (1 - Math.exp(-frameDt / 260));
+        }
         const suffix = settings.circleSizeMode === 'standard' ? 'pp' : 'dpp';
         const ppText = `${Math.round(this.displayPp)}${suffix}`;
         const align = el.origin.toLowerCase().includes('right')
@@ -5185,39 +5968,84 @@ export class OsuReplayRenderer {
           : el.origin.toLowerCase().includes('left')
             ? 'left'
             : 'center';
-        ctx.save();
-        ctx.fillStyle = '#FAF4F7';
-        ctx.font = `700 ${Math.max(12, Math.round(24 * hudScale * elScale))}px "JetBrains Mono", monospace`;
-        ctx.textAlign = align;
-        ctx.textBaseline = 'top';
-        ctx.fillText(ppText, ex, ey);
-        ctx.restore();
+        const spriteH = Math.max(14, baseScoreH * 0.62 * hudScale * elScale);
+        const useStacked = !isCustomSkinHud && el.anchor === 'TopRight';
+        const drawX = useStacked ? w - padEdge : ex;
+        const drawY = useStacked ? topRightY : ey;
+        const resPp = this.drawScoreSpriteText(ctx, ppText, drawX, drawY, spriteH, align, 'score', false, undefined, 'hud-pp', 92);
+        if (!resPp.drawn) {
+          const fontPx = Math.max(12, Math.round(24 * hudScale * elScale));
+          ctx.save();
+          ctx.fillStyle = '#FAF4F7';
+          ctx.font = `700 ${fontPx}px "JetBrains Mono", monospace`;
+          this.drawOdometerText(ctx, 'hud-pp', ppText, drawX, drawY, fontPx, align, 'top', 92);
+          ctx.restore();
+          if (useStacked) topRightY = Math.max(topRightY, drawY + fontPx + 6 * hudScale);
+        } else if (useStacked) {
+          topRightY = Math.max(topRightY, drawY + spriteH + 6 * hudScale);
+        }
       } else if (
         el.type === 'great_counter' ||
         el.type === 'ok_counter' ||
         el.type === 'meh_counter' ||
         el.type === 'miss_counter'
       ) {
+        // HUDStatisticsCounters.kt: label stacked above tinted SpriteFont(scorePrefix) with smooth hit bounce + odometer roll
         const meta =
           el.type === 'great_counter'
-            ? { label: 'Great', val: state.count300, color: '#46B4DC' }
+            ? { label: 'Great', val: state.count300, color: '#46B4DC', pulse: this.hitPulse300, key: 'hud-c300' }
             : el.type === 'ok_counter'
-              ? { label: 'Ok', val: state.count100, color: '#64DC28' }
+              ? { label: 'Ok', val: state.count100, color: '#64DC28', pulse: this.hitPulse100, key: 'hud-c100' }
               : el.type === 'meh_counter'
-                ? { label: 'Meh', val: state.count50, color: '#C8B46E' }
-                : { label: 'Miss', val: state.countMiss, color: '#FF4D6A' };
+                ? { label: 'Meh', val: state.count50, color: '#C8B46E', pulse: this.hitPulse50, key: 'hud-c50' }
+                : { label: 'Miss', val: state.countMiss, color: '#FF2E2E', pulse: this.hitPulseMiss, key: 'hud-c0' };
         const align = el.origin.toLowerCase().includes('right')
           ? 'right'
           : el.origin.toLowerCase().includes('left')
             ? 'left'
             : 'center';
+        const labelPx = Math.max(9, Math.round(12 * hudScale * elScale));
+        const valH = Math.max(11, Math.round(18 * hudScale * elScale));
+        const totalBlockH = labelPx + valH + 1 * hudScale;
+        const useStacked = !isCustomSkinHud && el.anchor === 'BottomRight';
+        const drawX = useStacked ? w - padEdge : ex;
+        const anchorBottom = el.origin.toLowerCase().includes('bottom') || useStacked;
+        const blockTopY = anchorBottom ? (useStacked ? bottomRightY : ey) - totalBlockH : ey;
+
         ctx.save();
-        ctx.font = `600 ${Math.max(10, Math.round(14 * hudScale * elScale))}px "JetBrains Mono", monospace`;
+        ctx.font = `600 ${labelPx}px "JetBrains Mono", monospace`;
         ctx.textAlign = align;
-        ctx.textBaseline = el.origin.toLowerCase().includes('bottom') ? 'bottom' : 'top';
+        ctx.textBaseline = 'top';
         ctx.fillStyle = meta.color;
-        ctx.fillText(`${meta.label} ${meta.val}`, ex, ey);
+        ctx.fillText(meta.label, drawX, blockTopY);
         ctx.restore();
+
+        const valStr = String(meta.val);
+        const bounceH = valH * (1 + 0.18 * meta.pulse);
+        const resVal = this.drawScoreSpriteText(
+          ctx,
+          valStr,
+          drawX,
+          blockTopY + labelPx + 1 * hudScale - (bounceH - valH) * 0.4,
+          bounceH,
+          align,
+          'score',
+          false,
+          meta.color,
+          meta.key,
+          95,
+        );
+        if (!resVal.drawn) {
+          const vfPx = Math.round(bounceH * 0.9);
+          ctx.save();
+          ctx.font = `700 ${vfPx}px "JetBrains Mono", monospace`;
+          ctx.fillStyle = meta.color;
+          this.drawOdometerText(ctx, meta.key, valStr, drawX, blockTopY + labelPx + 1 * hudScale - (bounceH - valH) * 0.4, vfPx, align, 'top', 95);
+          ctx.restore();
+        }
+        if (useStacked) {
+          bottomRightY = Math.min(bottomRightY, blockTopY - 4 * hudScale);
+        }
       } else if (el.type === 'bpm_counter' || el.type === 'notes_per_second_counter' || el.type === 'taps_per_second_counter') {
         const effTrackRate = calculateEffectiveTrackRate(
           settings.mods,
@@ -5239,8 +6067,10 @@ export class OsuReplayRenderer {
               }
             }
           }
-          const bpm = Math.round((60000 / Math.max(1, beatLen)) * effTrackRate);
-          label = `${bpm} BPM`;
+          const rawBpm = (60000 / Math.max(1, beatLen)) * effTrackRate;
+          if (didSeek) this.displayBpm = rawBpm;
+          else this.displayBpm += (rawBpm - this.displayBpm) * (1 - Math.exp(-frameDt / 180));
+          label = `${Math.round(this.displayBpm)} BPM`;
         } else if (el.type === 'notes_per_second_counter') {
           const hitObjects = this.map?.hitObjects ?? [];
           const win = 1000 * effTrackRate;
@@ -5250,27 +6080,35 @@ export class OsuReplayRenderer {
             const o = hitObjects[i];
             if (o.time >= minT && o.time <= state.time) count++;
           }
-          label = `${count.toFixed(0)} NPS`;
+          if (didSeek) this.displayNps = count;
+          else this.displayNps += (count - this.displayNps) * (1 - Math.exp(-frameDt / 180));
+          label = `${this.displayNps.toFixed(0)} NPS`;
         } else {
-          label = `${this.tapsPerSec.toFixed(0)} TPS`;
+          label = `${this.displayTps.toFixed(0)} TPS`;
         }
         const align = el.origin.toLowerCase().includes('right')
           ? 'right'
           : el.origin.toLowerCase().includes('left')
             ? 'left'
             : 'center';
+        const fontPx = Math.max(10, Math.round(14 * hudScale * elScale));
+        const useStacked = !isCustomSkinHud && el.anchor === 'TopLeft';
+        const drawY = useStacked ? topLeftY : ey;
         ctx.save();
         ctx.fillStyle = 'rgba(250, 244, 247, 0.85)';
-        ctx.font = `600 ${Math.max(10, Math.round(14 * hudScale * elScale))}px "JetBrains Mono", monospace`;
-        ctx.textAlign = align;
-        ctx.textBaseline = 'top';
-        ctx.fillText(label, ex, ey);
+        ctx.font = `600 ${fontPx}px "JetBrains Mono", monospace`;
+        this.drawOdometerText(ctx, `hud-${el.type}`, label, useStacked ? padEdge : ex, drawY, fontPx, align, 'top', 95);
         ctx.restore();
+        if (useStacked) {
+          topLeftY += fontPx + 5 * hudScale;
+        }
       } else if (el.type === 'leaderboard') {
-        // HUDLeaderboard.kt: cached opponent ordering + formatted scores (zero per-frame sort/toLocaleString churn)
-        const rowW = Math.round(212 * hudScale * elScale);
-        const rowH = Math.round(26 * hudScale * elScale);
-        const gap = Math.round(4 * hudScale * elScale);
+        // 1:1 osudroid/osu-droid HUDLeaderboard.kt + ScoreBoardItem.java:
+        // - menu-button-background skin sprite tinted (0.5,0.5,0.5) normal / (0.5,0.5,1) self / (1,0.5,0.5) own score
+        // - 3-line info (userName / score / combo+"x") + big right-aligned #rank
+        // - 5-row scrolling window (pins #1 at top, player at bottom when rank > 5)
+        // - Smooth vertical row sliding, fade in/out, color lerp & 1000ms white-flash overtake decay
+        const SCORE_COUNT = 5;
         const playerName = useRealReplay && this.replay ? this.replay.playerName : 'Autoplay';
         const liveScoreId = this.replay?.scoreId ?? '';
 
@@ -5293,73 +6131,211 @@ export class OsuReplayRenderer {
           this.leaderboardSortedOpponents = opp;
         }
 
-        const selfScore = Math.round(state.score);
         const opp = this.leaderboardSortedOpponents;
+        const lbTopY = !isCustomSkinHud ? Math.max(83 * hudScale, topLeftY) : ey;
+        const availH = !isCustomSkinHud ? Math.max(120 * hudScale, bottomLeftY - lbTopY - 14 * hudScale) : 340 * hudScale * elScale;
+        const rowH = Math.max(30, Math.min(Math.round(62 * hudScale * elScale), Math.floor(availH / SCORE_COUNT)));
+        const gap = Math.max(2, Math.round(3 * hudScale * elScale));
+        const rowStep = rowH + gap;
+        const rowW = Math.max(132, Math.round(rowH * 2.9));
+        const maxY = rowStep * (SCORE_COUNT - 1);
+
+        const selfScore = Math.round(state.score);
         let selfIdx = 0;
         while (selfIdx < opp.length && opp[selfIdx].score >= selfScore) selfIdx++;
         const selfRank = selfIdx + 1;
-        if (this.prevSelfRank > 0 && selfRank < this.prevSelfRank) {
+
+        const animCtxKey = `${lbKey}:${rowH}:${Math.round(lbTopY)}`;
+        const shouldSnap = didSeek || this.leaderboardAnimContextKey !== animCtxKey;
+        if (this.leaderboardAnimContextKey !== animCtxKey) {
+          this.leaderboardAnimMap.clear();
+          this.leaderboardAnimContextKey = animCtxKey;
+        }
+
+        if (shouldSnap) {
+          this.rankClimbAnimStartMs = -1e9;
+        } else if (this.prevSelfRank > 0 && selfRank < this.prevSelfRank) {
           this.rankClimbAnimStartMs = timeMs;
         }
         this.prevSelfRank = selfRank;
-        const climbProg = (timeMs - this.rankClimbAnimStartMs) / 750;
-        const climbFlash = climbProg >= 0 && climbProg < 1 ? 1 - climbProg : 0;
+
+        // Exact HUDLeaderboard.kt 1s flash elapsed curve (1.0 -> target color)
+        const flashElapsed = (timeMs - this.rankClimbAnimStartMs) * 0.001;
+        const flashActive = flashElapsed >= 0 && flashElapsed < 1 ? 1 - flashElapsed : 0;
 
         const totalEntries = opp.length + 1;
-        const maxShow = Math.min(5, totalEntries);
-        const selfLabel = selfScore.toLocaleString('en-US');
+        const selfScoreLabel = selfScore.toLocaleString('en-US');
+        const selfComboLabel = `${(state.maxCombo ?? state.combo).toLocaleString('en-US')}x`;
+        const moveAlpha = shouldSnap ? 1 : 1 - Math.exp(-frameDt / 135);
+        const fadeAlpha = shouldSnap ? 1 : 1 - Math.exp(-frameDt / 170);
+        const colorAlpha = shouldSnap ? 1 : 1 - Math.exp(-frameDt / 180);
+        const minBound = selfIdx - SCORE_COUNT + 1;
+
+        const vis = this.leaderboardScratchVisible;
+        vis.length = 0;
+
+        for (let i = 0; i < totalEntries; i++) {
+          const isSelf = i === selfIdx;
+          const o = isSelf ? null : opp[i < selfIdx ? i : i - 1];
+          const entryKey = isSelf ? '__self__' : `o:${o!.scoreId || i}`;
+          const isOwnScore = !isSelf && o!.name === playerName;
+
+          // HUDLeaderboard.kt exact scrolling window math
+          let isVisibleTarget: boolean;
+          let targetY: number;
+          if (selfIdx < SCORE_COUNT) {
+            isVisibleTarget = i < SCORE_COUNT;
+            targetY = i >= SCORE_COUNT ? maxY : rowStep * i;
+          } else {
+            const isInBounds = i > minBound && i < selfIdx;
+            isVisibleTarget = i === 0 || i === selfIdx || isInBounds;
+            if (i === 0) targetY = 0;
+            else if (i === selfIdx) targetY = maxY;
+            else if (!isInBounds) targetY = i < minBound ? 0 : maxY;
+            else targetY = maxY - rowStep * (selfIdx - i);
+          }
+
+          // HUDLeaderboard.kt exact colors (r, g, b, a)
+          const tr = isOwnScore ? 1.0 : 0.5;
+          const tg = 0.5;
+          const tb = isSelf ? 1.0 : 0.5;
+          const ta = 0.5;
+
+          let anim = this.leaderboardAnimMap.get(entryKey);
+          if (!anim) {
+            anim = {
+              y: targetY,
+              alpha: isVisibleTarget ? 1 : 0,
+              r: tr,
+              g: tg,
+              b: tb,
+              a: ta,
+              rank: i + 1,
+              initialized: true,
+            };
+            this.leaderboardAnimMap.set(entryKey, anim);
+          } else if (shouldSnap) {
+            anim.y = targetY;
+            anim.alpha = isVisibleTarget ? 1 : 0;
+            anim.r = tr;
+            anim.g = tg;
+            anim.b = tb;
+            anim.a = ta;
+            anim.rank = i + 1;
+          } else {
+            const targetA = isVisibleTarget ? 1 : 0;
+            anim.y += (targetY - anim.y) * moveAlpha;
+            anim.alpha += (targetA - anim.alpha) * fadeAlpha;
+            anim.r += (tr - anim.r) * colorAlpha;
+            anim.g += (tg - anim.g) * colorAlpha;
+            anim.b += (tb - anim.b) * colorAlpha;
+            anim.a += (ta - anim.a) * colorAlpha;
+            anim.rank = i + 1;
+          }
+
+          if (anim.alpha < 0.025) continue;
+
+          // Subtle scale pop during overtake flash
+          const popScale = isSelf && flashActive > 0.01 ? 1 + 0.045 * flashActive * flashActive : 1;
+          vis.push({
+            key: entryKey,
+            rank: i + 1,
+            name: isSelf ? playerName : o!.name,
+            scoreLabel: isSelf ? selfScoreLabel : o!.scoreLabel,
+            comboLabel: isSelf ? selfComboLabel : `${o!.combo.toLocaleString('en-US')}x`,
+            isSelf,
+            isOwnScore,
+            y: anim.y,
+            alpha: anim.alpha,
+            r: anim.r,
+            g: anim.g,
+            b: anim.b,
+            a: anim.a,
+            flash: isSelf ? flashActive : 0,
+            scale: popScale,
+          });
+        }
+
+        // Draw non-self rows first, player row on top (matches HUDLeaderboard.kt setChildIndex)
+        const bgTex =
+          this.skin.images['menu-button-background'] ??
+          getBundledClientImage('menu-button-background', this.onAssetReady);
+        const infoPx = Math.max(8, Math.round(rowH * 0.215));
+        const lineGap = Math.max(9, Math.round(rowH * 0.26));
+        const rankPx = Math.max(14, Math.round(rowH * 0.48));
+        const baseX = ex;
 
         ctx.save();
-        const fontPx = Math.max(9, Math.round(11 * hudScale * elScale));
-        ctx.font = `600 ${fontPx}px "JetBrains Mono", monospace`;
-        ctx.textBaseline = 'middle';
-        for (let i = 0; i < maxShow; i++) {
-          let rank: number;
-          let name: string;
-          let scoreLabel: string;
-          let isSelf: boolean;
-          if (selfIdx >= maxShow && i === maxShow - 1) {
-            rank = selfRank;
-            name = playerName;
-            scoreLabel = selfLabel;
-            isSelf = true;
-          } else if (i === selfIdx) {
-            rank = selfRank;
-            name = playerName;
-            scoreLabel = selfLabel;
-            isSelf = true;
-          } else {
-            const oIdx = i < selfIdx ? i : i - 1;
-            const o = opp[oIdx];
-            rank = i + 1;
-            name = o.name;
-            scoreLabel = o.scoreLabel;
-            isSelf = false;
-          }
+        for (let pass = 0; pass < 2; pass++) {
+          const drawSelfPass = pass === 1;
+          for (let v = 0; v < vis.length; v++) {
+            const item = vis[v];
+            if (item.isSelf !== drawSelfPass) continue;
 
-          const ry = ey + i * (rowH + gap);
-          if (isSelf && climbFlash > 0.02) {
-            ctx.fillStyle = `rgba(61, 219, 150, ${(0.24 + 0.34 * climbFlash).toFixed(3)})`;
-          } else {
-            ctx.fillStyle = isSelf ? 'rgba(244, 169, 196, 0.24)' : 'rgba(10, 8, 12, 0.58)';
-          }
-          ctx.fillRect(ex, ry, rowW, rowH);
-          ctx.fillStyle =
-            isSelf && climbFlash > 0.02
-              ? '#3DDB96'
-              : isSelf
-                ? '#F4A9C4'
-                : 'rgba(255,255,255,0.22)';
-          ctx.fillRect(ex, ry, 2.5 * hudScale, rowH);
+            // Exact HUDLeaderboard.kt flash lerp: 1 + (target - 1) * elapsed
+            const cr = item.flash > 0 ? item.r + (1 - item.r) * item.flash : item.r;
+            const cg = item.flash > 0 ? item.g + (1 - item.g) * item.flash : item.g;
+            const cb = item.flash > 0 ? item.b + (1 - item.b) * item.flash : item.b;
+            const ca = item.flash > 0 ? item.a + (1 - item.a) * item.flash : item.a;
 
-          ctx.textAlign = 'left';
-          ctx.fillStyle = isSelf ? '#FAF4F7' : '#C8B8C1';
-          this.drawTruncatedText(ctx, `#${rank} ${name}`, ex + 7 * hudScale, ry + rowH * 0.5, rowW * 0.56);
-          ctx.textAlign = 'right';
-          ctx.fillStyle = isSelf && climbFlash > 0.02 ? '#3DDB96' : isSelf ? '#F4A9C4' : '#FAF4F7';
-          ctx.fillText(scoreLabel, ex + rowW - 6 * hudScale, ry + rowH * 0.5);
+            const ry = lbTopY + item.y;
+            const drawW = rowW * item.scale;
+            const drawH = rowH * item.scale;
+            const rx = baseX;
+            const drawY = ry - (drawH - rowH) * 0.5;
+
+            ctx.globalAlpha = Math.max(0, Math.min(1, item.alpha));
+            if (bgTex) {
+              // Quantize tint slightly so WeakMap cache stays tiny & fast on Oracle VMs
+              const qr = Math.round(cr * 32) * 8 - 1;
+              const qg = Math.round(cg * 32) * 8 - 1;
+              const qb = Math.round(cb * 32) * 8 - 1;
+              const tint = `rgb(${Math.max(0, Math.min(255, qr))},${Math.max(0, Math.min(255, qg))},${Math.max(0, Math.min(255, qb))})`;
+              ctx.globalAlpha = Math.max(0, Math.min(1, item.alpha * Math.min(0.92, ca * 1.45)));
+              this.drawTintedImage(ctx, bgTex, rx, drawY, drawW, drawH, tint);
+              ctx.globalAlpha = Math.max(0, Math.min(1, item.alpha));
+            } else {
+              ctx.fillStyle = `rgba(${Math.round(cr * 255)}, ${Math.round(cg * 255)}, ${Math.round(cb * 255)}, ${(ca * 0.85).toFixed(3)})`;
+              this.traceRoundedRect(ctx, rx, drawY, drawW, drawH, 4 * hudScale);
+              ctx.fill();
+            }
+
+            // Left accent bar highlighting current player / own score
+            if (item.isSelf || item.isOwnScore) {
+              ctx.fillStyle = item.flash > 0.05 ? '#FFFFFF' : item.isSelf ? '#7BB6FF' : '#FF8A8A';
+              ctx.fillRect(rx, drawY + 2, Math.max(2, 3 * hudScale), drawH - 4);
+            }
+
+            // Big translucent #rank on the right (HUDLeaderboard.kt: CaptionFont, 0.6/0.6/0.6/0.9)
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+            ctx.font = `700 ${rankPx}px "JetBrains Mono", monospace`;
+            ctx.fillStyle =
+              item.flash > 0.05
+                ? 'rgba(255, 255, 255, 0.92)'
+                : item.isSelf
+                  ? 'rgba(215, 232, 255, 0.55)'
+                  : 'rgba(210, 210, 210, 0.48)';
+            ctx.fillText(`#${item.rank}`, rx + drawW - 8 * hudScale, drawY + drawH * 0.52);
+
+            // 3-line info text (ScoreBoardItem.get(): userName, score, maxCombo+"x")
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+            ctx.font = `600 ${infoPx}px "JetBrains Mono", monospace`;
+            ctx.fillStyle = 'rgba(240, 240, 240, 0.96)';
+            const textX = rx + 8 * hudScale;
+            const textTop = drawY + Math.max(4, (drawH - lineGap * 3) * 0.5 + 1);
+            this.drawTruncatedText(ctx, item.name, textX, textTop, drawW * 0.64);
+            ctx.fillStyle = item.isSelf ? '#EAF2FF' : 'rgba(235, 235, 235, 0.9)';
+            ctx.fillText(item.scoreLabel, textX, textTop + lineGap);
+            ctx.fillStyle = 'rgba(210, 222, 235, 0.85)';
+            ctx.fillText(item.comboLabel, textX, textTop + lineGap * 2);
+          }
         }
         ctx.restore();
+        if (!isCustomSkinHud) {
+          topLeftY = lbTopY + Math.min(SCORE_COUNT, totalEntries) * rowStep + 8 * hudScale;
+        }
       } else if (el.type === 'strain_graph') {
         // HUDStrainGraph.kt: pre-baked inactive/active canvases blitted with zero per-frame clipping/gradients
         const pts = this.map?.strainPoints;
@@ -5367,12 +6343,13 @@ export class OsuReplayRenderer {
         const graphW = Math.round(146 * hudScale * elScale);
         const graphH = Math.round(52 * hudScale * elScale);
         const { ox, oy } = this.originOffset(el.origin, graphW, graphH);
-        const gx = ex - ox;
-        const gy = ey - oy;
-        const prog = Math.max(
-          0,
-          Math.min(1, (state.time - firstObjTime) / Math.max(1, lastObjEndTime - firstObjTime)),
-        );
+        const targetY = !isCustomSkinHud && el.anchor === 'BottomLeft' ? bottomLeftY : ey;
+        const gx = !isCustomSkinHud && el.anchor === 'BottomLeft' ? padEdge : ex - ox;
+        const gy = targetY - oy;
+        if (!isCustomSkinHud && el.anchor === 'BottomLeft') {
+          bottomLeftY = Math.min(bottomLeftY, gy - 10 * hudScale);
+        }
+        const prog = this.displayLinearProg;
 
         const sKey = `${graphW}x${graphH}:${pts.length}:${this.map?.metadata.md5 ?? ''}`;
         if (this.strainGraphCacheKey !== sKey || !this.strainGraphInactiveCache || !this.strainGraphActiveCache) {
@@ -5423,13 +6400,24 @@ export class OsuReplayRenderer {
         const progW = Math.round(graphW * prog);
         if (progW >= 1) {
           ctx.drawImage(this.strainGraphActiveCache, 0, 0, progW, graphH, gx, gy, progW, graphH);
+          ctx.save();
+          ctx.fillStyle = 'rgba(255, 224, 236, 0.85)';
+          ctx.shadowColor = '#F4A9C4';
+          ctx.shadowBlur = 6 * hudScale;
+          ctx.fillRect(gx + progW - 1, gy + 2, 2, graphH - 4);
+          ctx.restore();
         }
       }
     }
 
-    // Authentic GameScene.java ModIcon intro (enters at RES_W - 130 - i*25, y=130, 68x66, holds ~2s then scales 1.5x & fades)
+    // Export right-edge bounds so drawKeyOverlay never collides with TopRight or BottomRight widgets
+    this.lastHudTopRightY = topRightY;
+    this.lastHudBottomRightY = bottomRightY;
+
+    // Authentic GameScene.java ModIcon intro (placed safely below TopRight stack so it never covers PP/tosu! cards)
     if (settings.mods.length > 0) {
       const elapsedFromFirst = state.time - firstObjTime;
+      const modCenterY = Math.max(130 * hudScale, topRightY + 34 * hudScale);
       for (let i = 0; i < settings.mods.length; i++) {
         const modKey = settings.mods[i];
         const imgKey = MOD_ICON_MAP[modKey] ?? '';
@@ -5452,8 +6440,8 @@ export class OsuReplayRenderer {
 
         const mw = 68 * hudScale * mScale;
         const mh = 66 * hudScale * mScale;
-        const mx = w - (130 + i * 25) * hudScale;
-        const my = 130 * hudScale;
+        const mx = w - (48 + i * 28) * hudScale;
+        const my = modCenterY;
         ctx.globalAlpha = mAlpha;
         if (modImg) {
           ctx.drawImage(modImg, mx - mw * 0.5, my - mh * 0.5, mw, mh);
@@ -5478,7 +6466,7 @@ export class OsuReplayRenderer {
 
     // Authentic GameScene.java:1276,1912 play-unranked badge at TopCenter y=80 (fades 1.5s after first object)
     const hasUnranked = settings.mods.includes('AT') || settings.mods.includes('RX') || settings.mods.includes('AP') || !useRealReplay;
-    const unrankedImg = this.skin.images['play-unranked'];
+    const unrankedImg = this.skin.images['play-unranked'] ?? getBundledClientImage('play-unranked', this.onAssetReady);
     if (hasUnranked && unrankedImg) {
       const fadeStart = firstObjTime + 1500;
       if (state.time <= fadeStart + 500) {
@@ -6191,37 +7179,55 @@ export class OsuReplayRenderer {
     w: number,
     h: number,
     state: ActiveGameplayState,
+    _frameDt = 16,
+    _didSeek = false,
   ): void {
     const hudScale = Math.min(w / 1280, h / 720);
     const box = Math.max(26, Math.round(44 * hudScale));
     const gap = Math.max(4, Math.round(6 * hudScale));
     const pad = Math.round(14 * hudScale);
     const x = w - pad - box;
-    const yBase = h * 0.5 - box - gap * 0.5;
+    const totalH = box * 2 + gap;
+    const minY = this.lastHudTopRightY + 10 * hudScale;
+    const maxY = Math.max(minY, this.lastHudBottomRightY - 10 * hudScale - totalH);
+    const yBase = Math.max(minY, Math.min(maxY, h * 0.5 - totalH * 0.5));
 
-    const drawKey = (label: string, y: number, active: boolean, count: number) => {
-      const kScale = active ? 0.88 : 1.0;
+    const drawKey = (label: string, y: number, press: number, pulse: number, count: number, keyId: string) => {
+      const kScale = 1 - 0.14 * press;
       const cx = x + box * 0.5;
       const cy = y + box * 0.5;
+      const bgR = Math.round(10 + (244 - 10) * press);
+      const bgG = Math.round(8 + (169 - 8) * press);
+      const bgB = Math.round(10 + (196 - 10) * press);
+      const bgA = 0.78 + 0.16 * press;
+      const txR = Math.round(250 + (20 - 250) * press);
+      const txG = Math.round(244 + (9 - 244) * press);
+      const txB = Math.round(247 + (14 - 247) * press);
       ctx.save();
       ctx.translate(cx, cy);
       ctx.scale(kScale, kScale);
-      ctx.fillStyle = active ? 'rgba(244,169,196,0.92)' : 'rgba(10,8,10,0.78)';
-      ctx.strokeStyle = active ? '#F4A9C4' : 'rgba(244,169,196,0.22)';
+      if (press > 0.05) {
+        ctx.shadowColor = 'rgba(244, 169, 196, 0.55)';
+        ctx.shadowBlur = 12 * hudScale * press;
+      }
+      ctx.fillStyle = `rgba(${bgR},${bgG},${bgB},${bgA.toFixed(3)})`;
+      ctx.strokeStyle = `rgba(244,169,196,${(0.22 + 0.78 * press).toFixed(3)})`;
       ctx.lineWidth = 1.2;
       ctx.fillRect(-box * 0.5, -box * 0.5, box, box);
       ctx.strokeRect(-box * 0.5, -box * 0.5, box, box);
+      ctx.shadowBlur = 0;
 
-      ctx.fillStyle = active ? '#14090E' : '#FAF4F7';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.font = `600 ${Math.max(10, Math.round(box * 0.34))}px "JetBrains Mono", monospace`;
-      ctx.fillText(count > 0 ? String(count) : label, 0, 0);
+      const tScale = 1 + 0.14 * pulse;
+      ctx.scale(tScale, tScale);
+      const kFontPx = Math.max(10, Math.round(box * 0.34));
+      ctx.fillStyle = `rgb(${txR},${txG},${txB})`;
+      ctx.font = `600 ${kFontPx}px "JetBrains Mono", monospace`;
+      this.drawOdometerText(ctx, keyId, count > 0 ? String(count) : label, 0, 0, kFontPx, 'center', 'middle', 72);
       ctx.restore();
     };
 
-    drawKey('K1', yBase, state.k1Pressed, state.k1Count);
-    drawKey('K2', yBase + box + gap, state.k2Pressed, state.k2Count);
+    drawKey('K1', yBase, this.k1PressAnim, this.k1CountPulse, state.k1Count, 'key-k1');
+    drawKey('K2', yBase + box + gap, this.k2PressAnim, this.k2CountPulse, state.k2Count, 'key-k2');
   }
 
   private drawHitErrorBar(
@@ -6234,6 +7240,8 @@ export class OsuReplayRenderer {
     origin: string,
     recent: Array<{ time: number; offset: number; judgement: 300 | 100 | 50 | 0 }>,
     timeMs: number,
+    frameDt = 16,
+    didSeek = false,
   ): void {
     // Exact HUDBarHitErrorMeter.kt dimensions at 720p: 400x24 total, BAR_HEIGHT=10, INDICATOR_WIDTH=4
     const totalW = 400 * meterScale;
@@ -6270,27 +7278,36 @@ export class OsuReplayRenderer {
     for (let i = 0; i < recent.length; i++) {
       const ev = recent[i];
       if (ev.judgement === 0) continue;
-      const age = 1 - (timeMs - ev.time) / 3333;
+      const elapsedMs = Math.max(0, timeMs - ev.time);
+      const age = 1 - elapsedMs / 3333;
       if (age <= 0.02) continue;
+      const enter = elapsedMs < 110 ? 1 - Math.pow(1 - elapsedMs / 110, 3) : 1;
       const frac = Math.max(-1, Math.min(1, ev.offset / maxWindow));
       const tx = centerX + frac * (totalW * 0.5);
       weightedSum += frac * age;
       weightTotal += age;
-      ctx.globalAlpha = age * 0.85;
+      const tickH = totalH * (0.45 + 0.55 * enter);
+      ctx.globalAlpha = age * 0.85 * (0.4 + 0.6 * enter);
       ctx.fillStyle =
         ev.judgement === 300
           ? 'rgb(70, 180, 220)'
           : ev.judgement === 100
             ? 'rgb(100, 220, 40)'
             : 'rgb(200, 180, 110)';
-      ctx.fillRect(tx - indW * 0.5, top, indW, totalH);
+      ctx.fillRect(tx - indW * 0.5, centerY - tickH * 0.5, indW, tickH);
     }
     ctx.globalAlpha = 1;
 
-    // Average error triangle marker above meter
+    // Smoothly gliding average error triangle marker above meter
     if (weightTotal > 0.1) {
-      const avgFrac = weightedSum / weightTotal;
-      const ax = centerX + avgFrac * (totalW * 0.5);
+      const targetAvgFrac = weightedSum / weightTotal;
+      if (didSeek || !this.hasErrorAvgInit) {
+        this.displayErrorAvgFrac = targetAvgFrac;
+        this.hasErrorAvgInit = true;
+      } else {
+        this.displayErrorAvgFrac += (targetAvgFrac - this.displayErrorAvgFrac) * (1 - Math.exp(-frameDt / 130));
+      }
+      const ax = centerX + this.displayErrorAvgFrac * (totalW * 0.5);
       const triSize = 6 * meterScale;
       ctx.fillStyle = '#FFFFFF';
       ctx.beginPath();

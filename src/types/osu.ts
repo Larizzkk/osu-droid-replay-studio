@@ -397,6 +397,23 @@ export interface StoredSkinMeta {
   fileCount: number;
 }
 
+export type HudPresetId =
+  | 'osudroid'
+  | 'osudroid-full'
+  | 'tosu-btmc'
+  | 'tosu-luscent'
+  | 'tosu-anon'
+  | 'tosu-comfortaa'
+  | 'tosu-modern'
+  | 'tosu-simple'
+  | 'tosu-compact'
+  | 'tosu-souei'
+  | 'tosu-evos'
+  | 'tosu-simplistic'
+  | 'tosu-minimal'
+  | 'tosu-osulike'
+  | 'off';
+
 export interface RenderSettings {
   backgroundDim: number; // 0..1
   playfieldSize: number; // 0.50..1.00 (GameScene.java SmoothCamera zoom)
@@ -414,10 +431,12 @@ export interface RenderSettings {
   longTrailLength?: number; // danser-go LongTrailLength (256..8192, default 2048)
   longTrailDensity?: number; // danser-go LongTrailDensity (0.2..3.0, default 1.0)
   showHud: boolean;
+  hudPreset?: HudPresetId;
   showKeyOverlay: boolean;
   showHitErrorBar: boolean;
   showUrCounter?: boolean;
   showPpCounter?: boolean;
+  showTosuOverlay?: boolean; // compact tosu! live PP/FC, 100/50/X, and SR/CS/AR/OD/BPM overlay
   showHitCounters?: boolean;
   showSpeedCounters?: boolean;
   showColorHitErrorMeter?: boolean;
