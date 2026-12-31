@@ -25,6 +25,7 @@ import type {
   AutoPlayStyle,
   BeatmapData,
   BeatmapDiffOption,
+  BreakMovementStyle,
   MirrorBeatmapSet,
   MirrorMode,
   ModKey,
@@ -35,10 +36,17 @@ import type {
   RenderSettings,
   ReplayData,
   SkinAssets,
+  SkinLibraryItem,
+  SkinPresetId,
+  SliderDanceMode,
+  SpinnerMoverStyle,
   StoredSkinMeta,
 } from '../types/osu';
 import { calculateBaseTrackRate } from '../engine/osuParser';
+import { HUD_PRESETS, getHudPresetPatch, resolveHudPreset } from '../engine/hudPresets';
+import { BUILTIN_SKIN_PRESETS } from '../engine/skinPresets';
 import { getModIconUrl } from '../engine/modIcons';
+import { SkinLibrarySection } from './SkinLibrarySection';
 import { formatTimeMs } from './TimelineBar';
 
 export interface OsuDroidActivityItem {
@@ -108,8 +116,11 @@ interface LeftPanelProps {
   activeSkin: SkinAssets;
   storedSkins: StoredSkinMeta[];
   isLoadingSkin: boolean;
+  downloadingSkinSlug: string | null;
   skinProgress: { loaded: number; total: number } | null;
   skinMessage: string | null;
+  onSelectPresetSkin: (presetId: SkinPresetId) => void;
+  onDownloadLibrarySkin: (item: SkinLibraryItem) => void;
   onLoadOfficialSkin: () => void;
   onCancelSkinLoad: () => void;
   onUploadSkinZip: (file: File) => void;
@@ -983,13 +994,21 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-medium text-xs text-[#FAF4F7] truncate">{props.activeSkin.name}</div>
                   <div className="text-[11px] font-mono text-[#F4A9C4] shrink-0">
-                    {skinCfg.hasSkinJson && skinCfg.hasSkinIni
-                      ? 'ini + json'
-                      : skinCfg.hasSkinJson
-                        ? 'skin.json'
-                        : skinCfg.hasSkinIni
-                          ? 'skin.ini'
-                          : 'built-in'}
+                    {props.activeSkin.source === 'ordr'
+                      ? skinCfg.hasSkinJson && skinCfg.hasSkinIni
+                        ? 'o!rdr · ini+json'
+                        : skinCfg.hasSkinJson
+                          ? 'o!rdr · json'
+                          : skinCfg.hasSkinIni
+                            ? 'o!rdr · ini'
+                            : 'o!rdr'
+                      : skinCfg.hasSkinJson && skinCfg.hasSkinIni
+                        ? 'ini + json'
+                        : skinCfg.hasSkinJson
+                          ? 'skin.json'
+                          : skinCfg.hasSkinIni
+                            ? 'skin.ini'
+                            : 'built-in'}
                   </div>
                 </div>
 
@@ -1086,11 +1105,54 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   <span>Import skin (.zip / .osk)</span>
                 </button>
               </div>
+              {/* Built-in instant skins */}
+              <div className="pt-2 space-y-2">
+                <div className="text-xs font-medium text-[#B6A3AD]">Built-in skins</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {BUILTIN_SKIN_PRESETS.map((preset) => {
+                    const active = props.activeSkin.id === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        disabled={props.isLoadingSkin}
+                        onClick={() => props.onSelectPresetSkin(preset.id)}
+                        className={`p-2 rounded-md border text-left transition-colors cursor-pointer disabled:opacity-60 ${
+                          active
+                            ? 'bg-[#1C1217] border-[#F4A9C4]/70'
+                            : 'bg-[#000000] border-[#241B21] hover:border-[#F4A9C4]/45'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="w-5 h-5 rounded-full shrink-0 border-2 flex items-center justify-center"
+                            style={{
+                              borderColor: preset.ringColor,
+                              backgroundColor: preset.colors[0],
+                            }}
+                          >
+                            <span
+                              className="w-1.5 h-1.5 rounded-full"
+                              style={{ backgroundColor: preset.cursorColor }}
+                            />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-medium text-[#FAF4F7] truncate">{preset.name}</div>
+                            <div className="text-[10px] text-[#9A8590] truncate">{preset.subtitle}</div>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             {props.storedSkins.length > 0 && (
               <div className="pt-4 border-t border-[#241B21] space-y-2">
-                <div className="text-xs font-medium text-[#B6A3AD]">Saved skins</div>
+                <div className="text-xs font-medium text-[#B6A3AD]">
+                  Saved skins ({props.storedSkins.length})
+                </div>
                 <div className="space-y-1.5">
                   {props.storedSkins.map((sk) => {
                     const active = props.activeSkin.id === sk.id;
@@ -1110,6 +1172,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         >
                           <div className="font-medium truncate">{sk.name}</div>
                           <div className="text-[11px] font-mono text-[#9A8590]">
+                            {sk.source === 'ordr' ? 'o!rdr · ' : ''}
                             {sk.fileCount} files
                           </div>
                         </button>
@@ -1127,6 +1190,15 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 </div>
               </div>
             )}
+
+            <SkinLibrarySection
+              activeSkin={props.activeSkin}
+              storedSkins={props.storedSkins}
+              isLoadingSkin={props.isLoadingSkin}
+              downloadingSkinSlug={props.downloadingSkinSlug}
+              onDownloadLibrarySkin={props.onDownloadLibrarySkin}
+              onSelectStoredSkin={props.onSelectStoredSkin}
+            />
           </>
         )}
 
@@ -1815,10 +1887,101 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
               )}
             </div>
 
-            <div className="pt-4 border-t border-[#241B21] space-y-1.5">
+            <div className="pt-4 border-t border-[#241B21] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium uppercase tracking-wider text-[#9A8590]">
+                  HUD preset
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings(getHudPresetPatch('off'))}
+                  className={`px-2 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
+                    resolveHudPreset(settings) === 'off'
+                      ? 'bg-[#251C22] text-[#F4A9C4]'
+                      : 'text-[#8B7682] hover:text-[#FAF4F7]'
+                  }`}
+                >
+                  Off
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-mono text-[#7C6773]">osu!droid</div>
+                <div className="grid grid-cols-2 gap-1 bg-[#120E11] p-1 rounded-md">
+                  {HUD_PRESETS.filter((p) => p.group === 'osudroid').map((preset) => {
+                    const active = resolveHudPreset(settings) === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
+                        className={`px-2 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#F4A9C4] text-[#14090E]'
+                            : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-mono text-[#7C6773]">YouTube / streams (full HUD)</div>
+                <div className="grid grid-cols-3 gap-1 bg-[#120E11] p-1 rounded-md">
+                  {HUD_PRESETS.filter((p) => p.group === 'youtube').map((preset) => {
+                    const active = resolveHudPreset(settings) === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
+                        className={`px-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
+                          active
+                            ? 'bg-[#F4A9C4] text-[#14090E]'
+                            : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-mono text-[#7C6773]">tosuapp/counters (full HUD)</div>
+                <div className="grid grid-cols-2 gap-1 bg-[#120E11] p-1 rounded-md">
+                  {HUD_PRESETS.filter((p) => p.group === 'tosu').map((preset) => {
+                    const active = resolveHudPreset(settings) === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
+                        className={`px-2 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
+                          active
+                            ? 'bg-[#F4A9C4] text-[#14090E]'
+                            : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <p className="text-[11px] leading-snug text-[#8B7682]">
+                {HUD_PRESETS.find((p) => p.id === resolveHudPreset(settings))?.description}
+              </p>
+            </div>
+
+            <div className="pt-3 border-t border-[#241B21] space-y-1.5">
               {(
                 [
-                  { key: 'showHud', label: 'HUD', checked: settings.showHud },
                   { key: 'includeIntro', label: 'Intro', checked: settings.includeIntro },
                   { key: 'includeOutro', label: 'Outro', checked: settings.includeOutro },
                   { key: 'showHitBursts', label: 'Hit judgments 300 / 100 / 50 / X', checked: settings.showHitBursts },
@@ -1847,7 +2010,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 onClick={() => setShowExtraHud((v) => !v)}
                 className="w-full flex items-center justify-between py-1 text-xs text-[#9A8590] hover:text-[#FAF4F7] cursor-pointer"
               >
-                <span>HUD and gameplay elements</span>
+                <span>Gameplay options</span>
                 {showExtraHud ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
               </button>
               {showExtraHud && (
@@ -1922,17 +2085,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       { key: 'showSliderEndCircles', label: 'Slider ends', checked: settings.showSliderEndCircles },
                       { key: 'showComboNumbers', label: 'Numbers on circles', checked: settings.showComboNumbers },
                       { key: 'snakingSliders', label: 'Snaking sliders', checked: settings.snakingSliders },
-                      { key: 'showKeyOverlay', label: 'Keys K1 / K2', checked: settings.showKeyOverlay },
-                      { key: 'showHitErrorBar', label: 'Hit error bar', checked: settings.showHitErrorBar },
-                      { key: 'showUrCounter', label: 'UR and avg offset', checked: settings.showUrCounter !== false },
-                      { key: 'showPpCounter', label: 'PP counter', checked: Boolean(settings.showPpCounter) },
-                      { key: 'showHitCounters', label: '300/100/50/X counters', checked: Boolean(settings.showHitCounters) },
-                      { key: 'showSpeedCounters', label: 'BPM / NPS / TPS', checked: Boolean(settings.showSpeedCounters) },
-                      { key: 'showColorHitErrorMeter', label: 'Colored error bar', checked: Boolean(settings.showColorHitErrorMeter) },
-                      { key: 'showAimErrorMeter', label: 'Aim error radar', checked: Boolean(settings.showAimErrorMeter) },
-                      { key: 'showLinearProgress', label: 'Bottom song progress', checked: Boolean(settings.showLinearProgress) },
-                      { key: 'showLeaderboard', label: 'Mini leaderboard', checked: Boolean(settings.showLeaderboard) },
-                      { key: 'showStrainOverlay', label: 'Strain graph', checked: settings.showStrainOverlay !== false },
+                      { key: 'showKeyOverlay', label: 'Keys K1 / K2', checked: settings.showKeyOverlay !== false },
                     ] as Array<{ key: keyof RenderSettings; label: string; checked: boolean }>
                   ).map((item) => (
                     <label
@@ -2006,6 +2159,101 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       <option value="pippi">Pippi</option>
                     </select>
                   </label>
+
+                  <div className="space-y-2 rounded-md bg-[#0A080A] border border-[#241B21] p-2.5">
+                    <div className="text-[11px] font-medium text-[#FAF4F7]">danser-go movers</div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-[#9A8590]">Sliders (SliderDance)</span>
+                      <div className="flex items-center gap-0.5 bg-[#120E11] p-0.5 rounded-md">
+                        {[
+                          { id: 'off' as const, label: 'Off' },
+                          { id: 'on' as const, label: 'On' },
+                          { id: 'random' as const, label: 'Rand.' },
+                        ].map((sd) => (
+                          <button
+                            key={sd.id}
+                            type="button"
+                            onClick={() => onUpdateSettings({ autoSliderDance: sd.id as SliderDanceMode })}
+                            className={`px-2 py-1 rounded text-[11px] transition-colors cursor-pointer ${
+                              (settings.autoSliderDance ?? 'off') === sd.id
+                                ? 'bg-[#251C22] text-[#F4A9C4]'
+                                : 'text-[#9A8590] hover:text-[#FAF4F7]'
+                            }`}
+                          >
+                            {sd.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-[#9A8590]">Spinner auto</span>
+                      <select
+                        value={settings.autoSpinnerMover ?? 'circle'}
+                        onChange={(e) => onUpdateSettings({ autoSpinnerMover: e.target.value as SpinnerMoverStyle })}
+                        className="w-full h-8 px-2.5 rounded-md bg-[#120E11] text-xs font-mono text-[#FAF4F7] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#F4A9C4]"
+                      >
+                        <option value="circle">Circle</option>
+                        <option value="heart">Heart</option>
+                        <option value="triangle">Triangle</option>
+                        <option value="square">Square</option>
+                        <option value="cube">Cube (3D)</option>
+                      </select>
+                    </label>
+
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-[#8E7F88]">Spinner radius</span>
+                        <span className="font-mono tabular-nums text-[#F4A9C4]">{settings.autoSpinnerRadius ?? 100} px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={30}
+                        max={175}
+                        step={5}
+                        value={settings.autoSpinnerRadius ?? 100}
+                        onChange={(e) => onUpdateSettings({ autoSpinnerRadius: Number(e.target.value) })}
+                        className="w-full accent-[#F4A9C4]"
+                      />
+                    </label>
+
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-[#9A8590]">Breaks (break time)</span>
+                      <select
+                        value={settings.autoBreakStyle ?? 'center'}
+                        onChange={(e) => onUpdateSettings({ autoBreakStyle: e.target.value as BreakMovementStyle })}
+                        className="w-full h-8 px-2.5 rounded-md bg-[#120E11] text-xs font-mono text-[#FAF4F7] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#F4A9C4]"
+                      >
+                        <option value="center">Center + smooth preempt</option>
+                        <option value="idle">Orbit in center (figure-8)</option>
+                        <option value="wait">Wait in place (waitForPreempt)</option>
+                        <option value="mover">Follow the mover path</option>
+                      </select>
+                    </label>
+
+                    <label className="flex items-center justify-between gap-3 py-0.5 text-[11px] text-[#C8B8C1] cursor-pointer">
+                      <span>2B layering (Solve2B)</span>
+                      <input
+                        type="checkbox"
+                        checked={settings.resolve2BObjects !== false}
+                        onChange={(e) => onUpdateSettings({ resolve2BObjects: e.target.checked })}
+                        className="w-4 h-4 accent-[#F4A9C4] rounded"
+                      />
+                    </label>
+
+                    {(settings.autoPlayStyle ?? 'spline') === 'linear' && (
+                      <label className="flex items-center justify-between gap-3 py-0.5 text-[11px] text-[#C8B8C1] cursor-pointer">
+                        <span>Linear: 60Hz sliders (choppy)</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(settings.linearChoppyLongObjects)}
+                          onChange={(e) => onUpdateSettings({ linearChoppyLongObjects: e.target.checked })}
+                          className="w-4 h-4 accent-[#F4A9C4] rounded"
+                        />
+                      </label>
+                    )}
+                  </div>
 
                   <label className="block space-y-1">
                     <div className="flex justify-between text-xs">
@@ -2599,11 +2847,32 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 if (settings.includeOutro) p.set('outro', '1');
                 if (!settings.showSliderEndCircles) p.set('noEndCircles', '1');
                 if (!settings.showComboNumbers) p.set('noNumbers', '1');
-                if (!settings.showHud) p.set('hud', '0');
-                if (settings.showPpCounter) p.set('pp', '1');
-                if (settings.showLeaderboard) p.set('leaderboard', '1');
+                const activeHudPreset = resolveHudPreset(settings);
+                if (activeHudPreset === 'off') {
+                  p.set('hud', '0');
+                } else if (activeHudPreset !== 'osudroid') {
+                  p.set('hud', activeHudPreset);
+                }
                 if (settings.autoPlayStyle && settings.autoPlayStyle !== 'spline') {
                   p.set('dance', settings.autoPlayStyle);
+                }
+                if (settings.autoSliderDance && settings.autoSliderDance !== 'off') {
+                  p.set('sliderDance', settings.autoSliderDance);
+                }
+                if (settings.autoSpinnerMover && settings.autoSpinnerMover !== 'circle') {
+                  p.set('spinnerMover', settings.autoSpinnerMover);
+                }
+                if ((settings.autoSpinnerRadius ?? 100) !== 100) {
+                  p.set('spinnerRadius', String(settings.autoSpinnerRadius));
+                }
+                if (settings.autoBreakStyle && settings.autoBreakStyle !== 'center') {
+                  p.set('breakMove', settings.autoBreakStyle);
+                }
+                if (settings.linearChoppyLongObjects) {
+                  p.set('choppyLong', '1');
+                }
+                if (settings.resolve2BObjects === false) {
+                  p.set('solve2b', '0');
                 }
                 if ((settings.mandalaMirrors ?? 0) > 0) {
                   p.set('mandala', String(settings.mandalaMirrors));
@@ -2644,13 +2913,21 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   includeOutro: settings.includeOutro,
                   showSliderEndCircles: settings.showSliderEndCircles,
                   showComboNumbers: settings.showComboNumbers,
-                  showHud: settings.showHud,
+                  showHud: activeHudPreset !== 'off',
+                  hudPreset: activeHudPreset,
                   showKeyOverlay: settings.showKeyOverlay,
                   showHitErrorBar: settings.showHitErrorBar,
                   showUrCounter: settings.showUrCounter,
                   showPpCounter: settings.showPpCounter,
+                  showTosuOverlay: Boolean(settings.showTosuOverlay),
                   showLeaderboard: settings.showLeaderboard,
                   autoPlayStyle: settings.autoPlayStyle ?? 'spline',
+                  autoSliderDance: settings.autoSliderDance ?? 'off',
+                  autoSpinnerMover: settings.autoSpinnerMover ?? 'circle',
+                  autoSpinnerRadius: settings.autoSpinnerRadius ?? 100,
+                  autoBreakStyle: settings.autoBreakStyle ?? 'center',
+                  linearChoppyLongObjects: Boolean(settings.linearChoppyLongObjects),
+                  resolve2BObjects: settings.resolve2BObjects !== false,
                   mandalaMirrors: settings.mandalaMirrors ?? 0,
                   longTrailEnabled: Boolean(settings.longTrailEnabled),
                   longTrailLength: settings.longTrailLength ?? 2048,

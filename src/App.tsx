@@ -22,6 +22,7 @@ import {
   type UnpackedOsz,
 } from './engine/osuParser';
 import { OsuReplayRenderer, getRenderTimeline } from './engine/renderer';
+import { getHudPresetPatch, isValidHudPreset } from './engine/hudPresets';
 import {
   extractReplayMapHints,
   parseOdrReplay,
@@ -30,11 +31,13 @@ import {
 import {
   createProceduralSkin,
   deleteStoredSkin,
+  downloadOrdrSkin,
   importCustomSkinZip,
   listStoredSkins,
   loadOfficialOsuDroidSkin,
   loadStoredSkin,
 } from './engine/skinManager';
+import { buildPresetSkin } from './engine/skinPresets';
 import { exportReplayVideo } from './engine/videoExporter';
 import { downloadOsz, searchBeatmaps } from './lib/backendless';
 import { MIRRORS_UNREACHABLE_MESSAGE } from '../shared/mirrorSearch';
@@ -58,6 +61,8 @@ import type {
   RenderSettings,
   ReplayData,
   SkinAssets,
+  SkinLibraryItem,
+  SkinPresetId,
   StoredSkinMeta,
 } from './types/osu';
 
@@ -115,17 +120,19 @@ const DEFAULT_SETTINGS: RenderSettings = {
   longTrailLength: 2048,
   longTrailDensity: 1.0,
   showHud: true,
+  hudPreset: 'osudroid',
   showKeyOverlay: true,
   showHitErrorBar: true,
   showUrCounter: true,
   showPpCounter: false,
+  showTosuOverlay: false,
   showHitCounters: false,
   showSpeedCounters: false,
   showColorHitErrorMeter: false,
   showAimErrorMeter: false,
   showLinearProgress: false,
-  showLeaderboard: false,
-  showStrainOverlay: true,
+  showLeaderboard: true,
+  showStrainOverlay: false,
   showFollowPoints: true,
   showHitBursts: true,
   snakingSliders: true,
@@ -147,6 +154,12 @@ const DEFAULT_SETTINGS: RenderSettings = {
   cursorRipple: false,
   automaticCursorSizing: false,
   autoPlayStyle: 'spline',
+  autoSliderDance: 'off',
+  autoSpinnerMover: 'circle',
+  autoSpinnerRadius: 100,
+  autoBreakStyle: 'center',
+  linearChoppyLongObjects: false,
+  resolve2BObjects: true,
   mandalaMirrors: 0,
   breakOverlayStyle: 'lazer',
   musicVolume: 0.65,
@@ -269,6 +282,7 @@ export default function App() {
   const [activeSkin, setActiveSkin] = useState<SkinAssets>(() => createProceduralSkin());
   const [storedSkins, setStoredSkins] = useState<StoredSkinMeta[]>([]);
   const [isLoadingSkin, setIsLoadingSkin] = useState(false);
+  const [downloadingSkinSlug, setDownloadingSkinSlug] = useState<string | null>(null);
   const [skinProgress, setSkinProgress] = useState<{ loaded: number; total: number } | null>(null);
   const [skinMessage, setSkinMessage] = useState<string | null>(null);
 
@@ -1258,6 +1272,86 @@ export default function App() {
     [activeSkin.id, applySkin],
   );
 
+  const handleSelectPresetSkin = useCallback(
+    async (presetId: SkinPresetId) => {
+      skinAbortRef.current?.abort();
+      setIsLoadingSkin(true);
+      setSkinMessage('Applying the built-in skin…');
+      try {
+        const skin = await buildPresetSkin(presetId);
+        await applySkin(skin);
+        setSkinMessage(`Built-in skin "${skin.name}" is active.`);
+      } catch {
+        setSkinMessage('Failed to build the built-in skin.');
+      } finally {
+        setIsLoadingSkin(false);
+      }
+    },
+    [applySkin],
+  );
+
+  const handleDownloadLibrarySkin = useCallback(
+    async (item: SkinLibraryItem) => {
+      skinAbortRef.current?.abort();
+      const controller = new AbortController();
+      skinAbortRef.current = controller;
+
+      setIsLoadingSkin(true);
+      setDownloadingSkinSlug(item.slug);
+      setSkinProgress({ loaded: 0, total: 1 });
+      setSkinMessage(`Downloading "${item.name}" from o!rdr…`);
+
+      try {
+        const skin = await downloadOrdrSkin(
+          item,
+          (loadedBytes, totalBytes) => {
+            if (controller.signal.aborted) return;
+            setSkinProgress({
+              loaded: Math.round(loadedBytes / 1024),
+              total: totalBytes ? Math.max(1, Math.round(totalBytes / 1024)) : Math.max(1, Math.round(loadedBytes / 1024) + 512),
+            });
+            const mb = (loadedBytes / (1024 * 1024)).toFixed(1);
+            const totalMb = totalBytes ? ` / ${(totalBytes / (1024 * 1024)).toFixed(1)} MB` : ' MB';
+            setSkinMessage(`Downloading "${item.name}": ${mb}${totalMb}`);
+          },
+          (loaded, total) => {
+            if (controller.signal.aborted) return;
+            setSkinProgress({ loaded, total });
+            setSkinMessage(`Unpacking "${item.name}" (${loaded}/${total})…`);
+          },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        await applySkin(skin);
+        const list = await listStoredSkins();
+        setStoredSkins(list);
+        const cfgTag =
+          skin.config.hasSkinJson && skin.config.hasSkinIni
+            ? 'skin.ini + skin.json'
+            : skin.config.hasSkinJson
+              ? 'skin.json'
+              : skin.config.hasSkinIni
+                ? 'skin.ini'
+                : 'no config';
+        setSkinMessage(`Skin "${skin.name}": ${skin.loadedImageCount} textures, ${skin.loadedSoundCount} sounds (${cfgTag}).`);
+      } catch (err) {
+        if (!isAbortError(err)) {
+          setSkinMessage(err instanceof Error ? err.message : 'Failed to download the skin from o!rdr.');
+        } else {
+          setSkinMessage('Skin loading cancelled.');
+        }
+      } finally {
+        if (skinAbortRef.current === controller) {
+          skinAbortRef.current = null;
+          setIsLoadingSkin(false);
+          setDownloadingSkinSlug(null);
+          setSkinProgress(null);
+        }
+      }
+    },
+    [applySkin],
+  );
+
   const togglePlay = useCallback(() => {
     if (!beatmapRef.current || !audioRef.current) return;
     if (isPlayingRef.current) {
@@ -1671,6 +1765,18 @@ export default function App() {
     },
     [handleSelectStoredSkin],
   );
+  const onSelectPresetSkinCb = useCallback(
+    (presetId: SkinPresetId) => {
+      void handleSelectPresetSkin(presetId);
+    },
+    [handleSelectPresetSkin],
+  );
+  const onDownloadLibrarySkinCb = useCallback(
+    (item: SkinLibraryItem) => {
+      void handleDownloadLibrarySkin(item);
+    },
+    [handleDownloadLibrarySkin],
+  );
   const onDeleteStoredSkinCb = useCallback(
     (id: string) => {
       void handleDeleteStoredSkin(id);
@@ -1854,6 +1960,7 @@ export default function App() {
         ['hitError', 'showHitErrorBar'],
         ['ur', 'showUrCounter'],
         ['pp', 'showPpCounter'],
+        ['tosu', 'showTosuOverlay'],
         ['hitCounters', 'showHitCounters'],
         ['speedCounters', 'showSpeedCounters'],
         ['colorError', 'showColorHitErrorMeter'],
@@ -1876,6 +1983,21 @@ export default function App() {
         if (parsed !== undefined) {
           (patch as Record<string, unknown>)[sKey] = parsed;
         }
+      }
+      const hudParam = params.get('hud')?.toLowerCase();
+      if (hudParam === '0' || hudParam === 'false' || hudParam === 'off') {
+        Object.assign(patch, getHudPresetPatch('off'));
+      } else if (isValidHudPreset(hudParam)) {
+        Object.assign(patch, getHudPresetPatch(hudParam));
+      } else if (params.get('tosu') === '1') {
+        Object.assign(patch, getHudPresetPatch('tosu-compact'));
+      } else if (
+        params.get('pp') === '1' ||
+        params.get('hitCounters') === '1' ||
+        params.get('speedCounters') === '1' ||
+        params.get('aimError') === '1'
+      ) {
+        Object.assign(patch, getHudPresetPatch('osudroid-full'));
       }
       if (params.get('noEndCircles') === '1') patch.showSliderEndCircles = false;
       if (params.get('noNumbers') === '1') patch.showComboNumbers = false;
@@ -1979,6 +2101,30 @@ export default function App() {
       ) {
         patch.autoPlayStyle = danceParam;
       }
+      const sdParam = params.get('sliderDance');
+      if (sdParam === 'off' || sdParam === 'on' || sdParam === 'random') {
+        patch.autoSliderDance = sdParam;
+      }
+      const spMoverParam = params.get('spinnerMover');
+      if (
+        spMoverParam === 'circle' ||
+        spMoverParam === 'heart' ||
+        spMoverParam === 'triangle' ||
+        spMoverParam === 'square' ||
+        spMoverParam === 'cube'
+      ) {
+        patch.autoSpinnerMover = spMoverParam;
+      }
+      const spRadParam = Number(params.get('spinnerRadius'));
+      if (Number.isFinite(spRadParam) && spRadParam >= 20 && spRadParam <= 185) {
+        patch.autoSpinnerRadius = Math.round(spRadParam);
+      }
+      const brMoveParam = params.get('breakMove');
+      if (brMoveParam === 'center' || brMoveParam === 'idle' || brMoveParam === 'wait' || brMoveParam === 'mover') {
+        patch.autoBreakStyle = brMoveParam;
+      }
+      if (params.get('choppyLong') === '1') patch.linearChoppyLongObjects = true;
+      if (params.get('solve2b') === '0') patch.resolve2BObjects = false;
       const mandalaParam = Number(params.get('mandala'));
       if (Number.isFinite(mandalaParam) && mandalaParam >= 0 && mandalaParam <= 8) {
         patch.mandalaMirrors = mandalaParam === 1 ? 2 : Math.round(mandalaParam);
@@ -2587,8 +2733,11 @@ export default function App() {
             activeSkin={activeSkin}
             storedSkins={storedSkins}
             isLoadingSkin={isLoadingSkin}
+            downloadingSkinSlug={downloadingSkinSlug}
             skinProgress={skinProgress}
             skinMessage={skinMessage}
+            onSelectPresetSkin={onSelectPresetSkinCb}
+            onDownloadLibrarySkin={onDownloadLibrarySkinCb}
             onLoadOfficialSkin={onLoadOfficialSkinCb}
             onCancelSkinLoad={cancelSkinLoad}
             onUploadSkinZip={onUploadSkinZipCb}

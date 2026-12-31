@@ -75,6 +75,23 @@
     background-color: #0A080A;
     color: #FAF4F7;
   }
+
+  button,
+  select,
+  input[type="checkbox"],
+  input[type="range"] {
+    transition:
+      background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  button:not(:disabled):active {
+    transform: scale(0.97);
+  }
 }
 
 @keyframes indeterminate-bar {

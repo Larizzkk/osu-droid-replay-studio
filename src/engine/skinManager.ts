@@ -1,6 +1,13 @@
 import { safeUnzipSync } from './zipUtils';
 import { fetchOsuDroidFile, fetchOsuDroidManifest } from '../lib/backendless';
-import type { SkinAssets, SkinJsonConfig, StoredSkinMeta } from '../types/osu';
+import type {
+  CustomOrdrSkinInfo,
+  OsuDroidSkinCatalogItem,
+  SkinAssets,
+  SkinJsonConfig,
+  SkinLibraryItem,
+  StoredSkinMeta,
+} from '../types/osu';
 
 const DB_NAME = 'osudroid_replay_studio_skins';
 const DB_VERSION = 1;
@@ -58,6 +65,8 @@ export const SKIN_IMAGE_KEYS = [
   'score-9',
   'score-comma',
   'score-dot',
+  'score-d',
+  'score-p',
   'score-percent',
   'score-x',
   'combo-0',
@@ -132,6 +141,18 @@ export const SKIN_IMAGE_KEYS = [
   'ranking-perfect',
   'ranking-maxcombo',
   'ranking-accuracy',
+  'ranking-back',
+  'ranking-replay',
+  'ranking-retry',
+  'menu-button-background',
+  'fail-background',
+  'loading-background',
+  'loading-title',
+  'loading',
+  'emptyavatar',
+  'hitcircleselect',
+  'star',
+  'star2',
   'defaultapproachcircle',
   'selection-mod-hidden',
   'selection-mod-hardrock',
@@ -481,18 +502,37 @@ export function parseSkinJson(text: string): SkinJsonConfig {
     }
 
     // HUD v2 (HUDSkinData.kt array)
-    if (Array.isArray(raw.HUD)) {
+    const rawHud = raw.HUD ?? raw.hud;
+    if (Array.isArray(rawHud)) {
       const hudItems: NonNullable<SkinJsonConfig['hudLayout']> = [];
-      for (const entry of raw.HUD) {
+      for (const entry of rawHud) {
         if (entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).type === 'string') {
           const item = entry as Record<string, unknown>;
+          const posObj =
+            item.position && typeof item.position === 'object'
+              ? (item.position as Record<string, unknown>)
+              : undefined;
+          const xVal =
+            typeof item.x === 'number' && Number.isFinite(item.x)
+              ? item.x
+              : typeof posObj?.x === 'number' && Number.isFinite(posObj.x)
+                ? posObj.x
+                : 0;
+          const yVal =
+            typeof item.y === 'number' && Number.isFinite(item.y)
+              ? item.y
+              : typeof posObj?.y === 'number' && Number.isFinite(posObj.y)
+                ? posObj.y
+                : 0;
+          const rawScale = typeof item.scale === 'number' && Number.isFinite(item.scale) ? item.scale : 1;
+          const safeScale = rawScale > 0 ? Math.max(0.1, Math.min(4, rawScale)) : 1;
           hudItems.push({
-            type: String(item.type),
-            x: typeof item.x === 'number' && Number.isFinite(item.x) ? item.x : 0,
-            y: typeof item.y === 'number' && Number.isFinite(item.y) ? item.y : 0,
-            anchor: typeof item.anchor === 'string' ? item.anchor : 'Center',
-            origin: typeof item.origin === 'string' ? item.origin : 'Center',
-            scale: typeof item.scale === 'number' && Number.isFinite(item.scale) ? item.scale : 1,
+            type: String(item.type).trim(),
+            x: xVal,
+            y: yVal,
+            anchor: typeof item.anchor === 'string' && item.anchor.trim() ? item.anchor.trim() : 'Center',
+            origin: typeof item.origin === 'string' && item.origin.trim() ? item.origin.trim() : 'Center',
+            scale: safeScale,
           });
         }
       }
@@ -623,8 +663,11 @@ const CORE_PRIORITY_KEYS = new Set([
   'score-9',
   'score-comma',
   'score-dot',
+  'score-d',
+  'score-p',
   'score-percent',
   'score-x',
+  'menu-button-background',
 ]);
 
 /**
@@ -791,7 +834,7 @@ function matchesPrefixKey(baseNoExt: string, prefix: string | undefined, targetP
   if (!baseName) return null;
   if (baseNoExt.startsWith(`${baseName}-`)) {
     const suffix = baseNoExt.slice(baseName.length + 1);
-    if (/^[0-9]$/.test(suffix) || suffix === 'comma' || suffix === 'dot' || suffix === 'percent' || suffix === 'x') {
+    if (/^[0-9]$/.test(suffix) || suffix === 'comma' || suffix === 'dot' || suffix === 'percent' || suffix === 'x' || suffix === 'd' || suffix === 'p') {
       return `${targetPrefix}-${suffix}`;
     }
   }
@@ -803,6 +846,7 @@ async function decodeSkinFromFiles(
   fallbackName: string,
   files: Record<string, Uint8Array>,
   onProgress?: (loaded: number, total: number) => void,
+  source: 'custom' | 'ordr' = 'custom',
 ): Promise<SkinAssets> {
   const decoder = new TextDecoder('utf-8');
   let config: SkinJsonConfig = {};
@@ -873,7 +917,12 @@ async function decodeSkinFromFiles(
         targetKey.startsWith('hit50') ||
         targetKey.startsWith('hit0') ||
         targetKey.startsWith('ranking-') ||
-        targetKey.startsWith('selection-mod-');
+        targetKey.startsWith('selection-mod-') ||
+        targetKey === 'menu-button-background' ||
+        targetKey === 'star' ||
+        targetKey === 'star2' ||
+        targetKey === 'emptyavatar' ||
+        targetKey === 'hitcircleselect';
 
       if (!interesting) continue;
       if (images[targetKey] && !is2x && !mappedDefault && !mappedScore && !mappedCombo) continue;
@@ -894,7 +943,7 @@ async function decodeSkinFromFiles(
   return {
     id,
     name: config.name || fallbackName,
-    source: 'custom',
+    source,
     config,
     images,
     imageScales,
@@ -904,22 +953,24 @@ async function decodeSkinFromFiles(
   };
 }
 
-export async function importCustomSkinZip(
-  file: File,
+export async function importSkinFromBuffer(
+  raw: Uint8Array,
+  id: string,
+  fallbackName: string,
+  source: 'custom' | 'ordr',
+  slug?: string,
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<SkinAssets> {
-  const raw = new Uint8Array(await file.arrayBuffer());
   const files = safeUnzipSync(raw);
-  const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  const cleanName = file.name.replace(/\.(osk|zip)$/i, '').slice(0, 64) || 'Custom Skin';
-  const skin = await decodeSkinFromFiles(id, cleanName, files, onProgress);
+  const skin = await decodeSkinFromFiles(id, fallbackName, files, onProgress, source);
 
   try {
     const db = await openSkinDb();
     const meta: StoredSkinMeta = {
       id,
       name: skin.name,
-      source: 'custom',
+      source,
+      slug,
       createdAt: Date.now(),
       fileCount: skin.loadedImageCount + skin.loadedSoundCount,
     };
@@ -935,6 +986,118 @@ export async function importCustomSkinZip(
   }
 
   return skin;
+}
+
+export async function importCustomSkinZip(
+  file: File,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<SkinAssets> {
+  const raw = new Uint8Array(await file.arrayBuffer());
+  const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const cleanName = file.name.replace(/\.(osk|zip)$/i, '').slice(0, 64) || 'Custom Skin';
+  return importSkinFromBuffer(raw, id, cleanName, 'custom', undefined, onProgress);
+}
+
+export interface SkinLibraryResponse {
+  source: string;
+  total: number;
+  catalogTotal: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  items: SkinLibraryItem[];
+  error?: string;
+}
+
+export async function fetchSkinLibrary(params: {
+  q?: string;
+  sort?: 'popular' | 'name' | 'newest';
+  page?: number;
+  pageSize?: number;
+  signal?: AbortSignal;
+}): Promise<SkinLibraryResponse> {
+  const sp = new URLSearchParams();
+  if (params.q?.trim()) sp.set('q', params.q.trim());
+  sp.set('sort', params.sort ?? 'popular');
+  sp.set('page', String(params.page ?? 1));
+  sp.set('pageSize', String(params.pageSize ?? 12));
+  const res = await fetch(`/api/skins/library?${sp.toString()}`, { signal: params.signal });
+  const data = (await res.json()) as SkinLibraryResponse;
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function downloadOrdrSkin(
+  item: SkinLibraryItem,
+  onDownloadProgress?: (loadedBytes: number, totalBytes: number | null) => void,
+  onExtractProgress?: (loaded: number, total: number) => void,
+  signal?: AbortSignal,
+): Promise<SkinAssets> {
+  const res = await fetch(item.downloadUrl, { signal });
+  if (!res.ok) {
+    let msg = `Skin download failed (HTTP ${res.status}).`;
+    try {
+      const errJson = (await res.json()) as { error?: string };
+      if (errJson.error) msg = errJson.error;
+    } catch {
+      // Ignore non-JSON error
+    }
+    throw new Error(msg);
+  }
+
+  const contentLengthHeader = res.headers.get('content-length');
+  const totalBytes = contentLengthHeader ? Number(contentLengthHeader) : NaN;
+  const knownTotal = Number.isFinite(totalBytes) && totalBytes > 0 ? totalBytes : null;
+
+  let raw: Uint8Array;
+  if (res.body) {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        received += value.byteLength;
+        onDownloadProgress?.(received, knownTotal);
+      }
+    }
+    raw = new Uint8Array(received);
+    let offset = 0;
+    for (const chunk of chunks) {
+      raw.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+  } else {
+    const ab = await res.arrayBuffer();
+    raw = new Uint8Array(ab);
+    onDownloadProgress?.(raw.byteLength, raw.byteLength);
+  }
+
+  const id = `ordr-${item.slug}`;
+  return importSkinFromBuffer(raw, id, item.name, 'ordr', item.slug, onExtractProgress);
+}
+
+export async function lookupCustomOrdrSkin(id: string, signal?: AbortSignal): Promise<CustomOrdrSkinInfo> {
+  const cleanId = id.trim();
+  const res = await fetch(`/api/skins/custom/${encodeURIComponent(cleanId)}`, { signal });
+  const data = (await res.json()) as CustomOrdrSkinInfo & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function fetchOsuDroidSkinIndex(signal?: AbortSignal): Promise<OsuDroidSkinCatalogItem[]> {
+  const res = await fetch('/api/skins/osudroid-index', { signal });
+  const data = (await res.json()) as { items?: OsuDroidSkinCatalogItem[]; error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return Array.isArray(data.items) ? data.items : [];
 }
 
 export async function loadStoredSkin(
@@ -957,7 +1120,7 @@ export async function loadStoredSkin(
     });
     if (!meta || !record) return null;
     const files = safeUnzipSync(new Uint8Array(record.bytes));
-    return await decodeSkinFromFiles(id, meta.name, files, onProgress);
+    return await decodeSkinFromFiles(id, meta.name, files, onProgress, meta.source);
   } catch {
     return null;
   }

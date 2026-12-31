@@ -366,10 +366,59 @@ export interface SkinJsonConfig {
   hasSkinJson?: boolean;
 }
 
+export type SkinPresetId =
+  | 'procedural'
+  | 'preset-mono'
+  | 'preset-cyan'
+  | 'preset-whitecat'
+  | 'preset-sakura'
+  | 'preset-mint';
+
+export interface SkinPresetMeta {
+  id: SkinPresetId;
+  name: string;
+  subtitle: string;
+  colors: string[];
+  ringColor: string;
+  cursorColor: string;
+}
+
+export interface SkinLibraryItem {
+  id: number;
+  slug: string;
+  name: string;
+  author: string;
+  version: string;
+  timesUsed: number;
+  hasCursorMiddle: boolean;
+  modified: boolean;
+  previewUrl: string;
+  gridPreviewUrl: string;
+  downloadUrl: string;
+}
+
+export interface CustomOrdrSkinInfo {
+  found: boolean;
+  removed: boolean;
+  message: string;
+  skinName?: string;
+  skinAuthor?: string;
+  downloadLink?: string;
+}
+
+export interface OsuDroidSkinCatalogItem {
+  name: string;
+  jsonName: string;
+  version: string;
+  lastUpdated: string;
+  downloadLink: string;
+  previewLink: string;
+}
+
 export interface SkinAssets {
   id: string;
   name: string;
-  source: 'osudroid' | 'custom' | 'procedural';
+  source: 'osudroid' | 'custom' | 'procedural' | 'ordr';
   config: SkinJsonConfig;
   images: Record<string, ImageBitmap | HTMLImageElement>;
   /** 2 when sourced from an @2x asset so logical 720p dimensions stay 1:1 with osu!droid */
@@ -392,7 +441,8 @@ export interface ActivityTask {
 export interface StoredSkinMeta {
   id: string;
   name: string;
-  source: 'custom';
+  source: 'custom' | 'ordr';
+  slug?: string;
   createdAt: number;
   fileCount: number;
 }
