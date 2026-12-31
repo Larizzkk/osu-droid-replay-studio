@@ -1,5 +1,6 @@
 import { safeUnzipSync } from './zipUtils';
 import { fetchOsuDroidFile, fetchOsuDroidManifest, fetchSkinWebsiteIndex, isBackendUp } from '../lib/backendless';
+import { readJsonResponse } from '../lib/http';
 import { queryOrdrCatalog, type OrdrCatalogSnapshot, type OrdrSkinEntry } from '../../shared/ordrCatalog';
 import type {
   CustomOrdrSkinInfo,
@@ -1008,19 +1009,6 @@ export interface SkinLibraryResponse {
   totalPages: number;
   items: SkinLibraryItem[];
   error?: string;
-}
-
-/** Reads a JSON body, turning HTML error pages into a readable message. */
-async function readJsonResponse<T>(res: Response, what: string): Promise<T> {
-  const contentType = res.headers.get('content-type') ?? '';
-  if (!contentType.includes('json')) {
-    throw new Error(`${what} is unavailable (HTTP ${res.status}).`);
-  }
-  try {
-    return (await res.json()) as T;
-  } catch {
-    throw new Error(`${what} returned an unreadable response.`);
-  }
 }
 
 let staticCatalog: OrdrSkinEntry[] | null = null;

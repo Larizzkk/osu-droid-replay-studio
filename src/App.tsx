@@ -39,7 +39,8 @@ import {
 } from './engine/skinManager';
 import { buildPresetSkin } from './engine/skinPresets';
 import { exportReplayVideo } from './engine/videoExporter';
-import { downloadOsz, searchBeatmaps } from './lib/backendless';
+import { downloadOsz, isBackendUp, searchBeatmaps } from './lib/backendless';
+import { readJsonResponse } from './lib/http';
 import { MIRRORS_UNREACHABLE_MESSAGE } from '../shared/mirrorSearch';
 import { ActivityBar } from './components/ActivityBar';
 import { LeftPanel, type OsuDroidActivityItem } from './components/LeftPanel';
@@ -905,6 +906,9 @@ export default function App() {
       setIsFetchingReplay(true);
       setReplayError(null);
       try {
+        if (!(await isBackendUp(controller.signal))) {
+          throw new Error('Replay fetching needs the app server, so it is unavailable on the static site.');
+        }
         const res = await fetch(`/api/replays/fetch?input=${encodeURIComponent(trimmed)}`, {
           signal: controller.signal,
         });
@@ -1001,6 +1005,9 @@ export default function App() {
       setIsLoadingApi(true);
       setApiError(null);
       try {
+        if (!(await isBackendUp())) {
+          throw new Error('The osu!droid API needs the app server, so it is unavailable on the static site.');
+        }
         const isUid = /^\d{1,12}$/.test(q);
         const paramKey = isUid ? 'uid' : 'username';
         const qs = new URLSearchParams({ [paramKey]: q }).toString();
@@ -1061,8 +1068,14 @@ export default function App() {
     setIsLoadingApi(true);
     setApiError(null);
     try {
+      if (!(await isBackendUp())) {
+        throw new Error('The osu!droid API needs the app server, so it is unavailable on the static site.');
+      }
       const res = await fetch(`/api/osudroid/leaderboard?hash=${encodeURIComponent(hash)}&type=score`);
-      const data = (await res.json()) as { scores?: OsuDroidApiScore[]; error?: string };
+      const data = await readJsonResponse<{ scores?: OsuDroidApiScore[]; error?: string }>(
+        res,
+        'The osu!droid leaderboard',
+      );
       if (!res.ok) throw new Error(data.error || 'Failed to load the leaderboard.');
       setApiScores(Array.isArray(data.scores) ? data.scores : []);
     } catch (err) {
@@ -1076,8 +1089,14 @@ export default function App() {
     setIsLoadingApi(true);
     setApiError(null);
     try {
+      if (!(await isBackendUp())) {
+        throw new Error('The osu!droid API needs the app server, so it is unavailable on the static site.');
+      }
       const res = await fetch('/api/osudroid/activity');
-      const data = (await res.json()) as { items?: OsuDroidActivityItem[]; error?: string };
+      const data = await readJsonResponse<{ items?: OsuDroidActivityItem[]; error?: string }>(
+        res,
+        'The osu!droid activity feed',
+      );
       if (!res.ok) throw new Error(data.error || 'Failed to load the activity feed.');
       setApiActivity(Array.isArray(data.items) ? data.items : []);
     } catch (err) {
