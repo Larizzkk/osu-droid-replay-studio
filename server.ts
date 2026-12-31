@@ -13,6 +13,12 @@ import {
   type NormalizedBeatmapDiff,
   type NormalizedBeatmapSet,
 } from './shared/mirrorSearch.ts';
+import {
+  isAllowedSkinCdnUrl,
+  normalizeOrdrCatalog,
+  queryOrdrCatalog,
+  type OrdrSkinEntry,
+} from './shared/ordrCatalog.ts';
 
 dotenv.config();
 
@@ -2323,21 +2329,6 @@ app.get('/api/assets/osudroid/file', async (req, res) => {
 
 // ================= Skin Library API Proxy (o!rdr + osudroid/Skin-Website) =================
 
-interface OrdrSkinEntry {
-  id: number;
-  slug: string;
-  name: string;
-  author: string;
-  version: string;
-  timesUsed: number;
-  hasCursorMiddle: boolean;
-  modified: boolean;
-  sourceUrl: string;
-  lowResPreviewUrl: string;
-  gridPreviewUrl: string;
-  highResPreviewUrl: string;
-}
-
 interface OrdrCatalogCache {
   items: OrdrSkinEntry[];
   bySlug: Map<string, OrdrSkinEntry>;
@@ -2352,16 +2343,6 @@ function isSafeHttpsUrl(raw: unknown): raw is string {
   try {
     const u = new URL(raw);
     return u.protocol === 'https:' || u.protocol === 'http:';
-  } catch {
-    return false;
-  }
-}
-
-function isAllowedSkinCdnUrl(raw: unknown): raw is string {
-  if (typeof raw !== 'string' || !raw.trim()) return false;
-  try {
-    const u = new URL(raw);
-    return u.protocol === 'https:' && u.hostname === 'dl.issou.best' && u.pathname.startsWith('/ordr/');
   } catch {
     return false;
   }
@@ -2398,36 +2379,9 @@ async function getOrdrSkinCatalog(forceRefresh = false): Promise<OrdrCatalogCach
   if (!r.ok) {
     throw new Error(`o!rdr API HTTP ${r.status}`);
   }
-  const json = (await r.json()) as { skins?: unknown[] };
-  const rawList = Array.isArray(json.skins) ? json.skins : [];
-  const items: OrdrSkinEntry[] = [];
-  const bySlug = new Map<string, OrdrSkinEntry>();
-
-  for (const raw of rawList) {
-    if (!raw || typeof raw !== 'object') continue;
-    const o = raw as Record<string, unknown>;
-    const slug = typeof o.skin === 'string' ? o.skin.trim() : '';
-    if (!slug || slug.length > 140 || !/^[a-zA-Z0-9._\-()+\s]+$/.test(slug)) continue;
-    if (!isAllowedSkinCdnUrl(o.url)) continue;
-    const entry: OrdrSkinEntry = {
-      id: Math.trunc(finiteNum(o.id, 0)),
-      slug,
-      name: pickCleanStr(o.presentationName, slug) || slug,
-      author: pickCleanStr(o.author) || '-',
-      version: pickCleanStr(o.version) || 'Normal',
-      timesUsed: Math.max(0, Math.trunc(finiteNum(o.timesUsed, 0))),
-      hasCursorMiddle: Boolean(o.hasCursorMiddle),
-      modified: Boolean(o.modified),
-      sourceUrl: o.url,
-      lowResPreviewUrl: isAllowedSkinCdnUrl(o.lowResPreview) ? o.lowResPreview : '',
-      gridPreviewUrl: isAllowedSkinCdnUrl(o.gridPreview) ? o.gridPreview : '',
-      highResPreviewUrl: isAllowedSkinCdnUrl(o.highResPreview) ? o.highResPreview : '',
-    };
-    if (!bySlug.has(slug)) {
-      bySlug.set(slug, entry);
-      items.push(entry);
-    }
-  }
+  const json = (await r.json()) as unknown;
+  const items = normalizeOrdrCatalog(json);
+  const bySlug = new Map<string, OrdrSkinEntry>(items.map((entry) => [entry.slug, entry]));
 
   ordrCatalogCache = {
     items,
@@ -2438,36 +2392,15 @@ async function getOrdrSkinCatalog(forceRefresh = false): Promise<OrdrCatalogCach
 }
 
 app.get('/api/skins/library', async (req, res) => {
-  const q = String(req.query.q ?? '').trim().toLowerCase().slice(0, 80);
-  const sort = String(req.query.sort ?? 'popular').trim().toLowerCase();
-  const page = Math.max(1, Math.min(100, Math.trunc(Number(req.query.page ?? 1) || 1)));
-  const pageSize = Math.max(6, Math.min(48, Math.trunc(Number(req.query.pageSize ?? 18) || 18)));
-
   try {
     const catalog = await getOrdrSkinCatalog();
-    let list = catalog.items;
-    if (q) {
-      const tokens = q.split(/\s+/).filter(Boolean);
-      list = list.filter((s) => {
-        const hay = `${s.name} ${s.slug} ${s.author}`.toLowerCase();
-        return tokens.every((t) => hay.includes(t));
-      });
-    }
-
-    const sorted = [...list];
-    if (sort === 'name') {
-      sorted.sort((a, b) => a.name.localeCompare(b.name, 'en'));
-    } else if (sort === 'newest') {
-      sorted.sort((a, b) => b.id - a.id);
-    } else {
-      sorted.sort((a, b) => b.timesUsed - a.timesUsed);
-    }
-
-    const total = sorted.length;
-    const totalPages = Math.max(1, Math.ceil(total / pageSize));
-    const safePage = Math.min(page, totalPages);
-    const start = (safePage - 1) * pageSize;
-    const pageItems = sorted.slice(start, start + pageSize).map((s) => ({
+    const result = queryOrdrCatalog(catalog.items, {
+      q: String(req.query.q ?? ''),
+      sort: String(req.query.sort ?? ''),
+      page: Number(req.query.page ?? 1),
+      pageSize: Number(req.query.pageSize ?? 18),
+    });
+    const pageItems = result.items.map((s) => ({
       id: s.id,
       slug: s.slug,
       name: s.name,
@@ -2483,11 +2416,11 @@ app.get('/api/skins/library', async (req, res) => {
 
     res.json({
       source: 'ordr',
-      total,
+      total: result.total,
       catalogTotal: catalog.items.length,
-      page: safePage,
-      pageSize,
-      totalPages,
+      page: result.page,
+      pageSize: result.pageSize,
+      totalPages: result.totalPages,
       items: pageItems,
     });
   } catch (err) {
@@ -2497,7 +2430,7 @@ app.get('/api/skins/library', async (req, res) => {
       total: 0,
       catalogTotal: 0,
       page: 1,
-      pageSize,
+      pageSize: 18,
       totalPages: 1,
     });
   }
