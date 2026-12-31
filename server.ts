@@ -1499,7 +1499,7 @@ function buildBotRenderSettings(body: Record<string, unknown>): Record<string, u
     'showLeaderboard', 'showStrainOverlay', 'showFollowPoints', 'showHitBursts', 'snakingSliders',
     'backgroundBlur', 'parallaxEnabled', 'trianglesEnabled', 'kiaiFlash', 'kiaiParticles',
     'hitCirclePulse', 'shaderEffects', 'cursorSquashStretch', 'cursorDirectionalBlur', 'cursorRipple',
-    'automaticCursorSizing', 'useReplay', 'exportIncludeAudio',
+    'automaticCursorSizing', 'linearChoppyLongObjects', 'resolve2BObjects', 'useReplay', 'exportIncludeAudio',
   ] as const;
   for (const k of boolKeys) {
     if (typeof src[k] === 'boolean') out[k] = src[k];
@@ -1511,6 +1511,7 @@ function buildBotRenderSettings(body: Record<string, unknown>): Record<string, u
     ['playfieldVerticalPos', 0, 1],
     ['cursorSize', 0.5, 2.0],
     ['cursorTrailLength', 0, 40],
+    ['autoSpinnerRadius', 20, 185],
     ['parallaxStrength', 0, 1],
     ['triangleDensity', 0.25, 2.5],
     ['triangleScale', 0.4, 2.2],
@@ -1524,7 +1525,12 @@ function buildBotRenderSettings(body: Record<string, unknown>): Record<string, u
   ];
   for (const [k, min, max] of numericBounds) {
     const v = clampFinite(src[k], min, max);
-    if (v !== undefined) out[k] = k === 'cursorTrailLength' || k === 'exportBitrateMbps' ? Math.round(v) : v;
+    if (v !== undefined) {
+      out[k] =
+        k === 'cursorTrailLength' || k === 'exportBitrateMbps' || k === 'autoSpinnerRadius'
+          ? Math.round(v)
+          : v;
+    }
   }
 
   if (typeof src.mandalaMirrors === 'number' && Number.isFinite(src.mandalaMirrors)) {
@@ -1535,6 +1541,26 @@ function buildBotRenderSettings(body: Record<string, unknown>): Record<string, u
   if (src.spinnerStyle === 'modern' || src.spinnerStyle === 'classic') out.spinnerStyle = src.spinnerStyle;
   if (typeof src.autoPlayStyle === 'string' && VALID_AUTO_PLAY_STYLES.has(src.autoPlayStyle)) {
     out.autoPlayStyle = src.autoPlayStyle;
+  }
+  if (src.autoSliderDance === 'off' || src.autoSliderDance === 'on' || src.autoSliderDance === 'random') {
+    out.autoSliderDance = src.autoSliderDance;
+  }
+  if (
+    src.autoSpinnerMover === 'circle' ||
+    src.autoSpinnerMover === 'heart' ||
+    src.autoSpinnerMover === 'triangle' ||
+    src.autoSpinnerMover === 'square' ||
+    src.autoSpinnerMover === 'cube'
+  ) {
+    out.autoSpinnerMover = src.autoSpinnerMover;
+  }
+  if (
+    src.autoBreakStyle === 'center' ||
+    src.autoBreakStyle === 'idle' ||
+    src.autoBreakStyle === 'wait' ||
+    src.autoBreakStyle === 'mover'
+  ) {
+    out.autoBreakStyle = src.autoBreakStyle;
   }
   if (src.breakOverlayStyle === 'lazer' || src.breakOverlayStyle === 'classic') {
     out.breakOverlayStyle = src.breakOverlayStyle;

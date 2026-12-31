@@ -6,7 +6,9 @@ import {
   type SampledReplayPointer,
   type SampledTrailStroke,
 } from './replayParser';
+import type { DanceConfigOptions } from './danserMovers';
 import type {
+  AutoPlayStyle,
   BattleMode,
   BattlePlayerEntry,
   BattleSettings,
@@ -573,6 +575,8 @@ export class DanserBattleEngine {
     hardRock: boolean,
     activeBreak: { start: number; end: number; length: number } | null,
     didSeek: boolean,
+    danceStyle: AutoPlayStyle = 'spline',
+    danceOpts?: Partial<DanceConfigOptions>,
   ): void {
     if (!this.map || this.players.length === 0) return;
 
@@ -742,10 +746,12 @@ export class DanserBattleEngine {
           p.k2Pressed = false;
         }
       } else {
-        const auto = sampleAutoCursor(hitObjects, timeMs, hardRock, 'spline', {
+        const auto = sampleAutoCursor(hitObjects, timeMs, hardRock, danceStyle, {
           preempt: this.diff?.preempt ?? 600,
           speed: this.diff?.speedMultiplier ?? 1,
           circleRadius: this.diff?.circleRadius ?? 32,
+          breaks: this.map.breaks,
+          ...danceOpts,
         });
         p.cursorX = auto.x;
         p.cursorY = auto.y;

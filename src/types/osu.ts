@@ -252,6 +252,10 @@ export type AutoPlayStyle =
   | 'exgon'
   | 'pippi';
 
+export type SpinnerMoverStyle = 'circle' | 'heart' | 'triangle' | 'square' | 'cube';
+export type SliderDanceMode = 'off' | 'on' | 'random';
+export type BreakMovementStyle = 'center' | 'idle' | 'wait' | 'mover';
+
 export interface ReplayCursorFrame {
   time: number; // ms
   x: number; // osu! playfield 0..512
@@ -443,6 +447,12 @@ export interface RenderSettings {
   cursorRipple?: boolean;
   automaticCursorSizing?: boolean;
   autoPlayStyle?: AutoPlayStyle;
+  autoSliderDance?: SliderDanceMode; // danser-go SliderDance / RandomSliderDance
+  autoSpinnerMover?: SpinnerMoverStyle; // danser-go spinners (circle/heart/triangle/square/cube)
+  autoSpinnerRadius?: number; // danser-go Spinners[].Radius (default 100)
+  autoBreakStyle?: BreakMovementStyle; // danser-go break-time cursor behavior
+  linearChoppyLongObjects?: boolean; // danser-go Linear.ChoppyLongObjects (60Hz slider/spinner stepping)
+  resolve2BObjects?: boolean; // danser-go Solve2B overlapping sliders & sub-spinners
   mandalaMirrors?: number; // 0..8
   breakOverlayStyle?: 'lazer' | 'classic';
   musicVolume: number; // 0..1
