@@ -199,6 +199,21 @@ const MIME_BY_EXT: Record<string, string> = {
 
 const app = express();
 app.disable('x-powered-by');
+
+// The static GitHub Pages build calls this API from a different origin.
+// Expose * so the client can read X-Score-Server, X-Score-Meta and X-Filename.
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Expose-Headers', '*');
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', req.get('access-control-request-headers') || '*');
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
 const defaultJsonParser = express.json({ limit: '1mb' });
 app.use((req, res, next) => {
   if (req.path === '/api/bot/upload' || /^\/api\/bot\/job\/[^/]+\/result$/.test(req.path)) {
