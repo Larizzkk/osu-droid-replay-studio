@@ -1,5 +1,10 @@
 # osu!droid Replay Studio
 
+[![Discord server](https://img.shields.io/badge/Discord-server-5865F2?logo=discord&logoColor=white)](https://discord.gg/NeKQmXAme6)
+[![Telegram bot](https://img.shields.io/badge/Telegram-@odrendererBot-26A5E4?logo=telegram&logoColor=white)](https://t.me/odrendererBot)
+[![Discord bot](https://img.shields.io/badge/Discord%20Bot-Add%20bot-5865F2?logo=discord&logoColor=white)](https://discord.com/oauth2/authorize?client_id=1522871667754536960)
+[![YouTube](https://img.shields.io/badge/YouTube-@AltPippiBot-FF0000?logo=youtube&logoColor=white)](https://www.youtube.com/@AltPippiBot)
+
 A web app that plays back osu!droid replays and exports them as video. It parses the replay, resolves the beatmap behind it, draws the play the way the osu!droid client does, and encodes the result to MP4 or WebM. Rendering runs on a canvas in the browser; the bundled Express server handles beatmap search, osu!droid API proxies, and asset downloads.
 
 Live demo: https://larizzkk.github.io/osu-droid-replay-studio/
