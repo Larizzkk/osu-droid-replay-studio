@@ -751,11 +751,11 @@ function drawExtraHud(c: OrdRenderContext): void {
     for (let i = settings.mods.length - 1; i >= 0; i--) {
       const m = settings.mods[i];
       const icon = c.getModIcon(m);
-      if (icon) {
-        const iw = icon instanceof HTMLImageElement ? icon.naturalWidth : icon.width;
-        const ih = icon instanceof HTMLImageElement ? icon.naturalHeight : icon.height;
+      const iw = icon ? (icon instanceof HTMLImageElement ? icon.naturalWidth : icon.width) : 0;
+      const ih = icon ? (icon instanceof HTMLImageElement ? icon.naturalHeight : icon.height) : 0;
+      if (icon && iw > 0 && ih > 0) {
         const drawH = 36;
-        const drawW = iw > 0 && ih > 0 ? Math.round((iw / ih) * drawH) : 44;
+        const drawW = Math.round((iw / ih) * drawH);
         mx -= drawW + 4;
         ctx.drawImage(icon, mx + 4, 130, drawW, drawH);
       } else {

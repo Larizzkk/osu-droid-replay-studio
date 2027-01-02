@@ -302,7 +302,15 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
     });
   };
 
+  const isReplayModsLocked = Boolean(
+    settings.useReplay && props.replay && props.replay.frames.length > 0,
+  );
+  const activeMods: ModKey[] = isReplayModsLocked && props.replay ? props.replay.mods : settings.mods;
+  const modCfg: ModSettingsConfig =
+    isReplayModsLocked && props.replay ? (props.replay.modSettings ?? {}) : (settings.modSettings ?? {});
+
   const toggleMod = (mod: ModKey) => {
+    if (isReplayModsLocked) return;
     const next = new Set(settings.mods);
     if (next.has(mod)) {
       next.delete(mod);
@@ -316,9 +324,9 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
     onUpdateSettings({ mods: Array.from(next) });
   };
 
-  const modCfg = settings.modSettings ?? {};
   const updateModSettings = (patch: Partial<ModSettingsConfig>) => {
-    onUpdateSettings({ modSettings: { ...modCfg, ...patch } });
+    if (isReplayModsLocked) return;
+    onUpdateSettings({ modSettings: { ...(settings.modSettings ?? {}), ...patch } });
   };
 
   const skinCfg = props.activeSkin.config;
@@ -1301,18 +1309,32 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 <h2 className="font-display text-sm font-semibold text-[#FAF4F7]">
                   Settings and mods
                 </h2>
-                {settings.mods.length > 0 && (
+                {!isReplayModsLocked && activeMods.length > 0 && (
                   <button
                     type="button"
                     onClick={() => onUpdateSettings({ mods: [] })}
                     className="text-[11px] font-mono text-[#9A8590] hover:text-[#F4A9C4] cursor-pointer"
                   >
-                    Reset ({settings.mods.length})
+                    Reset ({activeMods.length})
                   </button>
                 )}
               </div>
 
-              <div className="space-y-3">
+              {isReplayModsLocked && (
+                <div className="rounded-md border border-[#F4A9C4]/35 bg-[#F4A9C4]/10 px-2.5 py-2 text-[11px] text-[#F4D9E4] space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-[#F4A9C4]">Replay mods</span>
+                    <span className="font-mono text-[#FAF4F7]">
+                      {activeMods.length > 0 ? activeMods.join(' + ') : 'NM'}
+                    </span>
+                  </div>
+                  <div className="text-[10px] leading-snug text-[#D6BAC7]">
+                    A replay always uses its own mods. You can only change mods in Autoplay mode.
+                  </div>
+                </div>
+              )}
+
+              <div className={`space-y-3 ${isReplayModsLocked ? 'opacity-55 pointer-events-none select-none' : ''}`}>
                 {MOD_GROUPS.map((grp) => (
                   <div key={grp.title} className="space-y-1.5">
                     <div className="text-[11px] text-[#8E7F88]">
@@ -1320,17 +1342,20 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     </div>
                     <div className="grid grid-cols-5 gap-1.5">
                       {grp.items.map((m) => {
-                        const active = settings.mods.includes(m.key);
+                        const active = activeMods.includes(m.key);
                         const iconUrl = getModIconUrl(m.key);
                         return (
                           <button
                             key={m.key}
                             type="button"
-                            title={m.title}
+                            disabled={isReplayModsLocked}
+                            title={isReplayModsLocked ? `${m.title} (Autoplay only)` : m.title}
                             aria-label={m.title}
                             aria-pressed={active}
                             onClick={() => toggleMod(m.key)}
-                            className={`h-10 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+                            className={`h-10 rounded-md flex items-center justify-center transition-colors ${
+                              isReplayModsLocked ? 'cursor-not-allowed' : 'cursor-pointer'
+                            } ${
                               active
                                 ? 'bg-[#F4A9C4]/20 ring-1 ring-[#F4A9C4]'
                                 : 'bg-[#120E11] hover:bg-[#1B151A] opacity-80 hover:opacity-100'
@@ -1362,20 +1387,24 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 ))}
               </div>
 
-              {settings.mods.includes('RV6') && (
+              {activeMods.includes('RV6') && (
                 <div className="flex items-center justify-between py-1.5 text-[12px] text-[#B6A3AD]">
                   <span>Replay V6</span>
-                  <button
-                    type="button"
-                    onClick={() => toggleMod('RV6')}
-                    className="font-mono text-[#F4A9C4] hover:underline cursor-pointer"
-                  >
-                    RV6 ✕
-                  </button>
+                  {!isReplayModsLocked ? (
+                    <button
+                      type="button"
+                      onClick={() => toggleMod('RV6')}
+                      className="font-mono text-[#F4A9C4] hover:underline cursor-pointer"
+                    >
+                      RV6 ✕
+                    </button>
+                  ) : (
+                    <span className="font-mono text-[#9A8590]">from replay</span>
+                  )}
                 </div>
               )}
 
-              {settings.mods.some((m) => CONFIGURABLE_MODS.has(m)) && (
+              {!isReplayModsLocked && activeMods.some((m) => CONFIGURABLE_MODS.has(m)) && (
                 <div className="pt-3 border-t border-[#241B21] space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <button
@@ -2843,7 +2872,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   className="w-full"
                 />
                 {props.beatmap && (() => {
-                  const speed = calculateBaseTrackRate(settings.mods, settings.modSettings);
+                  const speed = calculateBaseTrackRate(activeMods, modCfg);
                   const tl = getRenderTimeline(props.beatmap, settings);
                   const totalSec = tl.totalMs / 1000 / speed;
                   const audioKbps = settings.exportIncludeAudio
@@ -3041,14 +3070,14 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 if (props.replay?.scoreId) p.set('scoreId', props.replay.scoreId);
                 if (props.activeSetId) p.set('setId', String(props.activeSetId));
                 if (props.activeBeatmapId) p.set('beatmapId', String(props.activeBeatmapId));
-                if (settings.mods.length > 0) p.set('mods', settings.mods.join(','));
-                if (settings.mods.includes('CS') && modCfg.customSpeed) {
+                if (activeMods.length > 0) p.set('mods', activeMods.join(','));
+                if (activeMods.includes('CS') && modCfg.customSpeed) {
                   p.set('customSpeed', String(modCfg.customSpeed));
                 }
-                if (settings.mods.includes('MR') && modCfg.mirrorMode) {
+                if (activeMods.includes('MR') && modCfg.mirrorMode) {
                   p.set('mirrorMode', modCfg.mirrorMode);
                 }
-                if (settings.mods.includes('DA')) {
+                if (activeMods.includes('DA')) {
                   if (typeof modCfg.daCS === 'number') p.set('daCS', String(modCfg.daCS));
                   if (typeof modCfg.daAR === 'number') p.set('daAR', String(modCfg.daAR));
                   if (typeof modCfg.daOD === 'number') p.set('daOD', String(modCfg.daOD));
@@ -3118,8 +3147,8 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   ...(props.activeSetId ? { setId: props.activeSetId } : {}),
                   ...(props.activeBeatmapId ? { beatmapId: props.activeBeatmapId } : {}),
                   preset: settings.exportQualityPreset === 'compact' ? 'telegram' : settings.exportQualityPreset,
-                  mods: settings.mods,
-                  ...(settings.mods.length > 0 ? { modSettings: modCfg } : {}),
+                  mods: activeMods,
+                  ...(activeMods.length > 0 ? { modSettings: modCfg } : {}),
                   includeIntro: settings.includeIntro,
                   includeOutro: settings.includeOutro,
                   showSliderEndCircles: settings.showSliderEndCircles,

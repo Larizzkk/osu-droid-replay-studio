@@ -21,7 +21,7 @@ import {
   unpackOsz,
   type UnpackedOsz,
 } from './engine/osuParser';
-import { OsuReplayRenderer, getRenderTimeline } from './engine/renderer';
+import { OsuReplayRenderer, getRenderTimeline, resolveEffectiveRenderSettings } from './engine/renderer';
 import { getHudPresetPatch, isValidHudPreset } from './engine/hudPresets';
 import {
   extractReplayMapHints,
@@ -362,6 +362,17 @@ export default function App() {
   }, [apiScores]);
 
   useEffect(() => {
+    const effective = resolveEffectiveRenderSettings(settingsRef.current, replay);
+    const modSpeed = calculateBaseTrackRate(effective.mods, effective.modSettings);
+    audioRef.current?.setPlaybackRate(effective.playbackRate * modSpeed);
+    if (!effective.mods.includes('MU')) {
+      audioRef.current?.setDynamicModVolume(1, 1);
+    }
+    rendererRef.current?.recomputeModState(settingsRef.current);
+    dirtyRef.current = true;
+  }, [replay, settings.useReplay]);
+
+  useEffect(() => {
     try {
       localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
     } catch {
@@ -590,15 +601,17 @@ export default function App() {
       if (patch.musicVolume !== undefined || patch.hitsoundVolume !== undefined) {
         audioRef.current?.setVolumes(next.musicVolume, next.hitsoundVolume);
       }
+      const effective = resolveEffectiveRenderSettings(next, replayRef.current);
       if (
         patch.playbackRate !== undefined ||
         patch.mods !== undefined ||
-        patch.modSettings !== undefined
+        patch.modSettings !== undefined ||
+        patch.useReplay !== undefined
       ) {
-        const modSpeed = calculateBaseTrackRate(next.mods, next.modSettings);
-        audioRef.current?.setPlaybackRate(next.playbackRate * modSpeed);
+        const modSpeed = calculateBaseTrackRate(effective.mods, effective.modSettings);
+        audioRef.current?.setPlaybackRate(effective.playbackRate * modSpeed);
       }
-      if (patch.mods !== undefined && !next.mods.includes('MU')) {
+      if ((patch.mods !== undefined || patch.useReplay !== undefined) && !effective.mods.includes('MU')) {
         audioRef.current?.setDynamicModVolume(1, 1);
       }
       if ((patch.skipIntro !== undefined || patch.includeOutro !== undefined) && beatmapRef.current) {
@@ -643,10 +656,11 @@ export default function App() {
       if (musicDur > map.metadata.duration) {
         map.metadata.duration = musicDur;
       }
-      const modSpeed = calculateBaseTrackRate(settingsRef.current.mods, settingsRef.current.modSettings);
-      audioRef.current.setVolumes(settingsRef.current.musicVolume, settingsRef.current.hitsoundVolume);
+      const effective = resolveEffectiveRenderSettings(settingsRef.current, replayRef.current);
+      const modSpeed = calculateBaseTrackRate(effective.mods, effective.modSettings);
+      audioRef.current.setVolumes(effective.musicVolume, effective.hitsoundVolume);
       audioRef.current.setDynamicModVolume(1, 1);
-      audioRef.current.setPlaybackRate(settingsRef.current.playbackRate * modSpeed);
+      audioRef.current.setPlaybackRate(effective.playbackRate * modSpeed);
     }
 
     if (autoStart) {
@@ -2731,8 +2745,14 @@ export default function App() {
     }
   }, [renderJob, beatmap, replay, botMetaVersion]);
 
+  const effectiveSettings = resolveEffectiveRenderSettings(settings, replay);
   const computedDiff = beatmap
-    ? computeDifficulty(beatmap.metadata, settings.mods, settings.circleSizeMode, settings.modSettings)
+    ? computeDifficulty(
+        beatmap.metadata,
+        effectiveSettings.mods,
+        effectiveSettings.circleSizeMode,
+        effectiveSettings.modSettings,
+      )
     : null;
   const activeTimeline = getRenderTimeline(beatmap, settings);
   const isExportActive =

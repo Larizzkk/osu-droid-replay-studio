@@ -1,7 +1,7 @@
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { AudioEngine } from './audioEngine';
 import { calculateBaseTrackRate, computeMutedModScale } from './osuParser';
-import { OsuReplayRenderer, getRenderTimeline } from './renderer';
+import { OsuReplayRenderer, getRenderTimeline, resolveEffectiveRenderSettings } from './renderer';
 import type {
   BattlePlayerEntry,
   BeatmapData,
@@ -245,7 +245,8 @@ export interface ExportOptions {
  * or WebM (MediaRecorder real-time fallback) video with mixed audio & hitsounds.
  */
 export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobState> {
-  const { map, replay, skin, settings, audioEngine, playerAvatarUrl, leaderboardScores, battlePlayers, signal, onProgress } = opts;
+  const { map, replay, skin, settings: rawSettings, audioEngine, playerAvatarUrl, leaderboardScores, battlePlayers, signal, onProgress } = opts;
+  const settings = resolveEffectiveRenderSettings(rawSettings, replay);
   const { width, height } = getExportDimensions(settings);
   const fps = settings.exportFps;
   const bitrateBps = Math.max(2_000_000, Math.min(60_000_000, settings.exportBitrateMbps * 1_000_000));
