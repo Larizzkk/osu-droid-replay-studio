@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { strFromU8, unzipSync, zipSync } from 'fflate';
 import {
   finiteNum,
   MIRRORS_UNREACHABLE_MESSAGE,
@@ -37,6 +38,7 @@ const ALLOWED_HOSTS = new Set([
   'beatconnect.io',
   'dl.sayobot.cn',
   'assets.ppy.sh',
+  'osu.ppy.sh',
   'new.osudroid.moe',
   'osudroid.moe',
   'v4rx.me',
@@ -368,7 +370,8 @@ async function lookupBeatmapInternal(params: {
   version?: string;
   creator?: string;
 }): Promise<{ result?: LookupResult; errors: string[] }> {
-  const { md5 = '', beatmapId = '', setIdRaw = '', query = '', version = '', creator = '' } = params;
+  const { beatmapId = '', setIdRaw = '', query = '', version = '', creator = '' } = params;
+  const md5 = (params.md5 ?? '').trim().toLowerCase();
   const errors: string[] = [];
 
   // 1. Exact MD5 lookup
@@ -457,6 +460,14 @@ async function lookupBeatmapInternal(params: {
         const setId = Math.trunc(finiteNum(obj.beatmapset_id ?? setObj?.id, 0));
         if (setId > 0) {
           const fullSet = await fetchFullSet(setId, c.mirror);
+          if (md5) {
+            const rawChecksum = String(obj.checksum ?? obj.md5 ?? '').trim().toLowerCase();
+            const setHasMd5 = Boolean(fullSet?.beatmaps.some((b) => (b.checksum ?? '').toLowerCase() === md5));
+            if ((rawChecksum && rawChecksum !== md5) || (!rawChecksum && !setHasMd5)) {
+              errors.push(`${c.mirror} b: checksum does not match replay md5 ${md5}`);
+              continue;
+            }
+          }
           return {
             errors,
             result: {
@@ -489,22 +500,26 @@ async function lookupBeatmapInternal(params: {
     if (Number.isInteger(parsedSetId) && parsedSetId > 0) {
       const fullSet = await fetchFullSet(parsedSetId, 'osudirect');
       if (fullSet) {
-        const score = query ? scoreSetCandidate(fullSet, query, version, creator, md5) : 50;
-        if (!query || score >= 25) {
-          const normVer = version.toLowerCase().replace(/[^a-z0-9а-яё]+/gi, '');
-          const matchedDiff = version
-            ? fullSet.beatmaps.find((b) => b.version.toLowerCase() === version.toLowerCase()) ??
-              (normVer ? fullSet.beatmaps.find((b) => b.version.toLowerCase().replace(/[^a-z0-9а-яё]+/gi, '') === normVer) : undefined)
-            : undefined;
-          return {
-            errors,
-            result: {
-              beatmapset: fullSet,
-              beatmapId: matchedDiff?.id,
-              matchedBy: 'setId',
-              source: fullSet.source,
-            },
-          };
+        if (md5 && !fullSet.beatmaps.some((b) => (b.checksum ?? '').toLowerCase() === md5)) {
+          errors.push(`setId ${parsedSetId}: no difficulty matches replay md5 ${md5}`);
+        } else {
+          const score = query ? scoreSetCandidate(fullSet, query, version, creator, md5) : 50;
+          if (!query || score >= 25) {
+            const normVer = version.toLowerCase().replace(/[^a-z0-9\u0400-\u04ff]+/gi, '');
+            const matchedDiff = version
+              ? fullSet.beatmaps.find((b) => b.version.toLowerCase() === version.toLowerCase()) ??
+                (normVer ? fullSet.beatmaps.find((b) => b.version.toLowerCase().replace(/[^a-z0-9\u0400-\u04ff]+/gi, '') === normVer) : undefined)
+              : undefined;
+            return {
+              errors,
+              result: {
+                beatmapset: fullSet,
+                beatmapId: matchedDiff?.id,
+                matchedBy: 'setId',
+                source: fullSet.source,
+              },
+            };
+          }
         }
       }
     }
@@ -559,6 +574,7 @@ async function lookupBeatmapInternal(params: {
             if (!raw || typeof raw !== 'object') continue;
             const set = normalizeMirrorSet(raw as Record<string, unknown>, c.mirror);
             if (!set) continue;
+            if (md5 && !set.beatmaps.some((b) => (b.checksum ?? '').toLowerCase() === md5)) continue;
             const s = scoreSetCandidate(set, normalizedQ, version, creator, md5);
             if (s > bestScore) {
               bestScore = s;
@@ -574,21 +590,26 @@ async function lookupBeatmapInternal(params: {
     }
 
     if (bestSet && bestScore >= 30) {
-      const normVer = version.toLowerCase().replace(/[^a-z0-9а-яё]+/gi, '');
-      const matchedDiff: NormalizedBeatmapDiff | undefined =
-        (md5 ? bestSet.beatmaps.find((b) => b.checksum?.toLowerCase() === md5) : undefined) ??
-        (version ? bestSet.beatmaps.find((b) => b.version.toLowerCase() === version.toLowerCase()) : undefined) ??
-        (normVer ? bestSet.beatmaps.find((b) => b.version.toLowerCase().replace(/[^a-z0-9а-яё]+/gi, '') === normVer) : undefined) ??
-        (version ? bestSet.beatmaps.find((b) => b.version.toLowerCase().includes(version.toLowerCase())) : undefined);
-      return {
-        errors,
-        result: {
-          beatmapset: bestSet,
-          beatmapId: matchedDiff ? matchedDiff.id : undefined,
-          matchedBy: md5 && matchedDiff?.checksum?.toLowerCase() === md5 ? 'md5' : 'search',
-          source: bestSet.source,
-        },
-      };
+      const normVer = version.toLowerCase().replace(/[^a-z0-9\u0400-\u04ff]+/gi, '');
+      const exactMd5Diff = md5 ? bestSet.beatmaps.find((b) => (b.checksum ?? '').toLowerCase() === md5) : undefined;
+      if (md5 && !exactMd5Diff) {
+        errors.push(`search: set ${bestSet.id} has no difficulty matching replay md5 ${md5}`);
+      } else {
+        const matchedDiff: NormalizedBeatmapDiff | undefined =
+          exactMd5Diff ??
+          (version ? bestSet.beatmaps.find((b) => b.version.toLowerCase() === version.toLowerCase()) : undefined) ??
+          (normVer ? bestSet.beatmaps.find((b) => b.version.toLowerCase().replace(/[^a-z0-9\u0400-\u04ff]+/gi, '') === normVer) : undefined) ??
+          (version ? bestSet.beatmaps.find((b) => b.version.toLowerCase().includes(version.toLowerCase())) : undefined);
+        return {
+          errors,
+          result: {
+            beatmapset: bestSet,
+            beatmapId: matchedDiff ? matchedDiff.id : undefined,
+            matchedBy: md5 && matchedDiff?.checksum?.toLowerCase() === md5 ? 'md5' : 'search',
+            source: bestSet.source,
+          },
+        };
+      }
     }
   }
 
@@ -634,14 +655,160 @@ app.get('/api/maps/lookup', async (req, res) => {
     return;
   }
 
-  res.status(404).json({ error: 'Beatmap not found on the mirrors by MD5, ID, or name.', errors });
+  res.status(404).json({
+    error: md5
+      ? `Beatmap with replay MD5 ${md5.slice(0, 8)}... was not found on the mirrors. Download stopped so a different map version is not substituted.`
+      : 'Beatmap not found on the mirrors by MD5, ID, or name.',
+    errors,
+  });
 });
+
+function md5HexOf(data: Uint8Array): string {
+  return crypto.createHash('md5').update(data).digest('hex');
+}
+
+function osuRawFromEntry(data: Uint8Array): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const text = strFromU8(data).replace(/\r/g, '');
+  for (const line of text.split('\n')) {
+    const match = line.match(/^(Artist|Title|Creator|Version):\s*(.*)$/);
+    if (match) headers[match[1].toLowerCase()] = match[2].trim();
+  }
+  return headers;
+}
+
+function oszOsuMd5s(buffer: Buffer): string[] {
+  try {
+    const entries = unzipSync(new Uint8Array(buffer));
+    return Object.entries(entries)
+      .filter(([name]) => name.toLowerCase().endsWith('.osu'))
+      .map(([, data]) => md5HexOf(data));
+  } catch {
+    return [];
+  }
+}
+
+function patchOszWithExactOsu(buffer: Buffer, exactOsu: Buffer): Buffer | null {
+  let entries: Record<string, Uint8Array>;
+  try {
+    entries = unzipSync(new Uint8Array(buffer));
+  } catch {
+    return null;
+  }
+  const exactHeaders = osuRawFromEntry(new Uint8Array(exactOsu));
+  const exactVersion = (exactHeaders.version ?? '').trim().toLowerCase();
+  const exactCreator = (exactHeaders.creator ?? '').trim().toLowerCase();
+  const keysToRemove: string[] = [];
+  let targetName = '';
+  for (const [name, data] of Object.entries(entries)) {
+    if (!name.toLowerCase().endsWith('.osu')) continue;
+    const headers = osuRawFromEntry(data);
+    const version = (headers.version ?? '').trim().toLowerCase();
+    const creator = (headers.creator ?? '').trim().toLowerCase();
+    const sameDiff =
+      Boolean(exactVersion) &&
+      version === exactVersion &&
+      (!exactCreator || !creator || creator === exactCreator);
+    if (sameDiff) {
+      if (!targetName) targetName = name;
+      keysToRemove.push(name);
+    }
+  }
+  for (const key of keysToRemove) delete entries[key];
+  if (!targetName) {
+    const artist = exactHeaders.artist || 'Unknown';
+    const title = exactHeaders.title || 'Beatmap';
+    const creator = exactHeaders.creator || 'mapper';
+    const version = exactHeaders.version || 'Normal';
+    targetName =
+      `${artist} - ${title} (${creator}) [${version}].osu`
+        .replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_')
+        .replace(/^[ .]+|[ .]+$/g, '') || 'beatmap.osu';
+  }
+  entries[targetName] = new Uint8Array(exactOsu);
+  try {
+    return Buffer.from(zipSync(entries, { level: 6 }));
+  } catch {
+    return null;
+  }
+}
+
+async function resolveBeatmapIdForMd5(md5: string): Promise<number> {
+  const urls = [
+    `https://osu.direct/api/v2/md5/${md5}`,
+    `https://catboy.best/api/v2/md5/${md5}`,
+    `https://v4rx.me/api/beatmap?md5=${md5}`,
+  ];
+  for (const url of urls) {
+    try {
+      const response = await safeFetch(url, { timeoutMs: 8_000 });
+      if (!response.ok) continue;
+      const raw = (await response.json()) as Record<string, unknown>;
+      const obj =
+        raw && typeof raw.data === 'object' && raw.data && !Array.isArray(raw.data)
+          ? (raw.data as Record<string, unknown>)
+          : raw;
+      const id = Math.trunc(finiteNum(obj.id ?? obj.BeatmapID ?? obj.beatmap_id, 0));
+      if (id > 0) return id;
+    } catch {
+      // try the next mirror
+    }
+  }
+  return 0;
+}
+
+async function fetchExactOsuByMd5(md5: string, beatmapId?: string): Promise<Buffer | null> {
+  let bid = /^\d{1,12}$/.test(beatmapId ?? '') ? Number(beatmapId) : 0;
+  if (!bid) bid = await resolveBeatmapIdForMd5(md5);
+  if (!bid) return null;
+  const urls = [
+    `https://osu.ppy.sh/osu/${bid}`,
+    `https://catboy.best/osu/${bid}`,
+    `https://osu.direct/api/osu/${bid}`,
+  ];
+  for (const url of urls) {
+    try {
+      const response = await safeFetch(url, { timeoutMs: 15_000 });
+      if (!response.ok) continue;
+      const raw = await readBoundedBuffer(response, 5 * 1024 * 1024);
+      if (raw.byteLength >= 32 && md5HexOf(raw) === md5 && raw.subarray(0, 80).includes(Buffer.from('osu file format'))) {
+        return raw;
+      }
+    } catch {
+      // try the next mirror
+    }
+  }
+  return null;
+}
+
+async function ensureOszMatchesMd5(
+  buffer: Buffer,
+  expectedMd5: string,
+  beatmapId?: string,
+): Promise<{ data: Buffer; patched: boolean } | null> {
+  if (oszOsuMd5s(buffer).includes(expectedMd5)) return { data: buffer, patched: false };
+  const exact = await fetchExactOsuByMd5(expectedMd5, beatmapId);
+  if (!exact) return null;
+  const patched = patchOszWithExactOsu(buffer, exact);
+  if (!patched || !oszOsuMd5s(patched).includes(expectedMd5)) return null;
+  return { data: patched, patched: true };
+}
 
 app.get('/api/maps/download/:setId', async (req, res) => {
   const setId = req.params.setId.trim();
   const noVideo = req.query.noVideo !== 'false';
+  const expectedMd5 = String(req.query.md5 ?? '').trim().toLowerCase();
+  const beatmapId = String(req.query.beatmapId ?? '').trim();
   if (!/^\d{1,12}$/.test(setId)) {
     res.status(400).json({ error: 'Invalid beatmapset ID.' });
+    return;
+  }
+  if (expectedMd5 && !/^[a-f0-9]{32}$/.test(expectedMd5)) {
+    res.status(400).json({ error: 'Invalid beatmap MD5 hash.' });
+    return;
+  }
+  if (beatmapId && !/^\d{1,12}$/.test(beatmapId)) {
+    res.status(400).json({ error: 'Invalid beatmap ID.' });
     return;
   }
 
@@ -691,10 +858,28 @@ app.get('/api/maps/download/:setId', async (req, res) => {
         errors.push(`${item.mirror}: truncated or invalid zip central directory`);
         continue;
       }
+      let outBuffer = buffer;
+      let patched = false;
+      if (expectedMd5) {
+        const ensured = await ensureOszMatchesMd5(buffer, expectedMd5, beatmapId || undefined);
+        if (!ensured) {
+          const found = oszOsuMd5s(buffer);
+          errors.push(
+            `${item.mirror}: archive has no .osu with md5 ${expectedMd5.slice(0, 8)}... (found: ${
+              found.map((m) => m.slice(0, 8) + '...').join(', ') || 'none'
+            })`,
+          );
+          continue;
+        }
+        outBuffer = ensured.data;
+        patched = ensured.patched;
+      }
       res.setHeader('Content-Type', 'application/x-osu-beatmap-archive');
       res.setHeader('X-Mirror-Source', item.mirror);
-      res.setHeader('Content-Length', String(buffer.byteLength));
-      res.send(buffer);
+      if (expectedMd5) res.setHeader('X-Osu-Md5-Verified', '1');
+      if (patched) res.setHeader('X-Osu-Md5-Patched', '1');
+      res.setHeader('Content-Length', String(outBuffer.byteLength));
+      res.send(outBuffer);
       return;
     } catch (err) {
       errors.push(`${item.mirror}: ${err instanceof Error ? err.message : 'failed'}`);
@@ -702,7 +887,9 @@ app.get('/api/maps/download/:setId', async (req, res) => {
   }
 
   res.status(502).json({
-    error: 'Could not download the .osz archive from any mirror.',
+    error: expectedMd5
+      ? `The map archive has no .osu with the replay MD5 ${expectedMd5.slice(0, 8)}... Download stopped so a different map version is not substituted.`
+      : 'Could not download the .osz archive from any mirror.',
     errors,
   });
 });
