@@ -65,6 +65,40 @@ Copy `.env.example` to `.env` and adjust:
 
 The workflow sets `BASE_PATH=/osu-droid-replay-studio/` so Vite emits correct asset URLs for the project page. Update it if the repository is renamed.
 
+## GitHub Actions render worker
+
+`.github/workflows/render-worker.yml` turns GitHub-hosted `ubuntu-latest` runners into extra workers for the render hub at https://replay.148.116.66.138.nip.io/render-hub. The workflow only runs on manual `workflow_dispatch`. Each run downloads the current `worker-bundle.tar.gz` from the hub (`worker.py` plus `droid-dist`, so workers get the latest DroidRender), installs Python 3.12, `aiohttp`, Playwright Chromium and `ffmpeg`, and starts `python worker.py`.
+
+### Secrets
+
+Create both repository secrets in GitHub under **Settings > Secrets and variables > Actions > New repository secret**:
+
+| Secret | Value |
+| --- | --- |
+| `RENDER_HUB_URL` | `https://replay.148.116.66.138.nip.io/render-hub` |
+| `RENDER_HUB_TOKEN` | The same token the existing hub workers use (stored on the hub VM). |
+
+The workflow only reads these secrets at run time. Never commit the token to the repository.
+
+### Running the workflow
+
+1. Open the repository on GitHub, go to **Actions** and select **Render hub worker** in the left sidebar.
+2. Click **Run workflow** and choose the inputs:
+   - `workers` (1-4, default `1`): number of separate runners. Each runner is its own matrix job with id `gh-<run_id>-<worker>`; with `workers=1` exactly one runner starts.
+   - `slots` (1-4, default `2`): parallel render slots per runner. The hub shows the slots as `gh-<run_id>-<worker>-s1`, `-s2`, and so on.
+   - `max_minutes` (5-340, default `330`): how long the worker runs before stopping gracefully. The job timeout is 355 minutes, safely below the GitHub-hosted runner limit of 6 hours.
+3. Check the hub health endpoint to see the connected workers: https://replay.148.116.66.138.nip.io/render-hub/health.
+
+Runs are serialized by a `concurrency` group (`cancel-in-progress: false`), so a second manual run queues until the current one finishes. To change the pool size, stop the running workflow and start one run with the desired `workers` and `slots`.
+
+### Limits
+
+- Public repository: standard GitHub-hosted runners are free and have no minutes quota, but every job is killed after 6 hours. One run starts `workers` jobs (at most 4), each with up to 4 slots, so at most 16 renders in parallel.
+- Private repository: GitHub Free includes about 2000 minutes per month on `ubuntu-latest`, and `workers` jobs running for hours use that quota quickly. Free also allows at most 20 concurrent jobs.
+- Every run downloads a fresh worker bundle from the hub, so updates to DroidRender or `worker.py` reach GitHub Actions workers automatically.
+
+Do not commit the hub token, and keep the repository public unless you really need it private: a private repository turns the free runner hours into a limited monthly quota.
+
 ## Project layout
 
 ```
