@@ -1613,7 +1613,24 @@ const VALID_AD_STYLES = new Set([
   'BounceIn', 'BounceOut', 'BounceInOut',
 ]);
 
-const VALID_AUTO_PLAY_STYLES = new Set(['linear', 'flower', 'circular', 'axis', 'momentum', 'pippi']);
+const VALID_AUTO_PLAY_STYLES = new Set([
+  'spline', 'flower', 'momentum', 'bezier', 'circular',
+  'linear', 'axis', 'aggressive', 'exgon', 'pippi',
+]);
+
+const VALID_HUD_PRESETS = new Set([
+  'osudroid', 'osudroid-full',
+  'tosu-btmc', 'tosu-luscent', 'tosu-anon', 'tosu-comfortaa', 'tosu-modern',
+  'tosu-simple', 'tosu-compact', 'tosu-souei', 'tosu-evos', 'tosu-simplistic',
+  'tosu-minimal', 'tosu-osulike', 'tosu-nekomimi', 'tosu-broadcast', 'tosu-glass',
+  'tosu-tokyo', 'tosu-kuro', 'tosu-paradox',
+  'dr-cpol-arms', 'dr-cpol-panels', 'dr-extra',
+  'ord-stable-plus', 'ord-showcase', 'ord-arc', 'ord-block', 'ord-hairline',
+  'ord-arcade', 'ord-riso', 'ord-visor', 'ord-facet',
+  'ord-arc-vertical', 'ord-block-vertical', 'ord-hairline-vertical', 'ord-arcade-vertical',
+  'ord-riso-vertical', 'ord-visor-vertical', 'ord-facet-vertical',
+  'off',
+]);
 
 type BotFileKind = 'replay' | 'map' | 'skin';
 
@@ -1883,6 +1900,9 @@ function sanitizeBotModSettings(raw: unknown): Record<string, unknown> | undefin
   const rnSharp = clampFinite(src.randomAngleSharpness, 1, 10);
   if (rnSharp !== undefined) out.randomAngleSharpness = rnSharp;
   if (typeof src.showFirstApproachCircle === 'boolean') out.showFirstApproachCircle = src.showFirstApproachCircle;
+  const brSpeed = clampFinite(src.brSpinSpeed, 0.02, 12.0);
+  if (brSpeed !== undefined) out.brSpinSpeed = brSpeed;
+  if (src.brDirection === 'cw' || src.brDirection === 'ccw') out.brDirection = src.brDirection;
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -1935,11 +1955,11 @@ function buildBotRenderSettings(body: Record<string, unknown>): Record<string, u
   if (modSettings) out.modSettings = modSettings;
 
   const boolKeys = [
-    'includeIntro', 'includeOutro', 'showPlayfieldBorder', 'showSliderEndCircles', 'showComboNumbers',
-    'showHud', 'showKeyOverlay', 'showHitErrorBar', 'showUrCounter', 'showPpCounter', 'showHitCounters',
+    'includeIntro', 'includeOutro', 'skipIntro', 'fadeInOut', 'showPlayfieldBorder', 'showSliderEndCircles', 'showComboNumbers',
+    'showHud', 'showKeyOverlay', 'showHitErrorBar', 'showUrCounter', 'showPpCounter', 'showTosuOverlay', 'showHitCounters',
     'showSpeedCounters', 'showColorHitErrorMeter', 'showAimErrorMeter', 'showLinearProgress',
     'showLeaderboard', 'showStrainOverlay', 'showFollowPoints', 'showHitBursts', 'snakingSliders',
-    'backgroundBlur', 'parallaxEnabled', 'trianglesEnabled', 'kiaiFlash', 'kiaiParticles',
+    'longTrailEnabled', 'backgroundBlur', 'parallaxEnabled', 'trianglesEnabled', 'kiaiFlash', 'kiaiParticles',
     'hitCirclePulse', 'shaderEffects', 'cursorSquashStretch', 'cursorDirectionalBlur', 'cursorRipple',
     'automaticCursorSizing', 'linearChoppyLongObjects', 'resolve2BObjects', 'useReplay', 'exportIncludeAudio',
   ] as const;
@@ -1953,6 +1973,8 @@ function buildBotRenderSettings(body: Record<string, unknown>): Record<string, u
     ['playfieldVerticalPos', 0, 1],
     ['cursorSize', 0.5, 2.0],
     ['cursorTrailLength', 0, 40],
+    ['longTrailLength', 256, 8192],
+    ['longTrailDensity', 0.2, 3.0],
     ['autoSpinnerRadius', 20, 185],
     ['parallaxStrength', 0, 1],
     ['triangleDensity', 0.25, 2.5],
@@ -1969,7 +1991,7 @@ function buildBotRenderSettings(body: Record<string, unknown>): Record<string, u
     const v = clampFinite(src[k], min, max);
     if (v !== undefined) {
       out[k] =
-        k === 'cursorTrailLength' || k === 'exportBitrateMbps' || k === 'autoSpinnerRadius'
+        k === 'cursorTrailLength' || k === 'longTrailLength' || k === 'exportBitrateMbps' || k === 'autoSpinnerRadius'
           ? Math.round(v)
           : v;
     }
@@ -2006,6 +2028,9 @@ function buildBotRenderSettings(body: Record<string, unknown>): Record<string, u
   }
   if (src.breakOverlayStyle === 'lazer' || src.breakOverlayStyle === 'classic') {
     out.breakOverlayStyle = src.breakOverlayStyle;
+  }
+  if (typeof src.hudPreset === 'string' && VALID_HUD_PRESETS.has(src.hudPreset.toLowerCase())) {
+    out.hudPreset = src.hudPreset.toLowerCase();
   }
 
   const allowedFps = new Set([24, 30, 48, 60, 90, 120, 144, 240]);
@@ -2057,6 +2082,7 @@ app.get('/api/bot/capabilities', (req, res) => {
     mods: Array.from(VALID_MODS),
     adStyles: Array.from(VALID_AD_STYLES),
     autoPlayStyles: Array.from(VALID_AUTO_PLAY_STYLES),
+    hudPresets: Array.from(VALID_HUD_PRESETS),
     presets: ['telegram', 'compact', 'balanced', 'high', 'ultra'],
     resolutions: [480, 720, 1080, 1440, 2160],
     fpsOptions: [24, 30, 48, 60, 90, 120, 144, 240],

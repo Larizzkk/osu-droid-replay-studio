@@ -3106,8 +3106,15 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   if (typeof modCfg.daOD === 'number') p.set('daOD', String(modCfg.daOD));
                   if (typeof modCfg.daHP === 'number') p.set('daHP', String(modCfg.daHP));
                 }
+                if (activeMods.includes('BR')) {
+                  if (typeof modCfg.brSpinSpeed === 'number') p.set('brSpinSpeed', String(modCfg.brSpinSpeed));
+                  if (modCfg.brDirection) p.set('brDirection', modCfg.brDirection);
+                }
                 if (settings.includeIntro) p.set('intro', '1');
                 if (settings.includeOutro) p.set('outro', '1');
+                if (settings.skipIntro === false) p.set('skipIntro', '0');
+                if (settings.fadeInOut === false) p.set('fadeInOut', '0');
+                if (settings.exportIncludeAudio === false) p.set('includeAudio', '0');
                 if (!settings.showSliderEndCircles) p.set('noEndCircles', '1');
                 if (!settings.showComboNumbers) p.set('noNumbers', '1');
                 const activeHudPreset = resolveHudPreset(settings);
@@ -3153,9 +3160,25 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 if (settings.backgroundBlur) p.set('blur', '1');
                 if (settings.circleSizeMode === 'standard') p.set('csMode', 'standard');
                 if (settings.spinnerStyle === 'classic') p.set('spinner', 'classic');
+                if (settings.breakOverlayStyle === 'classic') p.set('break', 'classic');
                 if (settings.exportEncoderSpeed === 'quality') p.set('encoder', 'quality');
+                if (settings.exportBitrateMode === 'constant') p.set('bitrateMode', 'constant');
+                if ((settings.exportKeyframeIntervalSec ?? 2) !== 2) {
+                  p.set('keyint', String(settings.exportKeyframeIntervalSec));
+                }
+                if ((settings.exportAudioBitrateKbps ?? 192) !== 192) {
+                  p.set('audioBitrate', String(settings.exportAudioBitrateKbps));
+                }
                 p.set('playfieldSize', settings.playfieldSize.toFixed(2));
+                if (Math.abs((settings.playfieldVerticalPos ?? 0.5) - 0.5) > 0.005) {
+                  p.set('verticalPos', (settings.playfieldVerticalPos ?? 0.5).toFixed(2));
+                }
                 p.set('dim', settings.backgroundDim.toFixed(2));
+                p.set('musicVol', settings.musicVolume.toFixed(2));
+                p.set('sfxVol', settings.hitsoundVolume.toFixed(2));
+                if (Math.abs(settings.playbackRate - 1) > 0.005) {
+                  p.set('playbackRate', settings.playbackRate.toFixed(2));
+                }
                 p.set('fps', String(settings.exportFps));
                 p.set('res', String(settings.exportHeight));
                 p.set('bitrate', String(settings.exportBitrateMbps));
@@ -3165,25 +3188,37 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 p.set('bot', '1');
                 const botDeepLink = `${origin}/?${p.toString()}`;
 
-                const preparePayload: Record<string, unknown> = {
-                  ...(props.replay?.scoreId ? { scoreId: props.replay.scoreId } : {}),
-                  ...(props.activeSetId ? { setId: props.activeSetId } : {}),
-                  ...(props.activeBeatmapId ? { beatmapId: props.activeBeatmapId } : {}),
-                  preset: settings.exportQualityPreset === 'compact' ? 'telegram' : settings.exportQualityPreset,
+                const renderConfig: Record<string, unknown> = {
+                  preset: settings.exportQualityPreset === 'compact' ? 'telegram' : settings.exportQualityPreset ?? 'balanced',
                   mods: activeMods,
                   ...(activeMods.length > 0 ? { modSettings: modCfg } : {}),
+                  circleSizeMode: settings.circleSizeMode,
+                  spinnerStyle: settings.spinnerStyle,
+                  breakOverlayStyle: settings.breakOverlayStyle ?? 'lazer',
                   includeIntro: settings.includeIntro,
                   includeOutro: settings.includeOutro,
+                  skipIntro: settings.skipIntro !== false,
+                  fadeInOut: settings.fadeInOut !== false,
+                  showPlayfieldBorder: settings.showPlayfieldBorder,
                   showSliderEndCircles: settings.showSliderEndCircles,
                   showComboNumbers: settings.showComboNumbers,
+                  showFollowPoints: settings.showFollowPoints,
+                  showHitBursts: settings.showHitBursts,
+                  snakingSliders: settings.snakingSliders,
                   showHud: activeHudPreset !== 'off',
                   hudPreset: activeHudPreset,
                   showKeyOverlay: settings.showKeyOverlay,
                   showHitErrorBar: settings.showHitErrorBar,
-                  showUrCounter: settings.showUrCounter,
-                  showPpCounter: settings.showPpCounter,
+                  showUrCounter: Boolean(settings.showUrCounter),
+                  showPpCounter: Boolean(settings.showPpCounter),
                   showTosuOverlay: Boolean(settings.showTosuOverlay),
-                  showLeaderboard: settings.showLeaderboard,
+                  showHitCounters: Boolean(settings.showHitCounters),
+                  showSpeedCounters: Boolean(settings.showSpeedCounters),
+                  showColorHitErrorMeter: Boolean(settings.showColorHitErrorMeter),
+                  showAimErrorMeter: Boolean(settings.showAimErrorMeter),
+                  showLinearProgress: Boolean(settings.showLinearProgress),
+                  showLeaderboard: Boolean(settings.showLeaderboard),
+                  showStrainOverlay: settings.showStrainOverlay,
                   autoPlayStyle: settings.autoPlayStyle ?? 'spline',
                   autoSliderDance: settings.autoSliderDance ?? 'off',
                   autoSpinnerMover: settings.autoSpinnerMover ?? 'circle',
@@ -3192,28 +3227,91 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   linearChoppyLongObjects: Boolean(settings.linearChoppyLongObjects),
                   resolve2BObjects: settings.resolve2BObjects !== false,
                   mandalaMirrors: settings.mandalaMirrors ?? 0,
+                  cursorSize: settings.cursorSize,
+                  cursorTrailLength: settings.cursorTrailLength,
                   longTrailEnabled: Boolean(settings.longTrailEnabled),
                   longTrailLength: settings.longTrailLength ?? 2048,
                   longTrailDensity: settings.longTrailDensity ?? 1.0,
-                  shaderEffects: Boolean(settings.shaderEffects),
-                  backgroundBlur: Boolean(settings.backgroundBlur),
+                  cursorSquashStretch: settings.cursorSquashStretch !== false,
+                  cursorDirectionalBlur: settings.cursorDirectionalBlur !== false,
+                  cursorRipple: settings.cursorRipple !== false,
+                  automaticCursorSizing: Boolean(settings.automaticCursorSizing),
                   backgroundDim: settings.backgroundDim,
+                  backgroundBlur: Boolean(settings.backgroundBlur),
+                  parallaxEnabled: settings.parallaxEnabled !== false,
+                  parallaxStrength: settings.parallaxStrength ?? 0.35,
+                  trianglesEnabled: settings.trianglesEnabled !== false,
+                  triangleDensity: settings.triangleDensity ?? 1.0,
+                  triangleScale: settings.triangleScale ?? 1.0,
+                  triangleSpeed: settings.triangleSpeed ?? 1.0,
+                  kiaiFlash: settings.kiaiFlash !== false,
+                  kiaiFlashBrightness: settings.kiaiFlashBrightness ?? 0.2,
+                  kiaiParticles: settings.kiaiParticles !== false,
+                  hitCirclePulse: settings.hitCirclePulse !== false,
+                  shaderEffects: Boolean(settings.shaderEffects),
+                  bloomIntensity: settings.bloomIntensity ?? 0.08,
                   playfieldSize: settings.playfieldSize,
-                  spinnerStyle: settings.spinnerStyle,
+                  playfieldVerticalPos: settings.playfieldVerticalPos ?? 0.5,
+                  musicVolume: settings.musicVolume,
+                  hitsoundVolume: settings.hitsoundVolume,
+                  playbackRate: settings.playbackRate,
+                  exportIncludeAudio: settings.exportIncludeAudio !== false,
                   exportHeight: settings.exportHeight,
                   exportFps: settings.exportFps,
                   exportBitrateMbps: settings.exportBitrateMbps,
+                  exportBitrateMode: settings.exportBitrateMode ?? 'variable',
+                  exportKeyframeIntervalSec: settings.exportKeyframeIntervalSec ?? 2,
+                  exportAudioBitrateKbps: settings.exportAudioBitrateKbps ?? 192,
                   exportFormat: settings.exportFormat,
                   exportAspect: settings.exportAspect,
                   exportEncoderSpeed: settings.exportEncoderSpeed ?? 'fast',
                 };
+
+                const preparePayload: Record<string, unknown> = {
+                  ...(props.replay?.scoreId ? { scoreId: props.replay.scoreId } : {}),
+                  ...(props.activeSetId ? { setId: props.activeSetId } : {}),
+                  ...(props.activeBeatmapId ? { beatmapId: props.activeBeatmapId } : {}),
+                  renderConfig,
+                };
                 const jsonSnippet = JSON.stringify(preparePayload, null, 2);
 
-                const telegramSnippet = `import asyncio, os, aiohttp
+                const downloadConfigJson = () => {
+                  const blob = new Blob([jsonSnippet], { type: 'application/json;charset=utf-8' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = 'osudroid-render-settings.json';
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  URL.revokeObjectURL(url);
+                };
+
+                const toPythonLiteral = (val: unknown, indent = 0): string => {
+                  const pad = ' '.repeat(indent);
+                  const nextPad = ' '.repeat(indent + 4);
+                  if (val === null || val === undefined) return 'None';
+                  if (typeof val === 'boolean') return val ? 'True' : 'False';
+                  if (typeof val === 'number' || typeof val === 'string') return JSON.stringify(val);
+                  if (Array.isArray(val)) {
+                    if (val.length === 0) return '[]';
+                    return `[${val.map((item) => toPythonLiteral(item, indent + 4)).join(', ')}]`;
+                  }
+                  const entries = Object.entries(val as Record<string, unknown>);
+                  if (entries.length === 0) return '{}';
+                  return `{\n${entries
+                    .map(([k, v]) => `${nextPad}${JSON.stringify(k)}: ${toPythonLiteral(v, indent + 4)},`)
+                    .join('\n')}\n${pad}}`;
+                };
+
+                const telegramSnippet = `import asyncio, json, os, aiohttp
 from playwright.async_api import async_playwright
 
 API = "${origin}"
 HEADERS = {"Authorization": f"Bearer {os.environ['BOT_API_TOKEN']}"} if os.getenv("BOT_API_TOKEN") else {}
+
+# Full render settings (can also be loaded from osudroid-render-settings.json)
+RENDER_CONFIG = ${toPythonLiteral(renderConfig)}
 
 async def stage_file(s: aiohttp.ClientSession, data: bytes, filename: str) -> str:
     async with s.post(f"{API}/api/bot/upload", data=data, headers={**HEADERS, "X-Filename": filename}) as r:
@@ -3222,16 +3320,10 @@ async def stage_file(s: aiohttp.ClientSession, data: bytes, filename: str) -> st
 
 async def render_osudroid(out_path: str, score_id: str | None = None, replay_bytes: bytes | None = None,
                           replay_name: str = "replay.odr", map_bytes: bytes | None = None,
-                          map_name: str = "map.osz", skin_bytes: bytes | None = None, on_progress=None):
+                          map_name: str = "map.osz", skin_bytes: bytes | None = None,
+                          config_override: dict | None = None, on_progress=None):
     async with aiohttp.ClientSession(headers=HEADERS) as s:
-        payload = {
-            "preset": "${settings.exportQualityPreset === 'compact' ? 'telegram' : settings.exportQualityPreset ?? 'balanced'}",
-            "includeIntro": ${settings.includeIntro ? 'True' : 'False'},
-            "includeOutro": ${settings.includeOutro ? 'True' : 'False'},
-            "showPpCounter": ${settings.showPpCounter ? 'True' : 'False'},
-            "exportHeight": ${settings.exportHeight},
-            "exportFps": ${settings.exportFps},
-        }
+        payload = {"renderConfig": {**RENDER_CONFIG, **(config_override or {})}}
         if score_id: payload["scoreId"] = score_id
         if replay_bytes: payload["replayToken"] = await stage_file(s, replay_bytes, replay_name)
         if map_bytes: payload["mapToken"] = await stage_file(s, map_bytes, map_name)
@@ -3263,6 +3355,9 @@ async def render_osudroid(out_path: str, score_id: str | None = None, replay_byt
 const API = '${origin}';
 const AUTH = process.env.BOT_API_TOKEN ? { Authorization: \`Bearer \${process.env.BOT_API_TOKEN}\` } : {};
 
+// Full render settings (can also be loaded via JSON.parse(fs.readFileSync('osudroid-render-settings.json', 'utf8')).renderConfig)
+export const RENDER_CONFIG = ${JSON.stringify(renderConfig, null, 2)};
+
 export async function stageBotFile(buf, filename) {
   const res = await fetch(\`\${API}/api/bot/upload\`, {
     method: 'POST',
@@ -3273,18 +3368,14 @@ export async function stageBotFile(buf, filename) {
   return (await res.json()).token;
 }
 
-export async function renderForDiscord({ scoreId, replayBuf, replayName, mapBuf, mapName, onProgress }) {
+export async function renderForDiscord({ scoreId, replayBuf, replayName, mapBuf, mapName, skinBuf, configOverride, onProgress }) {
   const body = {
-    scoreId,
-    preset: '${settings.exportQualityPreset === 'compact' ? 'telegram' : settings.exportQualityPreset ?? 'balanced'}',
-    includeIntro: ${settings.includeIntro},
-    includeOutro: ${settings.includeOutro},
-    showPpCounter: ${settings.showPpCounter},
-    exportHeight: ${settings.exportHeight},
-    exportFps: ${settings.exportFps},
+    ...(scoreId ? { scoreId } : {}),
+    renderConfig: { ...RENDER_CONFIG, ...(configOverride || {}) },
   };
   if (replayBuf) body.replayToken = await stageBotFile(replayBuf, replayName || 'replay.odr');
   if (mapBuf) body.mapToken = await stageBotFile(mapBuf, mapName || 'map.osz');
+  if (skinBuf) body.skinToken = await stageBotFile(skinBuf, 'skin.osk');
 
   const prep = await fetch(\`\${API}/api/bot/prepare\`, {
     method: 'POST',
@@ -3310,7 +3401,7 @@ export async function renderForDiscord({ scoreId, replayBuf, replayName, mapBuf,
   return video;
 }`;
 
-                const restSnippet = `# 1. Check capabilities, mods and limits
+                const restSnippet = `# 1. Check capabilities, mods, HUD presets and limits
 GET  ${origin}/api/bot/capabilities
 
 # 2. Unified lookup for map, player and leaderboard (scoreId / player / md5 / beatmapId / q)
@@ -3321,14 +3412,15 @@ POST ${origin}/api/bot/upload
      Headers: X-Filename: replay.odr  (or Authorization: Bearer $BOT_API_TOKEN)
      -> { "token": "uuid", "kind": "replay|map|skin" }
 
-# 4. Create render job (replayToken + mapToken + skinToken or scoreId)
+                # 4. Create render job with the full renderConfig (JSON tab / osudroid-render-settings.json)
 POST ${origin}/api/bot/prepare
+     Body: { "scoreId" | "replayToken", "mapToken", "skinToken", "renderConfig": { ... } }
      -> { "jobId", "statusPath", "videoPath", "renderUrl" }
 
-# 5. Open renderUrl in Playwright, track progress and fetch the finished video
-GET    ${origin}/api/bot/job/:jobId        # progress, etaSec, resultAvailable
-GET    ${origin}/api/bot/job/:jobId/video  # finished MP4 / WebM
-DELETE ${origin}/api/bot/job/:jobId        # free memory after download`;
+                # 5. Open renderUrl in Playwright, track progress and fetch the finished video
+                GET    ${origin}/api/bot/job/:jobId        # progress, etaSec, config, resultAvailable
+                GET    ${origin}/api/bot/job/:jobId/video  # finished MP4 / WebM
+                DELETE ${origin}/api/bot/job/:jobId        # free memory after download`;
 
                 const activeSnippet =
                   botFramework === 'telegram'
@@ -3344,7 +3436,10 @@ DELETE ${origin}/api/bot/job/:jobId        # free memory after download`;
                     <div className="text-[#B6A3AD] leading-relaxed">
                       Bots can upload <span className="font-mono text-[#F4A9C4]">.odr/.edr/.osr/.osz/.osk</span> via{' '}
                       <span className="font-mono text-[#F4A9C4]">/api/bot/upload</span>, search maps/leaderboards via{' '}
-                      <span className="font-mono text-[#F4A9C4]">/api/bot/resolve</span>, track progress and fetch MP4 via the API.
+                      <span className="font-mono text-[#F4A9C4]">/api/bot/resolve</span>, track progress and fetch MP4 via the API. Current settings (mods, HUD, effects, sound, export) are included in{' '}
+                      <span className="font-mono text-[#F4A9C4]">renderConfig</span> together with ready-made URLs and code for{' '}
+                      <span className="font-mono text-[#F4A9C4]">aiogram</span> /{' '}
+                      <span className="font-mono text-[#F4A9C4]">discord.js</span>.
                     </div>
 
                     <button
@@ -3383,14 +3478,25 @@ DELETE ${origin}/api/bot/job/:jobId        # free memory after download`;
                           </button>
                         ))}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => copyText('code', activeSnippet)}
-                        className="px-2 py-0.5 flex items-center gap-1 rounded bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-[10px] text-[#FAF4F7] cursor-pointer"
-                      >
-                        <Copy className="w-3 h-3 text-[#F4A9C4]" />
-                        <span>{copiedKey === 'code' ? 'Done' : 'Copy'}</span>
-                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={downloadConfigJson}
+                          className="px-2 py-0.5 flex items-center gap-1 rounded bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-[10px] text-[#FAF4F7] cursor-pointer"
+                          title="Download osudroid-render-settings.json"
+                        >
+                          <Download className="w-3 h-3 text-[#F4A9C4]" />
+                          <span>JSON</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => copyText('code', activeSnippet)}
+                          className="px-2 py-0.5 flex items-center gap-1 rounded bg-[#120E12] hover:bg-[#1C141A] border border-[#241B21] text-[10px] text-[#FAF4F7] cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3 text-[#F4A9C4]" />
+                          <span>{copiedKey === 'code' ? 'Done' : 'Copy'}</span>
+                        </button>
+                      </div>
                     </div>
 
                     <pre className="p-2 rounded bg-[#070507] border border-[#241B21] font-mono text-[10px] text-[#B6A3AD] overflow-x-auto max-h-48 whitespace-pre">

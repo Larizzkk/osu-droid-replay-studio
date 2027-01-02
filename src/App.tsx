@@ -2147,6 +2147,16 @@ export default function App() {
           }
         }
       }
+      const brSpeedParam = Number(params.get('brSpinSpeed'));
+      if (params.get('brSpinSpeed') !== null && Number.isFinite(brSpeedParam) && brSpeedParam >= 0.02 && brSpeedParam <= 12.0) {
+        botModSettings.brSpinSpeed = brSpeedParam;
+        hasBotModSettings = true;
+      }
+      const brDirParam = params.get('brDirection');
+      if (brDirParam === 'cw' || brDirParam === 'ccw') {
+        botModSettings.brDirection = brDirParam;
+        hasBotModSettings = true;
+      }
       if (hasBotModSettings) {
         patch.modSettings = botModSettings;
       }
@@ -2160,6 +2170,9 @@ export default function App() {
       const boolParamMap: Array<[string, keyof RenderSettings]> = [
         ['intro', 'includeIntro'],
         ['outro', 'includeOutro'],
+        ['skipIntro', 'skipIntro'],
+        ['fadeInOut', 'fadeInOut'],
+        ['includeAudio', 'exportIncludeAudio'],
         ['hud', 'showHud'],
         ['keyOverlay', 'showKeyOverlay'],
         ['hitError', 'showHitErrorBar'],
