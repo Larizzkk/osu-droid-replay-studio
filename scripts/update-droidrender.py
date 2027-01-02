@@ -394,13 +394,22 @@ systemctl is-active render-worker
 """.format(remote_dir=REMOTE_DIR)
 
 
-def sync_instabox() -> bool:
-    """Pushes the current hub bundle to the InstaBox DC worker when it changed."""
+def sync_instabox(state: Dict[str, Any]) -> bool:
+    """Pushes the current hub bundle to the InstaBox DC worker when it changed.
+
+    The remote check is an exec call, and every InstaBox command counts as use
+    on the free plan (it extends the run and blocks the idle pause). Remember
+    the synced hash in state.json so repeated timer runs do not touch InstaBox
+    at all unless a new bundle was published.
+    """
     bundle = BUNDLE_DIR / "worker-bundle.tar.gz"
     if not bundle.is_file():
         log("no worker bundle to sync")
         return False
     local_sha = sha256_file(bundle)
+    if state.get("instabox_bundle_sha256") == local_sha:
+        log("InstaBox worker already has bundle {} (recorded)".format(local_sha[:12]))
+        return True
     if hub_busy():
         log("hub has running jobs, InstaBox worker update postponed")
         return False
@@ -424,6 +433,8 @@ def sync_instabox() -> bool:
         log("cannot read InstaBox worker bundle marker: {}".format(exc))
         return False
     if current == local_sha:
+        state["instabox_bundle_sha256"] = local_sha
+        save_state(state)
         log("InstaBox worker already has bundle {}".format(local_sha[:12]))
         return True
     log("updating InstaBox worker bundle {} -> {}".format(current[:12] or "none", local_sha[:12]))
@@ -432,6 +443,8 @@ def sync_instabox() -> bool:
     except Exception as exc:
         log("InstaBox worker update failed: {}".format(exc))
         return False
+    state["instabox_bundle_sha256"] = local_sha
+    save_state(state)
     for line in (stdout or "").strip().splitlines()[-5:]:
         log("instabox: {}".format(line.strip()))
     if stderr and stderr.strip():
@@ -509,7 +522,7 @@ def main() -> int:
             log("DroidRender already up to date (v{})".format(state.get("version", "?")))
 
         if not args.skip_workers:
-            sync_instabox()
+            sync_instabox(state)
         return 0
     except Exception as exc:
         log("update failed: {}".format(exc))
