@@ -1731,47 +1731,66 @@ export function shouldFlipReplayY(
   let mapCache = hrReplayFlipCache.get(replay);
   if (mapCache && mapCache.has(map)) return mapCache.get(map)!;
 
-  let sameScore = 0;
-  let flipScore = 0;
-  let checked = 0;
-  const maxCheck = Math.min(48, map.hitObjects.length);
+  let downSame = 0;
+  let downFlip = 0;
+  let downChecked = 0;
+  let allSame = 0;
+  let allFlip = 0;
+  let allChecked = 0;
+  const maxCheck = Math.min(64, map.hitObjects.length);
   const frames = replay.frames;
 
-  for (let i = 0; i < map.hitObjects.length && checked < maxCheck; i++) {
+  for (let i = 0; i < map.hitObjects.length && allChecked < maxCheck; i++) {
     const obj = map.hitObjects[i];
     if (obj.type === 'spinner') continue;
+    const baseX = obj.origX ?? obj.stackedX;
+    const baseY = obj.origY ?? obj.stackedY;
 
-    // Binary search first frame near obj.time - 80ms
+    // Binary search first frame near obj.time - 90ms
     let lo = 0;
     let hi = frames.length;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (frames[mid].time < obj.time - 80) lo = mid + 1;
+      if (frames[mid].time < obj.time - 90) lo = mid + 1;
       else hi = mid;
     }
 
-    let bestSame = Infinity;
-    let bestFlip = Infinity;
+    let bestDownSame = Infinity;
+    let bestDownFlip = Infinity;
+    let bestAllSame = Infinity;
+    let bestAllFlip = Infinity;
     for (let j = lo; j < frames.length; j++) {
       const f = frames[j];
-      if (f.time > obj.time + 80) break;
-      if (f.type !== 'down' || !Number.isFinite(f.x) || !Number.isFinite(f.y)) continue;
-      const dx = f.x - obj.stackedX;
-      const dySame = f.y - obj.stackedY;
-      const dyFlip = (384 - f.y) - obj.stackedY;
+      if (f.time > obj.time + 90) break;
+      if (f.type === 'up' || !Number.isFinite(f.x) || !Number.isFinite(f.y)) continue;
+      const dx = f.x - baseX;
+      const dySame = f.y - baseY;
+      const dyFlip = (384 - f.y) - baseY;
       const dSame = dx * dx + dySame * dySame;
       const dFlip = dx * dx + dyFlip * dyFlip;
-      if (dSame < bestSame) bestSame = dSame;
-      if (dFlip < bestFlip) bestFlip = dFlip;
+      if (dSame < bestAllSame) bestAllSame = dSame;
+      if (dFlip < bestAllFlip) bestAllFlip = dFlip;
+      if (f.type === 'down') {
+        if (dSame < bestDownSame) bestDownSame = dSame;
+        if (dFlip < bestDownFlip) bestDownFlip = dFlip;
+      }
     }
 
-    if (Number.isFinite(bestSame) && Number.isFinite(bestFlip)) {
-      if (bestFlip < bestSame) flipScore++;
-      else if (bestSame < bestFlip) sameScore++;
-      checked++;
+    if (Number.isFinite(bestDownSame) && Number.isFinite(bestDownFlip)) {
+      if (bestDownFlip < bestDownSame) downFlip++;
+      else if (bestDownSame < bestDownFlip) downSame++;
+      downChecked++;
+    }
+    if (Number.isFinite(bestAllSame) && Number.isFinite(bestAllFlip)) {
+      if (bestAllFlip < bestAllSame) allFlip++;
+      else if (bestAllSame < bestAllFlip) allSame++;
+      allChecked++;
     }
   }
 
+  // Prefer 'down' taps when enough exist; fall back to 'move' frames so RX/drag HR replays align 1:1.
+  const sameScore = downChecked >= 6 ? downSame : allSame;
+  const flipScore = downChecked >= 6 ? downFlip : allFlip;
   // If unflipped y matches raw hitobjects better, the replay is stored unflipped so HR preview must flip it.
   // If flipped (384-y) matches raw hitobjects better, the replay is already in HR screen space -> do NOT flip.
   const shouldFlip = sameScore > flipScore;
@@ -2303,6 +2322,7 @@ export function buildReplayTimelineStats(
     activeReplay.judgementEvents.length === map.hitObjects.length;
   const flipReplayY = activeReplay ? shouldFlipReplayY(activeReplay, hardRock, map) : false;
   const hasRX = mods.includes('RX');
+  const hasV2 = mods.includes('V2');
 
   const drainSec =
     map.hitObjects.length >= 2
@@ -2314,6 +2334,16 @@ export function buildReplayTimelineStats(
     Math.round(((map.metadata.hp + map.metadata.od + map.metadata.cs + objRateBonus) / 38) * 5),
   );
   const modMultiplier = computeScoreModMultiplier(mods, modSettings, map.metadata);
+  let v2ComboScore = 0;
+  let v2MaxComboScore = 0;
+  let v2AccSum = 0;
+  let v2Count = 0;
+  if (hasV2) {
+    for (let k = 0; k < map.hitObjects.length; k++) {
+      v2MaxComboScore += 300 * (1 + (k * diffMultiplier) / 25);
+    }
+    if (v2MaxComboScore <= 0) v2MaxComboScore = 1;
+  }
 
   for (let i = 0; i < map.hitObjects.length; i++) {
     const obj = map.hitObjects[i];
@@ -2411,7 +2441,20 @@ export function buildReplayTimelineStats(
       }
     }
 
-    if (judgement === 0) {
+    if (hasV2) {
+      v2Count++;
+      v2AccSum += judgement;
+      if (judgement === 0) {
+        combo = 0;
+      } else {
+        combo++;
+        v2ComboScore += judgement * (1 + (Math.max(0, combo - 1) * diffMultiplier) / 25);
+      }
+      const runningAcc = v2Count > 0 ? v2AccSum / (v2Count * 300) : 1;
+      const comboPart = 700_000 * (v2ComboScore / v2MaxComboScore);
+      const accPart = 300_000 * Math.pow(Math.max(0, Math.min(1, runningAcc)), 10);
+      score = Math.round((comboPart + accPart) * modMultiplier);
+    } else if (judgement === 0) {
       combo = 0;
     } else {
       combo++;

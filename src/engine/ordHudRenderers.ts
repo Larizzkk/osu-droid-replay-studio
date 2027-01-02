@@ -7,6 +7,10 @@ import type {
 import type { ComputedDifficulty } from './osuParser';
 import type { HudPresetId } from './hudPresets';
 import type { KeyTrailSegment } from './tosuHudRenderers';
+import {
+  drawLeaderboardAvatar,
+  getHudLeaderboardTracker,
+} from './leaderboardAnim';
 
 export interface OrdRenderContext {
   ctx: CanvasRenderingContext2D;
@@ -20,6 +24,8 @@ export interface OrdRenderContext {
   playerName: string;
   bgImage: HTMLImageElement | null;
   playerAvatarImg: HTMLImageElement | null;
+  playerAvatarUrl?: string;
+  onAssetReady?: () => void;
   lastJudgIdx: number;
   recentHits: Array<{ time: number; offset: number; judgement: 300 | 100 | 50 | 0 }>;
   leaderboardOpponents: Array<{
@@ -28,6 +34,7 @@ export interface OrdRenderContext {
     score: number;
     combo: number;
     scoreLabel: string;
+    avatarUrl?: string;
   }>;
   k1Segments: KeyTrailSegment[];
   k2Segments: KeyTrailSegment[];
@@ -1090,74 +1097,99 @@ function drawLeaderboard(
   w: number,
   h: number,
 ): void {
-  const { ctx, state, playerName, leaderboardOpponents } = c;
-  const rows: Array<{ name: string; score: number; combo: number; isSelf: boolean }> = [
-    ...leaderboardOpponents.slice(0, 6).map((o) => ({
-      name: o.name,
-      score: o.score,
-      combo: o.combo,
-      isSelf: false,
-    })),
+  const { ctx, state, playerName, leaderboardOpponents, frameDt, didSeek } = c;
+  const maxVisible = 6;
+  const rowGap = 6;
+  const rowH = Math.min(54, Math.floor((h - rowGap * (maxVisible - 1)) / maxVisible));
+  const rowStep = rowH + rowGap;
+
+  const tracker = getHudLeaderboardTracker(`ord:${c.preset}`);
+  const { rows } = tracker.update(
+    `${c.preset}:${leaderboardOpponents.length}:${rowH}`,
+    leaderboardOpponents,
     {
       name: playerName,
       score: Math.round(state.score),
       combo: state.combo,
-      isSelf: true,
+      avatarUrl: c.playerAvatarUrl,
     },
-  ];
-  rows.sort((a, b) => b.score - a.score);
-  const topRows = rows.slice(0, 6);
-  const rowGap = 6;
-  const rowH = Math.min(54, Math.floor((h - rowGap * (topRows.length - 1)) / Math.max(1, topRows.length)));
+    maxVisible,
+    rowStep,
+    state.time,
+    frameDt,
+    didSeek,
+  );
 
   ctx.save();
-  for (let i = 0; i < topRows.length; i++) {
-    const r = topRows[i];
-    const ry = y + i * (rowH + rowGap);
-    drawOrdBacking(ctx, theme, x, ry, w, rowH, 'left');
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const drawH = rowH * r.scale;
+    const drawW = w * r.scale;
+    const ry = y + r.y - (drawH - rowH) * 0.5;
+    const rx = x;
+
+    ctx.globalAlpha = r.alpha;
+    drawOrdBacking(ctx, theme, rx, ry, drawW, drawH, 'left');
     if (r.isSelf) {
       ctx.fillStyle = hexToRgba(theme.accent, 0.22);
-      ctx.fillRect(x, ry, w, rowH);
+      ctx.fillRect(rx, ry, drawW, drawH);
       ctx.fillStyle = theme.accent;
-      ctx.fillRect(x, ry, 4, rowH);
+      ctx.fillRect(rx, ry, 4, drawH);
     }
-    const rankStr = `#${i + 1}`;
-    drawStyledText(
+    if (r.climbFlash > 0.03 || r.dropFlash > 0.03) {
+      const up = r.climbFlash >= r.dropFlash;
+      const g = Math.max(r.climbFlash, r.dropFlash);
+      ctx.fillStyle = up
+        ? `rgba(74, 222, 128, ${(g * 0.26).toFixed(3)})`
+        : `rgba(248, 113, 113, ${(g * 0.26).toFixed(3)})`;
+      ctx.fillRect(rx, ry, drawW, drawH);
+      ctx.fillStyle = up ? '#4ADE80' : '#F87171';
+      ctx.fillRect(rx, ry, 4, drawH);
+    }
+
+    const avSize = Math.max(22, drawH - 12);
+    const avX = rx + 10;
+    const avY = ry + (drawH - avSize) * 0.5;
+    drawLeaderboardAvatar(
       ctx,
-      theme,
-      rankStr,
-      x + 14,
-      ry + rowH * 0.5,
-      r.isSelf ? theme.accent : theme.muted,
-      `700 15px ${theme.numbersFont}`,
-      'left',
-      'middle',
+      r.avatarUrl,
+      r.isSelf ? c.playerAvatarImg : null,
+      r.name,
+      avX,
+      avY,
+      avSize,
+      Math.min(6, avSize * 0.2),
+      r.isSelf ? theme.accent : '#94A3B8',
+      c.traceRoundedRect,
+      c.onAssetReady,
     );
+
+    const textX = avX + avSize + 9;
     ctx.save();
-    ctx.font = `600 15px ${theme.bodyFont}`;
+    ctx.font = `600 14px ${theme.bodyFont}`;
     ctx.fillStyle = theme.text;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    c.drawTruncatedText(ctx, r.name, x + 46, ry + rowH * 0.36, w - 135);
+    c.drawTruncatedText(ctx, r.name, textX, ry + drawH * 0.34, Math.max(40, drawW - (textX - rx) - 82));
     ctx.restore();
     drawStyledText(
       ctx,
       theme,
-      r.score.toLocaleString('en-US'),
-      x + 46,
-      ry + rowH * 0.7,
+      `${r.scoreLabel} · ${r.combo}x`,
+      textX,
+      ry + drawH * 0.69,
       theme.muted,
-      `600 12px ${theme.numbersFont}`,
+      `600 11px ${theme.numbersFont}`,
       'left',
       'middle',
     );
     drawStyledText(
       ctx,
       theme,
-      `${r.combo}x`,
-      x + w - 12,
-      ry + rowH * 0.5,
-      r.isSelf ? theme.accent : theme.text,
+      `#${r.rank}`,
+      rx + drawW - 12,
+      ry + drawH * 0.5,
+      r.climbFlash > 0.1 ? '#4ADE80' : r.dropFlash > 0.1 ? '#F87171' : r.isSelf ? theme.accent : theme.text,
       `700 14px ${theme.numbersFont}`,
       'right',
       'middle',

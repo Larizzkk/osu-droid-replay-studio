@@ -162,6 +162,98 @@ export function calculateEffectiveTrackRate(
   return Math.max(0.25, Math.min(3.0, rate));
 }
 
+export interface TrackTimeMapper {
+  isDynamic: boolean;
+  totalOutSec: number;
+  outSecToMapMs: (outSec: number) => number;
+  mapMsToOutSec: (mapMs: number) => number;
+  rateAtMapMs: (mapMs: number) => number;
+}
+
+/**
+ * Exact piecewise time mapper for constant speed (DT/NC/HT/CS) and dynamic WindUp/WindDown (WU/WD)
+ * ramps so audio playback, hitsounds, and offline video export stay perfectly aligned.
+ */
+export function createTrackTimeMapper(
+  minTimeMs: number,
+  endTimeMs: number,
+  mods: ModKey[],
+  modSettings?: ModSettingsConfig,
+  firstObjTimeMs = 0,
+  lastObjEndMs = 10000,
+): TrackTimeMapper {
+  const safeSpan = Math.max(100, endTimeMs - minTimeMs);
+  const isDynamic = mods.includes('WU') || mods.includes('WD');
+  const rateAtMapMs = (t: number) =>
+    calculateEffectiveTrackRate(mods, modSettings, t, firstObjTimeMs, lastObjEndMs);
+
+  if (!isDynamic) {
+    const baseRate = Math.max(0.25, Math.min(3.0, calculateBaseTrackRate(mods, modSettings)));
+    return {
+      isDynamic: false,
+      totalOutSec: safeSpan / 1000 / baseRate,
+      outSecToMapMs: (outSec: number) => minTimeMs + outSec * 1000 * baseRate,
+      mapMsToOutSec: (mapMs: number) => (mapMs - minTimeMs) / 1000 / baseRate,
+      rateAtMapMs: () => baseRate,
+    };
+  }
+
+  const SEGMENTS = 256;
+  const dtMs = safeSpan / SEGMENTS;
+  const outSecs = new Float64Array(SEGMENTS + 1);
+  for (let i = 0; i < SEGMENTS; i++) {
+    const midMapMs = minTimeMs + (i + 0.5) * dtMs;
+    const r = Math.max(0.25, Math.min(3.0, rateAtMapMs(midMapMs)));
+    outSecs[i + 1] = outSecs[i] + dtMs / 1000 / r;
+  }
+  const totalOutSec = Math.max(0.1, outSecs[SEGMENTS]);
+
+  const mapMsToOutSec = (mapMs: number): number => {
+    if (mapMs <= minTimeMs) {
+      const r0 = Math.max(0.25, Math.min(3.0, rateAtMapMs(minTimeMs)));
+      return (mapMs - minTimeMs) / 1000 / r0;
+    }
+    if (mapMs >= endTimeMs) {
+      const r1 = Math.max(0.25, Math.min(3.0, rateAtMapMs(endTimeMs)));
+      return totalOutSec + (mapMs - endTimeMs) / 1000 / r1;
+    }
+    const f = (mapMs - minTimeMs) / dtMs;
+    const idx = Math.min(SEGMENTS - 1, Math.floor(f));
+    const frac = f - idx;
+    return outSecs[idx] + (outSecs[idx + 1] - outSecs[idx]) * frac;
+  };
+
+  const outSecToMapMs = (outSec: number): number => {
+    if (outSec <= 0) {
+      const r0 = Math.max(0.25, Math.min(3.0, rateAtMapMs(minTimeMs)));
+      return minTimeMs + outSec * 1000 * r0;
+    }
+    if (outSec >= totalOutSec) {
+      const r1 = Math.max(0.25, Math.min(3.0, rateAtMapMs(endTimeMs)));
+      return endTimeMs + (outSec - totalOutSec) * 1000 * r1;
+    }
+    let lo = 0;
+    let hi = SEGMENTS - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (outSecs[mid + 1] < outSec) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    const idx = Math.max(0, Math.min(SEGMENTS - 1, lo));
+    const span = Math.max(1e-9, outSecs[idx + 1] - outSecs[idx]);
+    const frac = Math.max(0, Math.min(1, (outSec - outSecs[idx]) / span));
+    return minTimeMs + (idx + frac) * dtMs;
+  };
+
+  return {
+    isDynamic: true,
+    totalOutSec,
+    outSecToMapMs,
+    mapMsToOutSec,
+    rateAtMapMs,
+  };
+}
+
 /**
  * Exact ModMuted.kt volume scaling based on current combo.
  */
@@ -490,7 +582,7 @@ export function applyBeatmapModsToObjects(
   modSettings?: ModSettingsConfig,
   circleSizeMode: 'droid' | 'standard' = 'droid',
 ): void {
-  const hasMirror = mods.includes('MR') && !mods.includes('HR');
+  const hasMirror = mods.includes('MR');
   const mirrorMode = modSettings?.mirrorMode ?? 'horizontal';
   const hasRandom = mods.includes('RN');
   const hasFreezeFrame = mods.includes('FR') && !mods.includes('HD') && !mods.includes('AD');

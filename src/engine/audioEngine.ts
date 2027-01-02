@@ -1,4 +1,5 @@
 import type { BeatmapData, HitObject, SkinAssets } from '../types/osu';
+import type { TrackTimeMapper } from './osuParser';
 
 interface SoundEvent {
   time: number; // map ms
@@ -179,6 +180,23 @@ export class AudioEngine {
     if (this.isPlaying) {
       this.play(currentMapMs);
     }
+  }
+
+  public setLivePlaybackRate(rate: number): void {
+    const clamped = Math.max(0.25, Math.min(3.0, rate));
+    if (Math.abs(this.playbackRate - clamped) < 0.002) return;
+    if (this.isPlaying && this.ctx) {
+      const nowCtx = this.ctx.currentTime;
+      const elapsedSec = Math.max(0, nowCtx - this.anchorCtxTime);
+      this.anchorMapTimeMs += elapsedSec * 1000 * this.playbackRate;
+      this.anchorCtxTime = nowCtx;
+      this.playbackRate = clamped;
+      if (this.activeMusicSource) {
+        this.activeMusicSource.playbackRate.setValueAtTime(clamped, nowCtx);
+      }
+      return;
+    }
+    this.playbackRate = clamped;
   }
 
   public getCurrentMapTimeMs(): number {
@@ -418,6 +436,7 @@ export class AudioEngine {
     mutedCurve?: Array<{ timeMs: number; musicScale: number; sfxScale: number }>,
     gameplayStartMs = 0,
     fadeInOut = true,
+    timeMapper?: TrackTimeMapper,
   ): Promise<AudioBuffer> {
     const sampleRate = 48000;
     const safeSpeed = Number.isFinite(speedMultiplier) && speedMultiplier > 0.1 ? speedMultiplier : 1.0;
@@ -430,8 +449,17 @@ export class AudioEngine {
     const safeOutroMs = Number.isFinite(outroMs) && outroMs > 0 ? outroMs : 0;
     const activeGameplayMs = Math.max(500, safeDurationMs - safeStartMs);
     const totalMs = safeIntroMs + activeGameplayMs + safeOutroMs;
-    const outDurationSec = Math.max(0.5, totalMs / 1000 / safeSpeed);
-    const introSec = safeIntroMs / 1000 / safeSpeed;
+    const useDyn = Boolean(timeMapper && timeMapper.isDynamic);
+    const outDurationSec = useDyn && timeMapper
+      ? Math.max(0.5, timeMapper.totalOutSec)
+      : Math.max(0.5, totalMs / 1000 / safeSpeed);
+    const mapMsToOutSec = (mapMs: number): number => {
+      if (useDyn && timeMapper) return timeMapper.mapMsToOutSec(mapMs);
+      return safeIntroMs / 1000 / safeSpeed + (mapMs - safeStartMs) / 1000 / safeSpeed;
+    };
+    const introSec = useDyn && timeMapper
+      ? Math.max(0, timeMapper.mapMsToOutSec(safeStartMs))
+      : safeIntroMs / 1000 / safeSpeed;
     const frameCount = Math.ceil(outDurationSec * sampleRate);
     const offline = new OfflineAudioContext(2, frameCount, sampleRate);
 
@@ -463,7 +491,7 @@ export class AudioEngine {
         if (mutedCurve && mutedCurve.length > 0) {
           for (const pt of mutedCurve) {
             if (pt.timeMs <= safeStartMs) continue;
-            const when = introSec + (pt.timeMs - safeStartMs) / 1000 / safeSpeed;
+            const when = mapMsToOutSec(pt.timeMs);
             if (when >= introSec + fadeInSec && when < outDurationSec - 0.1) {
               mGain.gain.setTargetAtTime(baseMusic * pt.musicScale, when, 0.03);
               lastMusicScale = pt.musicScale;
@@ -479,7 +507,19 @@ export class AudioEngine {
         mGain.connect(offline.destination);
         const src = offline.createBufferSource();
         src.buffer = this.musicBuffer;
-        src.playbackRate.value = safeSpeed;
+        if (useDyn && timeMapper) {
+          const steps = 64;
+          const rStart = timeMapper.rateAtMapMs(safeStartMs);
+          src.playbackRate.setValueAtTime(rStart, introSec);
+          for (let s = 1; s <= steps; s++) {
+            const frac = s / steps;
+            const tOut = introSec + (outDurationSec - introSec) * frac;
+            const tMap = timeMapper.outSecToMapMs(tOut);
+            src.playbackRate.linearRampToValueAtTime(timeMapper.rateAtMapMs(tMap), tOut);
+          }
+        } else {
+          src.playbackRate.value = safeSpeed;
+        }
         src.connect(mGain);
         src.start(introSec, songOffsetSec);
       }
@@ -499,7 +539,7 @@ export class AudioEngine {
       if (mutedCurve && mutedCurve.length > 0) {
         for (const pt of mutedCurve) {
           if (pt.timeMs <= safeStartMs) continue;
-          const when = introSec + (pt.timeMs - safeStartMs) / 1000 / safeSpeed;
+          const when = mapMsToOutSec(pt.timeMs);
           if (when >= introSec && when < outDurationSec) {
             sGain.gain.setTargetAtTime(baseSfx * pt.sfxScale, when, 0.03);
           }
@@ -508,7 +548,7 @@ export class AudioEngine {
       sGain.connect(offline.destination);
       for (const ev of this.soundEvents) {
         if (ev.time < safeStartMs - 50) continue;
-        const when = introSec + (ev.time - safeStartMs) / 1000 / safeSpeed;
+        const when = mapMsToOutSec(ev.time);
         if (when >= introSec - 0.02 && when < outDurationSec - 0.02) {
           this.scheduleSingleSound(offline, sGain, ev, Math.max(0, when));
         }

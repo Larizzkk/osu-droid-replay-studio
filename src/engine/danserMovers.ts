@@ -1492,7 +1492,22 @@ function getCachedPlan(
   const brHash = brCount > 0 ? `${Math.round(opts.breaks![0].start)}:${Math.round(opts.breaks![brCount - 1].end)}` : '0';
   const res2B = opts.resolve2B !== false ? 1 : 0;
 
-  const key = `${style}:${hr ? 1 : 0}:${objs.length}:${Math.round(opts.preempt)}:${opts.speed.toFixed(2)}:${Math.round(opts.circleRadius)}:${sdMode}:${spMover}:${spRad}:${brStyle}:${brCount}:${brHash}:${res2B}`;
+  // Fingerprint mutated coordinates so MR/RN/EZ/HR/DA/SC/RV6 immediately invalidate stale dance paths
+  let coordHash = 2166136261;
+  const stride = Math.max(1, Math.floor(objs.length / 24));
+  for (let i = 0; i < objs.length; i += stride) {
+    const o = objs[i];
+    coordHash ^= Math.round(o.stackedX * 10);
+    coordHash = Math.imul(coordHash, 16777619);
+    coordHash ^= Math.round(o.stackedY * 10);
+    coordHash = Math.imul(coordHash, 16777619);
+    if (o.path && o.path.length > 0) {
+      const last = o.path[o.path.length - 1];
+      coordHash ^= Math.round(last.x * 10) ^ Math.round(last.y * 10);
+      coordHash = Math.imul(coordHash, 16777619);
+    }
+  }
+  const key = `${style}:${hr ? 1 : 0}:${objs.length}:${Math.round(opts.preempt)}:${opts.speed.toFixed(2)}:${Math.round(opts.circleRadius)}:${sdMode}:${spMover}:${spRad}:${brStyle}:${brCount}:${brHash}:${res2B}:${coordHash >>> 0}`;
   let cached = byKey.get(key);
   if (!cached) {
     const nodes = preprocessQueue(objs, hr, opts);

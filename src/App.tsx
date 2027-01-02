@@ -14,6 +14,7 @@ import { AudioEngine } from './engine/audioEngine';
 import {
   buildBeatmapFromOsz,
   calculateBaseTrackRate,
+  calculateEffectiveTrackRate,
   computeDifficulty,
   computeMutedModScale,
   createDemoBeatmap,
@@ -363,7 +364,13 @@ export default function App() {
 
   useEffect(() => {
     const effective = resolveEffectiveRenderSettings(settingsRef.current, replay);
-    const modSpeed = calculateBaseTrackRate(effective.mods, effective.modSettings);
+    const bm = beatmapRef.current;
+    const firstObjMs = bm?.hitObjects[0]?.time ?? 0;
+    const lastObjEndMs = bm?.hitObjects[bm.hitObjects.length - 1]?.endTime ?? bm?.metadata.duration ?? 10000;
+    const modSpeed =
+      effective.mods.includes('WU') || effective.mods.includes('WD')
+        ? calculateEffectiveTrackRate(effective.mods, effective.modSettings, currentTimeRef.current, firstObjMs, lastObjEndMs)
+        : calculateBaseTrackRate(effective.mods, effective.modSettings);
     audioRef.current?.setPlaybackRate(effective.playbackRate * modSpeed);
     if (!effective.mods.includes('MU')) {
       audioRef.current?.setDynamicModVolume(1, 1);
@@ -608,7 +615,13 @@ export default function App() {
         patch.modSettings !== undefined ||
         patch.useReplay !== undefined
       ) {
-        const modSpeed = calculateBaseTrackRate(effective.mods, effective.modSettings);
+        const bm = beatmapRef.current;
+        const firstObjMs = bm?.hitObjects[0]?.time ?? 0;
+        const lastObjEndMs = bm?.hitObjects[bm.hitObjects.length - 1]?.endTime ?? bm?.metadata.duration ?? 10000;
+        const modSpeed =
+          effective.mods.includes('WU') || effective.mods.includes('WD')
+            ? calculateEffectiveTrackRate(effective.mods, effective.modSettings, currentTimeRef.current, firstObjMs, lastObjEndMs)
+            : calculateBaseTrackRate(effective.mods, effective.modSettings);
         audioRef.current?.setPlaybackRate(effective.playbackRate * modSpeed);
       }
       if ((patch.mods !== undefined || patch.useReplay !== undefined) && !effective.mods.includes('MU')) {
@@ -657,7 +670,12 @@ export default function App() {
         map.metadata.duration = musicDur;
       }
       const effective = resolveEffectiveRenderSettings(settingsRef.current, replayRef.current);
-      const modSpeed = calculateBaseTrackRate(effective.mods, effective.modSettings);
+      const firstObjMs = map.hitObjects[0]?.time ?? 0;
+      const lastObjEndMs = map.hitObjects[map.hitObjects.length - 1]?.endTime ?? map.metadata.duration ?? 10000;
+      const modSpeed =
+        effective.mods.includes('WU') || effective.mods.includes('WD')
+          ? calculateEffectiveTrackRate(effective.mods, effective.modSettings, initialTime, firstObjMs, lastObjEndMs)
+          : calculateBaseTrackRate(effective.mods, effective.modSettings);
       audioRef.current.setVolumes(effective.musicVolume, effective.hitsoundVolume);
       audioRef.current.setDynamicModVolume(1, 1);
       audioRef.current.setPlaybackRate(effective.playbackRate * modSpeed);
@@ -1004,7 +1022,13 @@ export default function App() {
 
         const avatar =
           apiHint?.avatarUrl ??
-          (resolvedServer !== 'ODRX' && extMeta?.uid ? apiUrl(`/api/osudroid/avatar/${extMeta.uid}`) : undefined);
+          (extMeta?.uid
+            ? apiUrl(
+                resolvedServer === 'ODRX'
+                  ? `/api/odrx/avatar/${extMeta.uid}`
+                  : `/api/osudroid/avatar/${extMeta.uid}`,
+              )
+            : apiUrl(resolvedServer === 'ODRX' ? '/api/odrx/avatar/0' : '/api/osudroid/avatar/0'));
         setPlayerAvatarUrl(avatar);
         playerAvatarUrlRef.current = avatar;
         rendererRef.current?.setPlayerAvatarUrl(avatar);
@@ -1201,7 +1225,11 @@ export default function App() {
               filename: `${Math.round(pl.pp ?? 0)}pp - Relax (ODRX)`,
               mark: 'SS',
               mapRank: idx + 1,
-              avatarUrl: apiUrl('/api/osudroid/avatar/0'),
+              avatarUrl: apiUrl(
+                (pl.uid ?? pl.id ?? 0) > 0
+                  ? `/api/odrx/avatar/${pl.uid ?? pl.id}`
+                  : '/api/odrx/avatar/0',
+              ),
             })),
           );
           setReplayRequestSource('Relax top players loaded from v4rx.me');
@@ -1731,14 +1759,22 @@ export default function App() {
 
         const renderedState = renderer.renderFrame(ctx, w, h, tMs, settingsRef.current);
         if (playing && audio) {
-          if (settingsRef.current.mods.includes('MU')) {
+          const eff = resolveEffectiveRenderSettings(settingsRef.current, replayRef.current);
+          if (eff.mods.includes('MU')) {
             const { musicScale, sfxScale } = computeMutedModScale(
               renderedState.combo,
-              settingsRef.current.modSettings,
+              eff.modSettings,
             );
             audio.setDynamicModVolume(musicScale, sfxScale);
           } else {
             audio.setDynamicModVolume(1, 1);
+          }
+          if (beatmapRef.current && (eff.mods.includes('WU') || eff.mods.includes('WD'))) {
+            const bm = beatmapRef.current;
+            const firstObjMs = bm.hitObjects[0]?.time ?? 0;
+            const lastObjEndMs = bm.hitObjects[bm.hitObjects.length - 1]?.endTime ?? bm.metadata.duration ?? 10000;
+            const effRate = calculateEffectiveTrackRate(eff.mods, eff.modSettings, tMs, firstObjMs, lastObjEndMs);
+            audio.setLivePlaybackRate(eff.playbackRate * effRate);
           }
         }
       }

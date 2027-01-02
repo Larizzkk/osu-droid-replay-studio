@@ -1,6 +1,6 @@
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { AudioEngine } from './audioEngine';
-import { calculateBaseTrackRate, computeMutedModScale } from './osuParser';
+import { calculateBaseTrackRate, computeMutedModScale, createTrackTimeMapper, type TrackTimeMapper } from './osuParser';
 import { OsuReplayRenderer, getRenderTimeline, resolveEffectiveRenderSettings } from './renderer';
 import type {
   BattlePlayerEntry,
@@ -258,10 +258,21 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
   const durationMapMs = timeline.mapDurationMs;
   const gameplayStartMs = timeline.gameplayStartMs;
   const minTimeMs = timeline.minTimeMs;
+  const maxTimeMs = timeline.maxTimeMs;
   const introMs = timeline.introMs;
   const outroMs = timeline.outroMs;
   const totalRenderMs = Math.max(1000, timeline.totalMs);
-  const outputDurationSec = totalRenderMs / 1000 / speed;
+  const firstObjMs = map.hitObjects[0]?.time ?? 0;
+  const lastObjEndMs = map.hitObjects[map.hitObjects.length - 1]?.endTime ?? map.metadata.duration ?? 10000;
+  const timeMapper = createTrackTimeMapper(
+    minTimeMs,
+    maxTimeMs,
+    settings.mods,
+    settings.modSettings,
+    firstObjMs,
+    lastObjEndMs,
+  );
+  const outputDurationSec = timeMapper.isDynamic ? timeMapper.totalOutSec : totalRenderMs / 1000 / speed;
   const totalFrames = Math.max(1, Math.ceil(outputDurationSec * fps));
   const baseName = sanitizeFilename(
     `${map.metadata.artist} - ${map.metadata.title} [${map.metadata.version}]${
@@ -339,6 +350,7 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
       fps,
       bitrateBps,
       speed,
+      timeMapper,
       totalFrames,
       durationMapMs,
       gameplayStartMs,
@@ -375,6 +387,7 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
     fps,
     bitrateBps,
     speed,
+    timeMapper,
     totalFrames,
     durationMapMs,
     gameplayStartMs,
@@ -403,6 +416,7 @@ interface InternalExportArgs {
   fps: number;
   bitrateBps: number;
   speed: number;
+  timeMapper: TrackTimeMapper;
   totalFrames: number;
   durationMapMs: number;
   gameplayStartMs: number;
@@ -442,6 +456,7 @@ async function exportWithWebCodecsMp4(
     fps,
     bitrateBps,
     speed,
+    timeMapper,
     totalFrames,
     durationMapMs,
     gameplayStartMs,
@@ -689,6 +704,7 @@ async function exportWithWebCodecsMp4(
         mutedCurve,
         gameplayStartMs,
         settings.fadeInOut !== false,
+        timeMapper,
       );
 
       let lastAudioDtsUs = -1;
@@ -806,7 +822,7 @@ async function exportWithWebCodecsMp4(
       }
       if (encodeError) throw encodeError;
 
-      const mapTimeMs = minTimeMs + (frameIdx / fps) * 1000 * speed;
+      const mapTimeMs = timeMapper.outSecToMapMs(frameIdx / fps);
       renderer.renderFrame(ctx, width, height, mapTimeMs, settings);
 
       const timestampUs = Math.round((frameIdx / fps) * 1_000_000);
@@ -898,6 +914,7 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
     fps,
     bitrateBps,
     speed,
+    timeMapper,
     totalFrames,
     durationMapMs,
     gameplayStartMs,
@@ -964,7 +981,8 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
 
   // Start audio playback synced with recording start (including optional intro lead-in and skip)
   audioEngine.setVolumes(settings.musicVolume, settings.hitsoundVolume);
-  audioEngine.setPlaybackRate(speed);
+  audioEngine.setDynamicModVolume(1, 1);
+  audioEngine.setPlaybackRate(timeMapper.rateAtMapMs(minTimeMs));
   audioEngine.play(minTimeMs, gameplayStartMs);
   recorder.start(250);
 
@@ -977,8 +995,18 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
         return;
       }
       const mapTimeMs = audioEngine.getCurrentMapTimeMs();
+      if (timeMapper.isDynamic) {
+        audioEngine.setLivePlaybackRate(timeMapper.rateAtMapMs(mapTimeMs));
+      }
       audioEngine.tickHitsounds(mapTimeMs, 80);
-      renderer.renderFrame(ctx, width, height, mapTimeMs, settings);
+      const renderedState = renderer.renderFrame(ctx, width, height, mapTimeMs, settings);
+      if (settings.mods.includes('MU')) {
+        const { musicScale, sfxScale } = computeMutedModScale(
+          renderedState.combo,
+          settings.modSettings,
+        );
+        audioEngine.setDynamicModVolume(musicScale, sfxScale);
+      }
 
       const prog = Math.max(0, Math.min(1, (mapTimeMs - minTimeMs) / Math.max(1, totalRenderMs)));
       const curFrame = Math.min(totalFrames, Math.floor(prog * totalFrames));

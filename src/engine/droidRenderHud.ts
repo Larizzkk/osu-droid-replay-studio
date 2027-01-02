@@ -1,4 +1,8 @@
 import type { OrdRenderContext } from './ordHudRenderers';
+import {
+  drawLeaderboardAvatar,
+  getHudLeaderboardTracker,
+} from './leaderboardAnim';
 
 const DR_PINK = '#c26a6e';
 const DR_PANEL = '#1c1c1c';
@@ -302,70 +306,97 @@ function drawCpolPresses(c: OrdRenderContext): void {
 }
 
 function drawCpolLeaderboard(c: OrdRenderContext): void {
-  const { ctx, leaderboardOpponents, playerName, state, displayAcc, displayScore, displayPp, gradeText, traceRoundedRect } = c;
+  const { ctx, leaderboardOpponents, playerName, state, displayAcc, displayScore, displayPp, gradeText, traceRoundedRect, frameDt, didSeek } = c;
   if (leaderboardOpponents.length === 0) return;
-
-  // Compact CPOL-style rolling rows below presses on the right (x=1016, w=252)
-  const rows = [
-    ...leaderboardOpponents.slice(0, 4).map((o) => ({
-      name: o.name,
-      score: o.score,
-      combo: o.combo,
-      isSelf: false,
-    })),
-    {
-      name: playerName,
-      score: Math.round(displayScore),
-      combo: Math.round(state.combo),
-      isSelf: true,
-    },
-  ].sort((a, b) => b.score - a.score);
 
   const startY = 356;
   const pitch = 46;
   const left = 1018;
   const rowW = 248;
+  const tracker = getHudLeaderboardTracker('dr-cpol');
+  const { rows } = tracker.update(
+    `dr-cpol:${leaderboardOpponents.length}`,
+    leaderboardOpponents,
+    {
+      name: playerName,
+      score: Math.round(displayScore),
+      combo: Math.round(state.combo),
+      avatarUrl: c.playerAvatarUrl,
+    },
+    5,
+    pitch,
+    state.time,
+    frameDt,
+    didSeek,
+  );
 
-  for (let i = 0; i < Math.min(5, rows.length); i++) {
+  for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
-    const y = startY + i * pitch;
+    const drawH = 42 * r.scale;
+    const drawW = rowW * r.scale;
+    const y = startY + r.y;
+    const rx = left - (drawW - rowW);
+
+    ctx.save();
+    ctx.globalAlpha = r.alpha;
+    traceRoundedRect(ctx, rx, y - drawH * 0.5, drawW, drawH, 8);
     if (r.isSelf) {
-      traceRoundedRect(ctx, left, y - 21, rowW, 42, 8);
-      ctx.fillStyle = 'rgba(38, 38, 38, 0.85)';
-      ctx.fill();
-      traceRoundedRect(ctx, left + 7, y - 11, 4, 22, 2);
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = 'rgba(38, 38, 38, 0.88)';
       ctx.fill();
     } else {
-      traceRoundedRect(ctx, left, y - 21, rowW, 42, 8);
-      ctx.fillStyle = 'rgba(20, 20, 24, 0.45)';
+      ctx.fillStyle = 'rgba(20, 20, 24, 0.48)';
+      ctx.fill();
+    }
+    if (r.climbFlash > 0.03 || r.dropFlash > 0.03) {
+      const up = r.climbFlash >= r.dropFlash;
+      const g = Math.max(r.climbFlash, r.dropFlash);
+      traceRoundedRect(ctx, rx, y - drawH * 0.5, drawW, drawH, 8);
+      ctx.fillStyle = up
+        ? `rgba(74, 222, 128, ${(g * 0.28).toFixed(3)})`
+        : `rgba(248, 113, 113, ${(g * 0.28).toFixed(3)})`;
+      ctx.fill();
+    }
+    if (r.isSelf || r.climbFlash > 0.05 || r.dropFlash > 0.05) {
+      traceRoundedRect(ctx, rx + 5, y - 11, 3.5, 22, 2);
+      ctx.fillStyle =
+        r.climbFlash > 0.1 ? '#4ADE80' : r.dropFlash > 0.1 ? '#F87171' : '#ffffff';
       ctx.fill();
     }
 
-    ctx.save();
-    ctx.font = '700 13px "Space Grotesk", "Nunito", sans-serif';
-    ctx.fillStyle = '#ffffff';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(i + 1), left + 22, y);
+    // Player avatar
+    drawLeaderboardAvatar(
+      ctx,
+      r.avatarUrl,
+      r.isSelf ? c.playerAvatarImg : null,
+      r.name,
+      rx + 12,
+      y - 13,
+      26,
+      5,
+      r.isSelf ? '#F4A9C4' : '#94A3B8',
+      traceRoundedRect,
+      c.onAssetReady,
+    );
 
-    ctx.textAlign = 'left';
     ctx.font = '700 12px "Nunito", sans-serif';
-    c.drawTruncatedText(ctx, r.name, left + 40, y - 7, 128);
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    c.drawTruncatedText(ctx, r.name, rx + 44, y - 7, 112);
 
-    ctx.font = '500 11px "Nunito", sans-serif';
+    ctx.font = '500 10px "Nunito", sans-serif';
     ctx.fillStyle = '#c8c8c8';
-    ctx.fillText(`${r.combo}x`, left + 40, y + 9);
+    ctx.fillText(`#${r.rank} · ${r.combo}x`, rx + 44, y + 8);
 
     ctx.textAlign = 'right';
     ctx.font = '700 12px "Nunito", sans-serif';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(spaceNum(r.score), left + rowW - 10, y - 7);
+    ctx.fillStyle = r.climbFlash > 0.1 ? '#4ADE80' : r.dropFlash > 0.1 ? '#F87171' : '#ffffff';
+    ctx.fillText(spaceNum(r.score), rx + drawW - 10, y - 7);
 
     if (r.isSelf) {
       ctx.font = '500 10px "Nunito", sans-serif';
       ctx.fillStyle = CPOL_GRADE_COLORS[gradeText] ?? '#ffffff';
-      ctx.fillText(`${(displayAcc * 100).toFixed(2)}% · ${Math.round(displayPp)}pp`, left + rowW - 10, y + 9);
+      ctx.fillText(`${(displayAcc * 100).toFixed(2)}% · ${Math.round(displayPp)}pp`, rx + drawW - 10, y + 8);
     }
     ctx.restore();
   }

@@ -23,6 +23,7 @@ import { isTosuFullHudPreset, resolveHudPreset } from './hudPresets';
 import { drawTosuFullScreenHud, type KeyTrailSegment } from './tosuHudRenderers';
 import { drawOrdPresetHud } from './ordHudRenderers';
 import { drawDroidRenderPresetHud } from './droidRenderHud';
+import { drawLeaderboardAvatar } from './leaderboardAnim';
 import type {
   ActiveGameplayState,
   ApproachDifferentStyle,
@@ -280,7 +281,7 @@ export class OsuReplayRenderer {
   private strainGraphInactiveCache: HTMLCanvasElement | null = null;
   private strainGraphActiveCache: HTMLCanvasElement | null = null;
   private strainGraphCacheKey = '';
-  private leaderboardSortedOpponents: Array<{ scoreId: string; name: string; score: number; combo: number; scoreLabel: string }> = [];
+  private leaderboardSortedOpponents: Array<{ scoreId: string; name: string; score: number; combo: number; scoreLabel: string; avatarUrl?: string }> = [];
   private leaderboardCacheKey = '';
   private sliderBallFrames: Array<ImageBitmap | HTMLImageElement> = [];
   private spinnerTrackCache = new Map<number, SpinnerSampleTrack>();
@@ -382,6 +383,10 @@ export class OsuReplayRenderer {
       b: number;
       a: number;
       rank: number;
+      rankDelta: number;
+      deltaStartMs: number;
+      climbStartMs: number;
+      dropStartMs: number;
       initialized: boolean;
     }
   >();
@@ -392,6 +397,7 @@ export class OsuReplayRenderer {
     name: string;
     scoreLabel: string;
     comboLabel: string;
+    avatarUrl?: string;
     isSelf: boolean;
     isOwnScore: boolean;
     y: number;
@@ -401,6 +407,10 @@ export class OsuReplayRenderer {
     b: number;
     a: number;
     flash: number;
+    climbFlash: number;
+    dropFlash: number;
+    rankDelta: number;
+    deltaAlpha: number;
     scale: number;
   }> = [];
 
@@ -631,6 +641,9 @@ export class OsuReplayRenderer {
       modSettings,
       csMode,
     );
+    this.clearSliderCache();
+    this.autoTrail.length = 0;
+    this.pointerMotionMap.clear();
     const firstNonSpinner = this.map.hitObjects.findIndex((o) => o.type !== 'spinner');
     this.firstAdjustableObjIndex = firstNonSpinner >= 0 ? firstNonSpinner : 0;
 
@@ -638,7 +651,7 @@ export class OsuReplayRenderer {
     const built = buildReplayTimelineStats(
       this.map,
       this.replay,
-      settings.useReplay,
+      eff.useReplay,
       hr,
       this.diff.hitWindow300,
       this.diff.hitWindow100,
@@ -650,14 +663,14 @@ export class OsuReplayRenderer {
 
     // Precompute spinner rotation tracks once for O(log M) drawSpinner lookup
     this.spinnerTrackCache.clear();
-    const useRealReplay = settings.useReplay && this.replay !== null && this.replay.frames.length > 0;
+    const useRealReplay = eff.useReplay && this.replay !== null && this.replay.frames.length > 0;
     if (useRealReplay && this.replay) {
       for (let i = 0; i < this.map.hitObjects.length; i++) {
         const obj = this.map.hitObjects[i];
         if (obj.type === 'spinner') {
           this.spinnerTrackCache.set(
             obj.index,
-            precomputeSpinnerSamples(this.replay, obj.time, obj.endTime, false, this.map),
+            precomputeSpinnerSamples(this.replay, obj.time, obj.endTime, hr, this.map),
           );
         }
       }
@@ -675,6 +688,9 @@ export class OsuReplayRenderer {
     let hitCount = 0;
     let offsetMean = 0;
     let offsetM2 = 0;
+    const hasSD = mods.includes('SD');
+    const hasPF = mods.includes('PF');
+    let sdFailed = false;
     const hitObjs = this.map.hitObjects;
     const hpDiff = Math.max(0, this.diff.hp);
     const drainScale = (0.008 + hpDiff * 0.004) / 1000;
@@ -683,7 +699,7 @@ export class OsuReplayRenderer {
       const prevTime = idx > 0 ? built.events[idx - 1].time : (hitObjs[0]?.time ?? 0);
       const gapMs = Math.max(0, ev.time - prevTime);
       // Skip passive drain across long breaks (>= 3.5s) matching BreakAnimator
-      if (gapMs < 3500) {
+      if (!sdFailed && gapMs < 3500) {
         hp = Math.max(0.02, hp - gapMs * drainScale);
       }
 
@@ -697,19 +713,34 @@ export class OsuReplayRenderer {
 
       if (ev.judgement === 300) {
         c300++;
-        hp = Math.min(1, hp + 0.055);
+        if (!sdFailed) hp = Math.min(1, hp + 0.055);
       } else if (ev.judgement === 100) {
         c100++;
         comboHas100 = true;
-        hp = Math.min(1, hp + 0.022);
+        if (hasPF) {
+          sdFailed = true;
+          hp = 0;
+        } else if (!sdFailed) {
+          hp = Math.min(1, hp + 0.022);
+        }
       } else if (ev.judgement === 50) {
         c50++;
         comboHas50OrMiss = true;
-        hp = Math.max(0.04, hp - (0.02 + hpDiff * 0.004));
+        if (hasPF) {
+          sdFailed = true;
+          hp = 0;
+        } else if (!sdFailed) {
+          hp = Math.max(0.04, hp - (0.02 + hpDiff * 0.004));
+        }
       } else {
         cMiss++;
         comboHas50OrMiss = true;
-        hp = Math.max(0.02, hp - (0.075 + hpDiff * 0.008));
+        if (hasSD || hasPF) {
+          sdFailed = true;
+          hp = 0;
+        } else if (!sdFailed) {
+          hp = Math.max(0.02, hp - (0.075 + hpDiff * 0.008));
+        }
       }
 
       const obj = hitObjs[idx];
@@ -896,10 +927,11 @@ export class OsuReplayRenderer {
   public getMutedAudioCurve(
     settings: RenderSettings,
   ): Array<{ timeMs: number; musicScale: number; sfxScale: number }> | undefined {
-    if (!settings.mods.includes('MU') || this.judgementEvents.length === 0) return undefined;
-    const inverse = Boolean(settings.modSettings?.mutedInverse);
-    const count = Math.max(1, settings.modSettings?.mutedComboCount ?? 100);
-    const affectsSfx = Boolean(settings.modSettings?.mutedAffectsHitSounds);
+    const eff = resolveEffectiveRenderSettings(settings, this.replay);
+    if (!eff.mods.includes('MU') || this.judgementEvents.length === 0) return undefined;
+    const inverse = Boolean(eff.modSettings?.mutedInverse);
+    const count = Math.max(1, eff.modSettings?.mutedComboCount ?? 100);
+    const affectsSfx = Boolean(eff.modSettings?.mutedAffectsHitSounds);
     const curve: Array<{ timeMs: number; musicScale: number; sfxScale: number }> = [];
     const initFrac = 0;
     const initVol = inverse ? initFrac : 1 - initFrac;
@@ -1746,14 +1778,63 @@ export class OsuReplayRenderer {
     // 4. Sample active pointers / Auto cursor (including Danser dance movers) + tap stats
     const speedMult = this.diff.speedMultiplier || 1;
     let pointers: SampledReplayPointer[];
+    const isRelaxReplay = Boolean(
+      useRealReplay &&
+        this.replay &&
+        (settings.mods.includes('RX') || this.replay.mods.includes('RX')),
+    );
     if (useRealReplay && this.replay) {
       pointers = sampleReplayPointers(this.replay, timeMs, hardRock, this.map);
-      const tapStats = getReplayTapStatsAt(this.replay, timeMs, 1000 * speedMult);
-      this.k1Count = tapStats.k1Count;
-      this.k2Count = tapStats.k2Count;
-      this.tapsPerSec = tapStats.tapsInWindow;
-      state.k1Pressed = pointers.some((p) => p.down && p.id % 2 === 0);
-      state.k2Pressed = pointers.some((p) => p.down && p.id % 2 === 1);
+      if (isRelaxReplay) {
+        // For Relax (RX) replays, synthesize clean alternating K1/K2 auto-taps
+        // synced to beatmap objects instead of showing raw screen holds.
+        let k1c = 0;
+        let k2c = 0;
+        let k1Down = false;
+        let k2Down = false;
+        let tapsRecent = 0;
+        const tpsCutoff = timeMs - 1000 * speedMult;
+        let nextAlt = 0; // 0 = K1, 1 = K2
+        for (let oi = 0; oi < hitObjects.length; oi++) {
+          const obj = hitObjects[oi];
+          if (obj.time > timeMs) break;
+          // Skip completely missed objects: Relax does not tap when cursor never aimed the object
+          if (this.judgementEvents[oi]?.judgement === 0) continue;
+          const useKey = obj.type === 'spinner' ? 0 : nextAlt;
+          if (obj.type !== 'spinner') nextAlt = nextAlt === 0 ? 1 : 0;
+          if (useKey === 0) k1c++;
+          else k2c++;
+          if (obj.time >= tpsCutoff) tapsRecent++;
+          const nextObj = hitObjects[oi + 1];
+          const holdEnd =
+            obj.type === 'circle'
+              ? obj.time +
+                Math.max(
+                  32 * speedMult,
+                  Math.min(
+                    95 * speedMult,
+                    nextObj ? (nextObj.time - obj.time) * 0.48 : 80 * speedMult,
+                  ),
+                )
+              : Math.max(obj.time + 40 * speedMult, obj.endTime);
+          if (timeMs >= obj.time && timeMs <= holdEnd) {
+            if (useKey === 0) k1Down = true;
+            else k2Down = true;
+          }
+        }
+        this.k1Count = k1c;
+        this.k2Count = k2c;
+        this.tapsPerSec = tapsRecent;
+        state.k1Pressed = k1Down;
+        state.k2Pressed = k2Down;
+      } else {
+        const tapStats = getReplayTapStatsAt(this.replay, timeMs, 1000 * speedMult);
+        this.k1Count = tapStats.k1Count;
+        this.k2Count = tapStats.k2Count;
+        this.tapsPerSec = tapStats.tapsInWindow;
+        state.k1Pressed = pointers.some((p) => p.down && p.id % 2 === 0);
+        state.k2Pressed = pointers.some((p) => p.down && p.id % 2 === 1);
+      }
     } else {
       const danceStyle: AutoPlayStyle = settings.autoPlayStyle ?? 'spline';
       const auto = sampleAutoCursor(hitObjects, timeMs, hardRock, danceStyle, {
@@ -5309,7 +5390,7 @@ export class OsuReplayRenderer {
 
   private computeGradeKey(state: ActiveGameplayState, mods: string[]): string {
     const total = state.count300 + state.count100 + state.count50 + state.countMiss;
-    const silver = mods.includes('HD') || mods.includes('FL');
+    const silver = mods.includes('HD') || mods.includes('FL') || mods.includes('TC');
     if (total === 0) return silver ? 'ranking-xh-small' : 'ranking-x-small';
     if (state.count100 === 0 && state.count50 === 0 && state.countMiss === 0) {
       return silver ? 'ranking-xh-small' : 'ranking-x-small';
@@ -5660,7 +5741,7 @@ export class OsuReplayRenderer {
       const lbKey = `${this.leaderboardScores.length}:${liveScoreId}`;
       if (this.leaderboardCacheKey !== lbKey) {
         this.leaderboardCacheKey = lbKey;
-        const opp: Array<{ scoreId: string; name: string; score: number; combo: number; scoreLabel: string }> = [];
+        const opp: Array<{ scoreId: string; name: string; score: number; combo: number; scoreLabel: string; avatarUrl?: string }> = [];
         for (let sIdx = 0; sIdx < this.leaderboardScores.length; sIdx++) {
           const sc = this.leaderboardScores[sIdx];
           if (liveScoreId && sc.scoreId === liveScoreId) continue;
@@ -5670,6 +5751,7 @@ export class OsuReplayRenderer {
             score: sc.score,
             combo: sc.combo,
             scoreLabel: sc.score.toLocaleString('en-US'),
+            avatarUrl: sc.avatarUrl,
           });
         }
         opp.sort((a, b) => b.score - a.score);
@@ -5689,6 +5771,8 @@ export class OsuReplayRenderer {
           playerName,
           bgImage: this.bgImage,
           playerAvatarImg: this.playerAvatarImg,
+          playerAvatarUrl: this.playerAvatarUrl || undefined,
+          onAssetReady: this.onAssetReady,
           lastJudgIdx,
           recentHits: state.recentHitOffsets,
           leaderboardOpponents: this.leaderboardSortedOpponents,
@@ -5753,6 +5837,9 @@ export class OsuReplayRenderer {
         state,
         playerName,
         bgImage: this.bgImage,
+        playerAvatarImg: this.playerAvatarImg,
+        playerAvatarUrl: this.playerAvatarUrl || undefined,
+        onAssetReady: this.onAssetReady,
         lastJudgIdx,
         judgementEvents: this.judgementEvents,
         recentHits: state.recentHitOffsets,
@@ -6479,7 +6566,7 @@ export class OsuReplayRenderer {
         const lbKey = `${this.leaderboardScores.length}:${liveScoreId}`;
         if (this.leaderboardCacheKey !== lbKey) {
           this.leaderboardCacheKey = lbKey;
-          const opp: Array<{ scoreId: string; name: string; score: number; combo: number; scoreLabel: string }> = [];
+          const opp: Array<{ scoreId: string; name: string; score: number; combo: number; scoreLabel: string; avatarUrl?: string }> = [];
           for (let s = 0; s < this.leaderboardScores.length; s++) {
             const sc = this.leaderboardScores[s];
             if (liveScoreId && sc.scoreId === liveScoreId) continue;
@@ -6489,6 +6576,7 @@ export class OsuReplayRenderer {
               score: sc.score,
               combo: sc.combo,
               scoreLabel: sc.score.toLocaleString('en-US'),
+              avatarUrl: sc.avatarUrl,
             });
           }
           opp.sort((a, b) => b.score - a.score);
@@ -6566,6 +6654,7 @@ export class OsuReplayRenderer {
           const ta = 0.5;
 
           let anim = this.leaderboardAnimMap.get(entryKey);
+          const curRank = i + 1;
           if (!anim) {
             anim = {
               y: targetY,
@@ -6574,7 +6663,11 @@ export class OsuReplayRenderer {
               g: tg,
               b: tb,
               a: ta,
-              rank: i + 1,
+              rank: curRank,
+              rankDelta: 0,
+              deltaStartMs: -1e9,
+              climbStartMs: -1e9,
+              dropStartMs: -1e9,
               initialized: true,
             };
             this.leaderboardAnimMap.set(entryKey, anim);
@@ -6585,8 +6678,20 @@ export class OsuReplayRenderer {
             anim.g = tg;
             anim.b = tb;
             anim.a = ta;
-            anim.rank = i + 1;
+            anim.rank = curRank;
+            anim.rankDelta = 0;
+            anim.deltaStartMs = -1e9;
+            anim.climbStartMs = -1e9;
+            anim.dropStartMs = -1e9;
           } else {
+            if (anim.rank !== curRank) {
+              const delta = anim.rank - curRank; // >0 climbed, <0 dropped
+              anim.rankDelta = delta;
+              anim.deltaStartMs = timeMs;
+              if (delta > 0) anim.climbStartMs = timeMs;
+              else if (delta < 0) anim.dropStartMs = timeMs;
+              anim.rank = curRank;
+            }
             const targetA = isVisibleTarget ? 1 : 0;
             anim.y += (targetY - anim.y) * moveAlpha;
             anim.alpha += (targetA - anim.alpha) * fadeAlpha;
@@ -6594,19 +6699,30 @@ export class OsuReplayRenderer {
             anim.g += (tg - anim.g) * colorAlpha;
             anim.b += (tb - anim.b) * colorAlpha;
             anim.a += (ta - anim.a) * colorAlpha;
-            anim.rank = i + 1;
           }
 
           if (anim.alpha < 0.025) continue;
 
-          // Subtle scale pop during overtake flash
-          const popScale = isSelf && flashActive > 0.01 ? 1 + 0.045 * flashActive * flashActive : 1;
+          const climbAge = (timeMs - anim.climbStartMs) * 0.001;
+          const dropAge = (timeMs - anim.dropStartMs) * 0.001;
+          const deltaAge = (timeMs - anim.deltaStartMs) * 0.001;
+          const climbFlash = climbAge >= 0 && climbAge < 1.1 ? 1 - climbAge / 1.1 : 0;
+          const dropFlash = dropAge >= 0 && dropAge < 1.1 ? 1 - dropAge / 1.1 : 0;
+          const deltaAlpha =
+            deltaAge >= 0 && deltaAge < 2.2
+              ? deltaAge < 1.5
+                ? 1
+                : Math.max(0, 1 - (deltaAge - 1.5) / 0.7)
+              : 0;
+          const anyPulse = Math.max(isSelf ? flashActive : 0, climbFlash, dropFlash);
+          const popScale = isSelf && anyPulse > 0.01 ? 1 + 0.045 * anyPulse * anyPulse : 1;
           vis.push({
             key: entryKey,
-            rank: i + 1,
+            rank: curRank,
             name: isSelf ? playerName : o!.name,
             scoreLabel: isSelf ? selfScoreLabel : o!.scoreLabel,
             comboLabel: isSelf ? selfComboLabel : `${o!.combo.toLocaleString('en-US')}x`,
+            avatarUrl: isSelf ? (this.playerAvatarUrl || undefined) : o!.avatarUrl,
             isSelf,
             isOwnScore,
             y: anim.y,
@@ -6616,6 +6732,10 @@ export class OsuReplayRenderer {
             b: anim.b,
             a: anim.a,
             flash: isSelf ? flashActive : 0,
+            climbFlash,
+            dropFlash,
+            rankDelta: anim.rankDelta,
+            deltaAlpha,
             scale: popScale,
           });
         }
@@ -6664,22 +6784,62 @@ export class OsuReplayRenderer {
               ctx.fill();
             }
 
-            // Left accent bar highlighting current player / own score
-            if (item.isSelf || item.isOwnScore) {
-              ctx.fillStyle = item.flash > 0.05 ? '#FFFFFF' : item.isSelf ? '#7BB6FF' : '#FF8A8A';
+            // Left accent bar highlighting current player / own score / climb / drop
+            if (item.isSelf || item.isOwnScore || item.climbFlash > 0.05 || item.dropFlash > 0.05) {
+              ctx.fillStyle =
+                item.climbFlash > 0.1
+                  ? '#4ADE80'
+                  : item.dropFlash > 0.1
+                    ? '#F87171'
+                    : item.flash > 0.05
+                      ? '#FFFFFF'
+                      : item.isSelf
+                        ? '#7BB6FF'
+                        : '#FF8A8A';
               ctx.fillRect(rx, drawY + 2, Math.max(2, 3 * hudScale), drawH - 4);
             }
 
-            // Big translucent #rank on the right (HUDLeaderboard.kt: CaptionFont, 0.6/0.6/0.6/0.9)
+            // Climb / drop glow overlay
+            if (item.climbFlash > 0.03 || item.dropFlash > 0.03) {
+              ctx.fillStyle =
+                item.climbFlash >= item.dropFlash
+                  ? `rgba(74, 222, 128, ${(item.climbFlash * 0.24).toFixed(3)})`
+                  : `rgba(248, 113, 113, ${(item.dropFlash * 0.24).toFixed(3)})`;
+              ctx.fillRect(rx, drawY, drawW, drawH);
+            }
+
+            // Player avatar thumbnail (Vanilla or RX via protected proxy)
+            const avSize = Math.max(18, Math.round(drawH - 10 * hudScale));
+            const avX = rx + Math.max(6, 7 * hudScale);
+            const avY = drawY + (drawH - avSize) * 0.5;
+            drawLeaderboardAvatar(
+              ctx,
+              item.avatarUrl,
+              item.isSelf ? this.playerAvatarImg : null,
+              item.name,
+              avX,
+              avY,
+              avSize,
+              Math.max(3, 5 * hudScale),
+              item.isSelf ? '#7BB6FF' : '#F4A9C4',
+              (c, bx, by, bw, bh, br) => this.traceRoundedRect(c, bx, by, bw, bh, br),
+              this.onAssetReady,
+            );
+
+            // Big translucent #rank on the right + animated ▲/▼ rank delta badge
             ctx.textAlign = 'right';
             ctx.textBaseline = 'middle';
             ctx.font = `700 ${rankPx}px "JetBrains Mono", monospace`;
             ctx.fillStyle =
-              item.flash > 0.05
-                ? 'rgba(255, 255, 255, 0.92)'
-                : item.isSelf
-                  ? 'rgba(215, 232, 255, 0.55)'
-                  : 'rgba(210, 210, 210, 0.48)';
+              item.climbFlash > 0.1
+                ? 'rgba(74, 222, 128, 0.9)'
+                : item.dropFlash > 0.1
+                  ? 'rgba(248, 113, 113, 0.9)'
+                  : item.flash > 0.05
+                    ? 'rgba(255, 255, 255, 0.92)'
+                    : item.isSelf
+                      ? 'rgba(215, 232, 255, 0.65)'
+                      : 'rgba(210, 210, 210, 0.48)';
             ctx.fillText(`#${item.rank}`, rx + drawW - 8 * hudScale, drawY + drawH * 0.52);
 
             // 3-line info text (ScoreBoardItem.get(): userName, score, maxCombo+"x")
@@ -6687,9 +6847,10 @@ export class OsuReplayRenderer {
             ctx.textBaseline = 'top';
             ctx.font = `600 ${infoPx}px "JetBrains Mono", monospace`;
             ctx.fillStyle = 'rgba(240, 240, 240, 0.96)';
-            const textX = rx + 8 * hudScale;
+            const textX = avX + avSize + Math.max(5, 6 * hudScale);
             const textTop = drawY + Math.max(4, (drawH - lineGap * 3) * 0.5 + 1);
-            this.drawTruncatedText(ctx, item.name, textX, textTop, drawW * 0.64);
+            const maxTextW = Math.max(40, drawW - (textX - rx) - rankPx * 1.65);
+            this.drawTruncatedText(ctx, item.name, textX, textTop, maxTextW);
             ctx.fillStyle = item.isSelf ? '#EAF2FF' : 'rgba(235, 235, 235, 0.9)';
             ctx.fillText(item.scoreLabel, textX, textTop + lineGap);
             ctx.fillStyle = 'rgba(210, 222, 235, 0.85)';

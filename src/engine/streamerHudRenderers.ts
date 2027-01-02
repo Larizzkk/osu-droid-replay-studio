@@ -1,4 +1,8 @@
 import type { TosuHudBounds, TosuHudContext } from './tosuHudRenderers';
+import {
+  drawLeaderboardAvatar,
+  getHudLeaderboardTracker,
+} from './leaderboardAnim';
 
 function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
@@ -388,35 +392,73 @@ function drawBroadcastOverlay(t: TosuHudContext, s: number): TosuHudBounds {
   ctx.fillStyle = t.smoothRankColor;
   ctx.fillText(t.gradeText, w - 24 * s, 31 * s);
 
-  // Left mini-leaderboard
+  // Left animated broadcast mini-leaderboard
   if (t.leaderboardOpponents.length > 0) {
-    const rows = [
-      ...t.leaderboardOpponents.slice(0, 4).map((o) => ({ name: o.name, score: o.score, self: false })),
-      { name: t.playerName, score: Math.round(t.displayScore), self: true },
-    ].sort((a, b) => b.score - a.score);
-
+    const rowStep = 38 * s;
     const lx = 18 * s;
     const ly = 96 * s;
-    const lw = 250 * s;
-    ctx.fillStyle = 'rgba(10, 14, 22, 0.72)';
-    ctx.fillRect(lx, ly, lw, Math.min(5, rows.length) * 34 * s + 10 * s);
-    ctx.fillStyle = '#38BDF8';
-    ctx.fillRect(lx, ly, 3 * s, Math.min(5, rows.length) * 34 * s + 10 * s);
+    const lw = 276 * s;
+    const tracker = getHudLeaderboardTracker('streamer-broadcast');
+    const { rows } = tracker.update(
+      `bc:${t.leaderboardOpponents.length}:${Math.round(rowStep)}`,
+      t.leaderboardOpponents,
+      {
+        name: t.playerName,
+        score: Math.round(t.displayScore),
+        combo: Math.round(state.combo),
+        avatarUrl: t.playerAvatarUrl,
+      },
+      5,
+      rowStep,
+      state.time,
+      t.frameDt,
+      t.didSeek,
+    );
 
-    rows.slice(0, 5).forEach((r, i) => {
-      const ry = ly + 22 * s + i * 34 * s;
-      if (r.self) {
+    const panelH = Math.min(5, Math.max(1, rows.length)) * rowStep + 10 * s;
+    ctx.fillStyle = 'rgba(10, 14, 22, 0.78)';
+    ctx.fillRect(lx, ly, lw, panelH);
+    ctx.fillStyle = '#38BDF8';
+    ctx.fillRect(lx, ly, 3 * s, panelH);
+
+    rows.forEach((r) => {
+      const ry = ly + 24 * s + r.y;
+      ctx.save();
+      ctx.globalAlpha = r.alpha;
+      if (r.isSelf) {
         ctx.fillStyle = 'rgba(56, 189, 248, 0.2)';
-        ctx.fillRect(lx + 3 * s, ry - 14 * s, lw - 6 * s, 28 * s);
+        ctx.fillRect(lx + 3 * s, ry - 16 * s, lw - 6 * s, 32 * s);
       }
-      ctx.font = `700 ${Math.round(12 * s)}px "JetBrains Mono", monospace`;
-      ctx.fillStyle = r.self ? '#38BDF8' : '#94A3B8';
+      if (r.climbFlash > 0.03 || r.dropFlash > 0.03) {
+        const up = r.climbFlash >= r.dropFlash;
+        const g = Math.max(r.climbFlash, r.dropFlash);
+        ctx.fillStyle = up
+          ? `rgba(74, 222, 128, ${(g * 0.28).toFixed(3)})`
+          : `rgba(248, 113, 113, ${(g * 0.28).toFixed(3)})`;
+        ctx.fillRect(lx + 3 * s, ry - 16 * s, lw - 6 * s, 32 * s);
+      }
+      drawLeaderboardAvatar(
+        ctx,
+        r.avatarUrl,
+        r.isSelf ? t.playerAvatarImg : null,
+        r.name,
+        lx + 10 * s,
+        ry - 11 * s,
+        22 * s,
+        4 * s,
+        r.isSelf ? '#38BDF8' : '#94A3B8',
+        t.traceRoundedRect,
+        t.onAssetReady,
+      );
+      ctx.font = `700 ${Math.round(11 * s)}px "JetBrains Mono", monospace`;
+      ctx.fillStyle = r.climbFlash > 0.1 ? '#4ADE80' : r.dropFlash > 0.1 ? '#F87171' : r.isSelf ? '#38BDF8' : '#94A3B8';
       ctx.textAlign = 'left';
-      ctx.fillText(`#${i + 1}`, lx + 12 * s, ry);
+      ctx.fillText(`#${r.rank}`, lx + 38 * s, ry);
       ctx.fillStyle = '#FFFFFF';
-      t.drawTruncatedText(ctx, r.name, lx + 42 * s, ry, 120 * s);
+      t.drawTruncatedText(ctx, r.name, lx + 62 * s, ry, 112 * s);
       ctx.textAlign = 'right';
       ctx.fillText(spaceNum(r.score), lx + lw - 10 * s, ry);
+      ctx.restore();
     });
   }
 

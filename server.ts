@@ -950,6 +950,72 @@ function normalizeOsuDroidScore(raw: Record<string, unknown>): {
   };
 }
 
+const ALLOWED_AVATAR_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+function detectSafeImageMime(buf: Buffer, headerType: string | null): string | null {
+  if (!buf || buf.length < 12) return null;
+  const normalizedHeader = (headerType || '').split(';')[0].trim().toLowerCase();
+  if (normalizedHeader && !ALLOWED_AVATAR_TYPES.has(normalizedHeader)) return null;
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // GIF: GIF87a or GIF89a
+  if (
+    buf[0] === 0x47 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x38 &&
+    (buf[4] === 0x37 || buf[4] === 0x39) &&
+    buf[5] === 0x61
+  ) {
+    return 'image/gif';
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buf[0] === 0x52 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x46 &&
+    buf[8] === 0x57 &&
+    buf[9] === 0x45 &&
+    buf[10] === 0x42 &&
+    buf[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function sendSafeAvatarBuffer(
+  res: express.Response,
+  buf: Buffer,
+  contentType: string,
+  upstreamHost: string,
+): void {
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "default-src 'none'");
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('X-Upstream-Host', upstreamHost);
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.send(buf);
+}
+
 app.get('/api/osudroid/avatar/:uid', async (req, res) => {
   const uid = req.params.uid.trim();
   if (!/^\d{1,12}$/.test(uid)) {
@@ -959,9 +1025,7 @@ app.get('/api/osudroid/avatar/:uid', async (req, res) => {
   const cacheKey = `osudroid-avatar:${uid}`;
   const cached = assetCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
-    res.setHeader('Content-Type', cached.contentType);
-    res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.send(cached.data);
+    sendSafeAvatarBuffer(res, cached.data, cached.contentType, 'new.osudroid.moe');
     return;
   }
   const urls =
@@ -976,11 +1040,43 @@ app.get('/api/osudroid/avatar/:uid', async (req, res) => {
       const r = await safeFetch(url, { timeoutMs: 7_000 });
       if (!r.ok) continue;
       const buf = await readBoundedBuffer(r, 2 * 1024 * 1024);
-      const ct = r.headers.get('content-type') || 'image/webp';
-      setCache(cacheKey, buf, ct, 60 * 60 * 1000);
-      res.setHeader('Content-Type', ct);
-      res.setHeader('Cache-Control', 'public, max-age=3600');
-      res.send(buf);
+      const mime = detectSafeImageMime(buf, r.headers.get('content-type'));
+      if (!mime) continue;
+      setCache(cacheKey, buf, mime, 60 * 60 * 1000);
+      sendSafeAvatarBuffer(res, buf, mime, 'new.osudroid.moe');
+      return;
+    } catch {
+      continue;
+    }
+  }
+  res.status(404).end();
+});
+
+app.get('/api/odrx/avatar/:uid', async (req, res) => {
+  const uid = req.params.uid.trim();
+  if (!/^\d{1,12}$/.test(uid)) {
+    res.status(400).end();
+    return;
+  }
+  const cacheKey = `odrx-avatar:${uid}`;
+  const cached = assetCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    sendSafeAvatarBuffer(res, cached.data, cached.contentType, 'v4rx.me');
+    return;
+  }
+  const urls =
+    uid === '0'
+      ? ['https://v4rx.me/user/avatar/0.png', 'https://new.osudroid.moe/api2/frontend/avatar/default']
+      : [`https://v4rx.me/user/avatar/${uid}.png`, 'https://v4rx.me/user/avatar/0.png'];
+  for (const url of urls) {
+    try {
+      const r = await safeFetch(url, { timeoutMs: 7_000 });
+      if (!r.ok) continue;
+      const buf = await readBoundedBuffer(r, 2 * 1024 * 1024);
+      const mime = detectSafeImageMime(buf, r.headers.get('content-type'));
+      if (!mime) continue;
+      setCache(cacheKey, buf, mime, 60 * 60 * 1000);
+      sendSafeAvatarBuffer(res, buf, mime, 'v4rx.me');
       return;
     } catch {
       continue;
@@ -1295,7 +1391,7 @@ function normalizeOdrxScore(
     bad: safeOptNum(raw.h50),
     miss: safeOptNum(raw.hmiss),
     date: (raw.date as string | number | undefined) ?? undefined,
-    avatarUrl: '/api/osudroid/avatar/0',
+    avatarUrl: uid > 0 ? `/api/odrx/avatar/${uid}` : '/api/odrx/avatar/0',
     server: 'odrx' as const,
   } as ReturnType<typeof normalizeOsuDroidScore> & { server: 'odrx' };
 }
@@ -1390,7 +1486,7 @@ app.get('/api/odrx/profile', async (req, res) => {
         overallPp: finiteNum(stats.pp, 0),
         overallAccuracy: Math.max(0, Math.min(1, acc)),
         playcount: Math.round(finiteNum(stats.playcount, 0)),
-        avatarUrl: '/api/osudroid/avatar/0',
+        avatarUrl: resolvedUid > 0 ? `/api/odrx/avatar/${resolvedUid}` : '/api/odrx/avatar/0',
         topPlays,
         server: 'odrx' as const,
       },
@@ -1489,7 +1585,7 @@ app.get('/api/odrx/top-players', async (_req, res) => {
           pp: finiteNum(st.pp, 0),
           accuracy: Math.max(0, Math.min(1, acc)),
           playcount: Math.round(finiteNum(st.playcount, 0)),
-          avatarUrl: '/api/osudroid/avatar/0',
+          avatarUrl: Math.round(finiteNum(x.id, 0)) > 0 ? `/api/odrx/avatar/${Math.round(finiteNum(x.id, 0))}` : '/api/odrx/avatar/0',
         };
       })
       .filter((p) => p.uid > 0);

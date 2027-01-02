@@ -18,11 +18,17 @@ export interface KeyTrailSegment {
   end: number | null;
 }
 
+import {
+  drawLeaderboardAvatar,
+  getHudLeaderboardTracker,
+} from './leaderboardAnim';
+
 export interface TosuHudLeaderboardEntry {
   scoreId: string;
   name: string;
   score: number;
   combo: number;
+  avatarUrl?: string;
 }
 
 export interface TosuHudContext {
@@ -36,6 +42,9 @@ export interface TosuHudContext {
   state: ActiveGameplayState;
   playerName: string;
   bgImage: HTMLImageElement | null;
+  playerAvatarImg?: HTMLImageElement | null;
+  playerAvatarUrl?: string;
+  onAssetReady?: () => void;
   lastJudgIdx: number;
   judgementEvents: TosuJudgementSample[];
   recentHits: Array<{ time: number; offset: number; judgement: 300 | 100 | 50 | 0 }>;
@@ -1154,48 +1163,89 @@ function drawAnonOverlay(t: TosuHudContext, s: number): TosuHudBounds {
 
   drawModsStrip(t, w - 20 * s, 88 * s, 44 * s, 10 * s);
 
-  // Middle-left compact leaderboard (when enabled & opponents exist)
+  // Middle-left compact animated leaderboard (when enabled & opponents exist)
   if (settings.showLeaderboard !== false && t.leaderboardOpponents.length > 0) {
-    const opp = t.leaderboardOpponents;
-    const selfScore = Math.round(state.score);
-    let selfIdx = 0;
-    while (selfIdx < opp.length && opp[selfIdx].score >= selfScore) selfIdx++;
-    const lbEntries: Array<{ rank: number; name: string; score: number; self: boolean }> = [];
-    for (let i = 0; i < Math.min(4, opp.length + 1); i++) {
-      if (i === selfIdx) lbEntries.push({ rank: i + 1, name: t.playerName, score: selfScore, self: true });
-      else {
-        const oi = i < selfIdx ? i : i - 1;
-        if (opp[oi]) lbEntries.push({ rank: i + 1, name: opp[oi].name, score: opp[oi].score, self: false });
-      }
-    }
-    if (selfIdx >= 4) {
-      lbEntries.push({ rank: selfIdx + 1, name: t.playerName, score: selfScore, self: true });
-    }
-    let ly = 280 * s;
-    for (let i = 0; i < lbEntries.length; i++) {
-      const e = lbEntries[i];
+    const rowH = 48 * s;
+    const rowStep = 54 * s;
+    const rowW = 248 * s;
+    const tracker = getHudLeaderboardTracker('tosu-anon');
+    const { rows } = tracker.update(
+      `tosu-anon:${t.leaderboardOpponents.length}:${Math.round(rowStep)}`,
+      t.leaderboardOpponents,
+      {
+        name: t.playerName,
+        score: Math.round(state.score),
+        combo: state.combo,
+        avatarUrl: t.playerAvatarUrl,
+      },
+      5,
+      rowStep,
+      state.time,
+      t.frameDt,
+      t.didSeek,
+    );
+    const baseY = 272 * s;
+    for (let i = 0; i < rows.length; i++) {
+      const e = rows[i];
+      const dh = rowH * e.scale;
+      const dw = rowW * e.scale;
+      const ly = baseY + e.y - (dh - rowH) * 0.5;
       ctx.save();
-      t.traceRoundedRect(ctx, 20 * s, ly, 220 * s, 48 * s, 10 * s);
-      ctx.fillStyle = e.self ? 'rgba(255, 255, 255, 0.18)' : 'rgba(0, 0, 0, 0.45)';
+      ctx.globalAlpha = e.alpha;
+      t.traceRoundedRect(ctx, 20 * s, ly, dw, dh, 10 * s);
+      ctx.fillStyle = e.isSelf ? 'rgba(255, 255, 255, 0.2)' : 'rgba(0, 0, 0, 0.48)';
       ctx.fill();
-      if (e.self) {
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+      if (e.climbFlash > 0.03 || e.dropFlash > 0.03) {
+        const up = e.climbFlash >= e.dropFlash;
+        const g = Math.max(e.climbFlash, e.dropFlash);
+        t.traceRoundedRect(ctx, 20 * s, ly, dw, dh, 10 * s);
+        ctx.fillStyle = up
+          ? `rgba(74, 222, 128, ${(g * 0.28).toFixed(3)})`
+          : `rgba(248, 113, 113, ${(g * 0.28).toFixed(3)})`;
+        ctx.fill();
+      }
+      if (e.isSelf || e.climbFlash > 0.05 || e.dropFlash > 0.05) {
+        t.traceRoundedRect(ctx, 20 * s, ly, dw, dh, 10 * s);
+        ctx.strokeStyle =
+          e.climbFlash > 0.1
+            ? 'rgba(74, 222, 128, 0.85)'
+            : e.dropFlash > 0.1
+              ? 'rgba(248, 113, 113, 0.85)'
+              : 'rgba(255, 255, 255, 0.52)';
         ctx.lineWidth = 1.2 * s;
         ctx.stroke();
       }
-      ctx.fillStyle = e.self ? '#FFFFFF' : 'rgba(255, 255, 255, 0.65)';
-      ctx.font = `700 ${Math.round(16 * s)}px "Onest", sans-serif`;
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(`#${e.rank}`, 54 * s, ly + 24 * s);
+
+      const avSize = 32 * s;
+      drawLeaderboardAvatar(
+        ctx,
+        e.avatarUrl,
+        e.isSelf ? t.playerAvatarImg : null,
+        e.name,
+        28 * s,
+        ly + (dh - avSize) * 0.5,
+        avSize,
+        7 * s,
+        e.isSelf ? '#FFFFFF' : '#94A3B8',
+        t.traceRoundedRect,
+        t.onAssetReady,
+      );
+
       ctx.textAlign = 'left';
-      ctx.font = `700 ${Math.round(15 * s)}px "Onest", sans-serif`;
-      t.drawTruncatedText(ctx, e.name, 64 * s, ly + 17 * s, 146 * s);
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `700 ${Math.round(14 * s)}px "Onest", sans-serif`;
+      t.drawTruncatedText(ctx, e.name, 68 * s, ly + dh * 0.35, dw - 108 * s);
       ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
-      ctx.font = `500 ${Math.round(12 * s)}px "JetBrains Mono", monospace`;
-      ctx.fillText(commaNum(e.score), 64 * s, ly + 35 * s);
+      ctx.font = `500 ${Math.round(11 * s)}px "JetBrains Mono", monospace`;
+      ctx.fillText(commaNum(e.score), 68 * s, ly + dh * 0.71);
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle =
+        e.climbFlash > 0.1 ? '#4ADE80' : e.dropFlash > 0.1 ? '#F87171' : e.isSelf ? '#FFFFFF' : 'rgba(255, 255, 255, 0.65)';
+      ctx.font = `700 ${Math.round(15 * s)}px "Onest", sans-serif`;
+      ctx.fillText(`#${e.rank}`, 20 * s + dw - 10 * s, ly + dh * 0.5);
       ctx.restore();
-      ly += 54 * s;
     }
   }
 

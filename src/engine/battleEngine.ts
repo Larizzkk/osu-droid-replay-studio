@@ -154,7 +154,7 @@ function easeOutElastic(t: number): number {
 function computeGrade(c300: number, c100: number, c50: number, cMiss: number, mods: ModKey[]): string {
   const total = c300 + c100 + c50 + cMiss;
   if (total === 0) return 'ranking-xh-small';
-  const hdOrFl = mods.includes('HD') || mods.includes('FL');
+  const hdOrFl = mods.includes('HD') || mods.includes('FL') || mods.includes('TC');
   const ratio300 = c300 / total;
   const ratio50 = c50 / total;
   if (c100 === 0 && c50 === 0 && cMiss === 0) return hdOrFl ? 'ranking-xh-small' : 'ranking-x-small';
@@ -401,7 +401,7 @@ export class DanserBattleEngine {
     let score = 0;
     const modScoreMult =
       (entry.mods.includes('HD') ? 1.06 : 1) *
-      (entry.mods.includes('HR') ? 1.06 : 1) *
+      (entry.mods.includes('HR') ? 1.04 : 1) *
       (entry.mods.includes('DT') || entry.mods.includes('NC') ? 1.12 : 1) *
       (entry.mods.includes('FL') ? 1.12 : 1);
     const diffMult = Math.round((diff.hp + diff.cs + diff.od + totalObjs / 100) / 8 + 2);

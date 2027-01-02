@@ -257,8 +257,7 @@ const AD_STYLES: Array<{ value: ApproachDifferentStyle; label: string }> = [
 
 const MOD_MUTEX_MAP: Partial<Record<ModKey, ModKey[]>> = {
   EZ: ['HR'],
-  HR: ['EZ', 'MR'],
-  MR: ['HR'],
+  HR: ['EZ'],
   DT: ['HT', 'NC'],
   NC: ['HT', 'DT'],
   HT: ['DT', 'NC'],
@@ -1018,11 +1017,31 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         onClick={() => props.onSelectApiScore(sc)}
                         className="w-full text-left px-2.5 py-2 rounded-md bg-[#000000] hover:bg-[#140D12] border border-[#241B21] hover:border-[#F4A9C4]/50 transition-colors flex items-center gap-2.5 cursor-pointer disabled:opacity-60"
                       >
-                        <div
-                          className={`w-7 h-7 rounded-sm border bg-[#0A080A] flex items-center justify-center font-mono text-xs font-bold shrink-0 ${gradeTone}`}
-                        >
-                          {loadingThis ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F4A9C4]" /> : grade}
-                        </div>
+                        {props.apiMode === 'leaderboard' && sc.avatarUrl ? (
+                          <div className="relative w-7 h-7 shrink-0">
+                            <img
+                              src={sc.avatarUrl}
+                              alt={sc.username}
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                e.currentTarget.style.display = 'none';
+                              }}
+                              className="w-7 h-7 rounded-sm object-cover border border-[#362731] bg-[#0A080A]"
+                            />
+                            <span
+                              className={`absolute -bottom-1 -right-1 px-0.5 rounded-[2px] border bg-[#0A080A] font-mono text-[8px] font-bold leading-tight ${gradeTone}`}
+                            >
+                              {loadingThis ? '…' : grade}
+                            </span>
+                          </div>
+                        ) : (
+                          <div
+                            className={`w-7 h-7 rounded-sm border bg-[#0A080A] flex items-center justify-center font-mono text-xs font-bold shrink-0 ${gradeTone}`}
+                          >
+                            {loadingThis ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F4A9C4]" /> : grade}
+                          </div>
+                        )}
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-xs font-medium text-[#FAF4F7] truncate">
@@ -1063,8 +1082,12 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                       <img
                         src={item.avatarUrl}
                         alt={item.username}
+                        loading="lazy"
                         referrerPolicy="no-referrer"
-                        className="w-7 h-7 rounded-sm object-cover border border-[#362731] shrink-0"
+                        onError={(e) => {
+                          e.currentTarget.style.visibility = 'hidden';
+                        }}
+                        className="w-7 h-7 rounded-sm object-cover border border-[#362731] bg-[#0A080A] shrink-0"
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
