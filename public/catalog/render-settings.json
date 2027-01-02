@@ -1,0 +1,2160 @@
+{
+  "schemaVersion": 1,
+  "name": "osu-droid replay render settings",
+  "description": "Catalog of the renderConfig keys exported by the site as osudroid-render-settings.json. Use it to print the current settings set: compare values with defaults, resolve labels from settings[].label and group rows by settings[].group. Only keys present in a payload override the defaults.",
+  "settingsFile": "osudroid-render-settings.json",
+  "groups": [
+    {
+      "id": "export",
+      "label": "Export"
+    },
+    {
+      "id": "playfield",
+      "label": "Playfield"
+    },
+    {
+      "id": "hud",
+      "label": "HUD"
+    },
+    {
+      "id": "cursor",
+      "label": "Cursor"
+    },
+    {
+      "id": "background",
+      "label": "Background and effects"
+    },
+    {
+      "id": "autoplay",
+      "label": "Auto play"
+    },
+    {
+      "id": "audio",
+      "label": "Audio"
+    },
+    {
+      "id": "timeline",
+      "label": "Timeline"
+    },
+    {
+      "id": "mods",
+      "label": "Mods"
+    }
+  ],
+  "settings": [
+    {
+      "key": "preset",
+      "group": "export",
+      "label": "Quality preset",
+      "type": "enum",
+      "options": [
+        "telegram",
+        "compact",
+        "balanced",
+        "high",
+        "ultra"
+      ],
+      "default": "balanced",
+      "description": "Quality preset; \"compact\" is exported as \"telegram\" and renders 720p/60fps at 8 Mbps.",
+      "source": "exportQualityPreset"
+    },
+    {
+      "key": "mods",
+      "group": "mods",
+      "label": "Mods",
+      "type": "array",
+      "options": [
+        "AT",
+        "HD",
+        "HR",
+        "DT",
+        "NC",
+        "EZ",
+        "HT",
+        "FL",
+        "NF",
+        "PR",
+        "SD",
+        "PF",
+        "RX",
+        "AP",
+        "SC",
+        "RE",
+        "DA",
+        "CS",
+        "MR",
+        "V2",
+        "FR",
+        "RN",
+        "MU",
+        "WU",
+        "WD",
+        "SY",
+        "TC",
+        "AD",
+        "RV6",
+        "BR"
+      ],
+      "default": [],
+      "description": "Active mod keys; unknown keys are dropped by the server."
+    },
+    {
+      "key": "circleSizeMode",
+      "group": "playfield",
+      "label": "Circle size mode",
+      "type": "enum",
+      "options": [
+        "droid",
+        "standard"
+      ],
+      "default": "droid",
+      "description": "osu!droid GameMode.Droid vs osu!standard"
+    },
+    {
+      "key": "spinnerStyle",
+      "group": "playfield",
+      "label": "Spinner style",
+      "type": "enum",
+      "options": [
+        "modern",
+        "classic"
+      ],
+      "default": "modern",
+      "description": "GameplayModernSpinner vs GameplaySpinner"
+    },
+    {
+      "key": "breakOverlayStyle",
+      "group": "playfield",
+      "label": "Break overlay style",
+      "type": "enum",
+      "options": [
+        "lazer",
+        "classic"
+      ],
+      "default": "lazer",
+      "description": "Style of the break time overlay."
+    },
+    {
+      "key": "includeIntro",
+      "group": "timeline",
+      "label": "Include intro",
+      "type": "boolean",
+      "default": false,
+      "description": "optional pre-gameplay beatmap card intro"
+    },
+    {
+      "key": "includeOutro",
+      "group": "timeline",
+      "label": "Include outro",
+      "type": "boolean",
+      "default": false,
+      "description": "optional post-gameplay ranking screen outro"
+    },
+    {
+      "key": "skipIntro",
+      "group": "timeline",
+      "label": "Skip intro",
+      "type": "boolean",
+      "default": true,
+      "description": "auto-skip long empty map intros (> 4.5s before first object)"
+    },
+    {
+      "key": "fadeInOut",
+      "group": "timeline",
+      "label": "Fade in/out",
+      "type": "boolean",
+      "default": true,
+      "description": "smooth fade-in from black at start & fade-out to black at end"
+    },
+    {
+      "key": "showPlayfieldBorder",
+      "group": "playfield",
+      "label": "Show playfield border",
+      "type": "boolean",
+      "default": true,
+      "description": "GameScene.java sceneBorder when playfieldSize < 1.0"
+    },
+    {
+      "key": "showSliderEndCircles",
+      "group": "playfield",
+      "label": "Show slider end circles",
+      "type": "boolean",
+      "default": true,
+      "description": "toggle GameplaySlider tailCirclePiece"
+    },
+    {
+      "key": "showComboNumbers",
+      "group": "playfield",
+      "label": "Show combo numbers",
+      "type": "boolean",
+      "default": true,
+      "description": "toggle NumberedCirclePiece digits"
+    },
+    {
+      "key": "showFollowPoints",
+      "group": "playfield",
+      "label": "Show follow points",
+      "type": "boolean",
+      "default": true,
+      "description": "Shows follow points between objects."
+    },
+    {
+      "key": "showHitBursts",
+      "group": "playfield",
+      "label": "Show hit bursts",
+      "type": "boolean",
+      "default": true,
+      "description": "Shows hit burst effects."
+    },
+    {
+      "key": "snakingSliders",
+      "group": "playfield",
+      "label": "Snaking sliders",
+      "type": "boolean",
+      "default": true,
+      "description": "Sliders grow while they are being followed."
+    },
+    {
+      "key": "showHud",
+      "group": "hud",
+      "label": "Show HUD",
+      "type": "boolean",
+      "default": true,
+      "description": "Master switch for the HUD overlay."
+    },
+    {
+      "key": "hudPreset",
+      "group": "hud",
+      "label": "HUD preset",
+      "type": "enum",
+      "options": [
+        "osudroid",
+        "osudroid-full",
+        "dr-cpol-arms",
+        "dr-cpol-panels",
+        "dr-extra",
+        "ord-stable-plus",
+        "ord-showcase",
+        "ord-arc",
+        "ord-block",
+        "ord-hairline",
+        "ord-arcade",
+        "ord-riso",
+        "ord-visor",
+        "ord-facet",
+        "ord-arc-vertical",
+        "ord-block-vertical",
+        "ord-hairline-vertical",
+        "ord-arcade-vertical",
+        "ord-riso-vertical",
+        "ord-visor-vertical",
+        "ord-facet-vertical",
+        "tosu-btmc",
+        "tosu-luscent",
+        "tosu-anon",
+        "tosu-comfortaa",
+        "tosu-modern",
+        "tosu-simple",
+        "tosu-compact",
+        "tosu-souei",
+        "tosu-evos",
+        "tosu-simplistic",
+        "tosu-minimal",
+        "tosu-osulike",
+        "tosu-nekomimi",
+        "tosu-broadcast",
+        "tosu-glass",
+        "tosu-tokyo",
+        "tosu-kuro",
+        "tosu-paradox",
+        "off"
+      ],
+      "default": "osudroid",
+      "description": "HUD layout preset id; see hudPresets below.",
+      "urlParam": "hud",
+      "urlParamNote": "HUD preset id; \"0\" means off."
+    },
+    {
+      "key": "showKeyOverlay",
+      "group": "hud",
+      "label": "Show key overlay",
+      "type": "boolean",
+      "default": true,
+      "description": "Shows the K1/K2 key overlay."
+    },
+    {
+      "key": "showHitErrorBar",
+      "group": "hud",
+      "label": "Show hit error bar",
+      "type": "boolean",
+      "default": true,
+      "description": "Shows the hit error bar under the playfield."
+    },
+    {
+      "key": "showUrCounter",
+      "group": "hud",
+      "label": "UR counter",
+      "type": "boolean",
+      "default": true,
+      "description": "Shows the unstable rate (UR) counter."
+    },
+    {
+      "key": "showPpCounter",
+      "group": "hud",
+      "label": "PP counter",
+      "type": "boolean",
+      "default": false,
+      "description": "Shows the live PP counter."
+    },
+    {
+      "key": "showTosuOverlay",
+      "group": "hud",
+      "label": "tosu! overlay",
+      "type": "boolean",
+      "default": false,
+      "description": "compact tosu! live PP/FC, 100/50/X, and SR/CS/AR/OD/BPM overlay"
+    },
+    {
+      "key": "showHitCounters",
+      "group": "hud",
+      "label": "Show hit counters",
+      "type": "boolean",
+      "default": false,
+      "description": "Shows 300/100/50/X hit counters."
+    },
+    {
+      "key": "showSpeedCounters",
+      "group": "hud",
+      "label": "Show speed counters",
+      "type": "boolean",
+      "default": false,
+      "description": "Shows BPM/NPS/TPS speed counters."
+    },
+    {
+      "key": "showColorHitErrorMeter",
+      "group": "hud",
+      "label": "Show color hit error meter",
+      "type": "boolean",
+      "default": false,
+      "description": "Shows the colored hit error meter."
+    },
+    {
+      "key": "showAimErrorMeter",
+      "group": "hud",
+      "label": "Show aim error meter",
+      "type": "boolean",
+      "default": false,
+      "description": "Shows the aim error radar."
+    },
+    {
+      "key": "showLinearProgress",
+      "group": "hud",
+      "label": "Show linear progress",
+      "type": "boolean",
+      "default": false,
+      "description": "Shows the linear map progress bar."
+    },
+    {
+      "key": "showLeaderboard",
+      "group": "hud",
+      "label": "Show leaderboard",
+      "type": "boolean",
+      "default": true,
+      "description": "Shows the live leaderboard."
+    },
+    {
+      "key": "showStrainOverlay",
+      "group": "hud",
+      "label": "Show strain overlay",
+      "type": "boolean",
+      "default": false,
+      "description": "Shows the strain graph."
+    },
+    {
+      "key": "autoPlayStyle",
+      "group": "autoplay",
+      "label": "Auto play style",
+      "type": "enum",
+      "options": [
+        "spline",
+        "flower",
+        "momentum",
+        "bezier",
+        "circular",
+        "linear",
+        "axis",
+        "aggressive",
+        "exgon",
+        "pippi"
+      ],
+      "default": "spline",
+      "description": "Cursor dance style used for auto play.",
+      "urlParam": "dance"
+    },
+    {
+      "key": "autoSliderDance",
+      "group": "autoplay",
+      "label": "Slider dance",
+      "type": "enum",
+      "options": [
+        "off",
+        "on",
+        "random"
+      ],
+      "default": "off",
+      "description": "danser-go SliderDance / RandomSliderDance",
+      "urlParam": "sliderDance"
+    },
+    {
+      "key": "autoSpinnerMover",
+      "group": "autoplay",
+      "label": "Spinner mover",
+      "type": "enum",
+      "options": [
+        "circle",
+        "heart",
+        "triangle",
+        "square",
+        "cube"
+      ],
+      "default": "circle",
+      "description": "danser-go spinners (circle/heart/triangle/square/cube)",
+      "urlParam": "spinnerMover"
+    },
+    {
+      "key": "autoSpinnerRadius",
+      "group": "autoplay",
+      "label": "Spinner radius (px)",
+      "type": "number",
+      "default": 100,
+      "description": "danser-go Spinners[].Radius (default 100)",
+      "min": 20,
+      "max": 185,
+      "step": 5,
+      "urlParam": "spinnerRadius"
+    },
+    {
+      "key": "autoBreakStyle",
+      "group": "autoplay",
+      "label": "Break movement",
+      "type": "enum",
+      "options": [
+        "center",
+        "idle",
+        "wait",
+        "mover"
+      ],
+      "default": "center",
+      "description": "danser-go break-time cursor behavior",
+      "urlParam": "breakMove"
+    },
+    {
+      "key": "linearChoppyLongObjects",
+      "group": "autoplay",
+      "label": "Linear choppy long objects",
+      "type": "boolean",
+      "default": false,
+      "description": "danser-go Linear.ChoppyLongObjects (60Hz slider/spinner stepping)"
+    },
+    {
+      "key": "resolve2BObjects",
+      "group": "autoplay",
+      "label": "Resolve 2B objects",
+      "type": "boolean",
+      "default": true,
+      "description": "danser-go Solve2B overlapping sliders & sub-spinners"
+    },
+    {
+      "key": "mandalaMirrors",
+      "group": "autoplay",
+      "label": "Mandala mirrors",
+      "type": "number",
+      "default": 0,
+      "description": "Copies replay objects into mirrored lanes; 0 disables. The server maps 1 to 2.",
+      "min": 0,
+      "max": 8,
+      "step": 1,
+      "urlParam": "mandala"
+    },
+    {
+      "key": "cursorSize",
+      "group": "cursor",
+      "label": "Cursor size",
+      "type": "number",
+      "default": 1,
+      "description": "Cursor size multiplier.",
+      "min": 0.5,
+      "max": 2,
+      "step": 0.05
+    },
+    {
+      "key": "cursorTrailLength",
+      "group": "cursor",
+      "label": "Cursor trail length",
+      "type": "number",
+      "default": 22,
+      "description": "0..40 points",
+      "min": 0,
+      "max": 40,
+      "step": 2
+    },
+    {
+      "key": "longTrailEnabled",
+      "group": "cursor",
+      "label": "Long cursor trail",
+      "type": "boolean",
+      "default": false,
+      "description": "danser-go ForceLongTrail (additive dense trail)"
+    },
+    {
+      "key": "longTrailLength",
+      "group": "cursor",
+      "label": "Long trail length",
+      "type": "number",
+      "default": 2048,
+      "description": "danser-go LongTrailLength (256..8192, default 2048)",
+      "min": 256,
+      "max": 8192,
+      "step": 256,
+      "urlParam": "longTrailLength"
+    },
+    {
+      "key": "longTrailDensity",
+      "group": "cursor",
+      "label": "Long trail density",
+      "type": "number",
+      "default": 1,
+      "description": "danser-go LongTrailDensity (0.2..3.0, default 1.0)",
+      "min": 0.2,
+      "max": 3,
+      "step": 0.1,
+      "urlParam": "longTrailDensity"
+    },
+    {
+      "key": "cursorSquashStretch",
+      "group": "cursor",
+      "label": "Cursor squash and stretch",
+      "type": "boolean",
+      "default": true,
+      "description": "Squashes and stretches the cursor with speed."
+    },
+    {
+      "key": "cursorDirectionalBlur",
+      "group": "cursor",
+      "label": "Cursor directional blur",
+      "type": "boolean",
+      "default": false,
+      "description": "Blurs the cursor along its movement direction."
+    },
+    {
+      "key": "cursorRipple",
+      "group": "cursor",
+      "label": "Cursor ripple",
+      "type": "boolean",
+      "default": false,
+      "description": "Shows a ripple on cursor clicks."
+    },
+    {
+      "key": "automaticCursorSizing",
+      "group": "cursor",
+      "label": "Automatic cursor sizing",
+      "type": "boolean",
+      "default": false,
+      "description": "Derives the cursor size from cursorSize."
+    },
+    {
+      "key": "backgroundDim",
+      "group": "background",
+      "label": "Background dim",
+      "type": "number",
+      "default": 0.72,
+      "description": "Darkens the background behind the playfield.",
+      "min": 0,
+      "max": 1,
+      "step": 0.05,
+      "urlParam": "dim"
+    },
+    {
+      "key": "backgroundBlur",
+      "group": "background",
+      "label": "Background blur",
+      "type": "boolean",
+      "default": false,
+      "description": "Blurs the background image."
+    },
+    {
+      "key": "parallaxEnabled",
+      "group": "background",
+      "label": "Parallax",
+      "type": "boolean",
+      "default": true,
+      "description": "Moves the background slightly with the cursor."
+    },
+    {
+      "key": "parallaxStrength",
+      "group": "background",
+      "label": "Parallax strength",
+      "type": "number",
+      "default": 0.35,
+      "description": "0..1 (default 0.35)",
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "key": "trianglesEnabled",
+      "group": "background",
+      "label": "Background triangles",
+      "type": "boolean",
+      "default": true,
+      "description": "Shows animated background triangles."
+    },
+    {
+      "key": "triangleDensity",
+      "group": "background",
+      "label": "Triangle density",
+      "type": "number",
+      "default": 1,
+      "description": "Background triangle density.",
+      "min": 0.25,
+      "max": 2.5,
+      "step": 0.1
+    },
+    {
+      "key": "triangleScale",
+      "group": "background",
+      "label": "Triangle scale",
+      "type": "number",
+      "default": 1,
+      "description": "0.4..2.2 (default 1.0)",
+      "min": 0.4,
+      "max": 2.2,
+      "step": 0.1
+    },
+    {
+      "key": "triangleSpeed",
+      "group": "background",
+      "label": "Triangle speed",
+      "type": "number",
+      "default": 1,
+      "description": "Background triangle animation speed.",
+      "min": 0.3,
+      "max": 2.5,
+      "step": 0.1
+    },
+    {
+      "key": "kiaiFlash",
+      "group": "background",
+      "label": "Kiai flash",
+      "type": "boolean",
+      "default": true,
+      "description": "Flashes the screen during kiai time."
+    },
+    {
+      "key": "kiaiFlashBrightness",
+      "group": "background",
+      "label": "Kiai flash brightness",
+      "type": "number",
+      "default": 0.2,
+      "description": "Brightness of the kiai flash.",
+      "min": 0.02,
+      "max": 0.6,
+      "step": 0.05
+    },
+    {
+      "key": "kiaiParticles",
+      "group": "background",
+      "label": "Kiai particles",
+      "type": "boolean",
+      "default": true,
+      "description": "Spawns particles during kiai time."
+    },
+    {
+      "key": "hitCirclePulse",
+      "group": "background",
+      "label": "Hit circle pulse",
+      "type": "boolean",
+      "default": true,
+      "description": "Pulses hit circles on impact."
+    },
+    {
+      "key": "shaderEffects",
+      "group": "background",
+      "label": "Shader effects",
+      "type": "boolean",
+      "default": false,
+      "description": "Enables post-processing shaders such as bloom."
+    },
+    {
+      "key": "bloomIntensity",
+      "group": "background",
+      "label": "Bloom intensity",
+      "type": "number",
+      "default": 0.08,
+      "description": "Bloom glow strength.",
+      "min": 0.04,
+      "max": 0.35,
+      "step": 0.01
+    },
+    {
+      "key": "playfieldSize",
+      "group": "playfield",
+      "label": "Playfield size",
+      "type": "number",
+      "default": 0.88,
+      "description": "0.50..1.00 (GameScene.java SmoothCamera zoom)",
+      "min": 0.5,
+      "max": 1,
+      "step": 0.01,
+      "urlParam": "playfieldSize"
+    },
+    {
+      "key": "playfieldVerticalPos",
+      "group": "playfield",
+      "label": "Playfield vertical position",
+      "type": "number",
+      "default": 0.5,
+      "description": "0..1 (Config.playfieldVerticalPosition, 0.5 = center)",
+      "min": 0,
+      "max": 1,
+      "step": 0.02,
+      "urlParam": "verticalPos"
+    },
+    {
+      "key": "musicVolume",
+      "group": "audio",
+      "label": "Music volume",
+      "type": "number",
+      "default": 0.65,
+      "description": "Music volume in the rendered video.",
+      "min": 0,
+      "max": 1,
+      "urlParam": "musicVol"
+    },
+    {
+      "key": "hitsoundVolume",
+      "group": "audio",
+      "label": "Hitsound volume",
+      "type": "number",
+      "default": 0.75,
+      "description": "Hitsound volume in the rendered video.",
+      "min": 0,
+      "max": 1,
+      "urlParam": "sfxVol"
+    },
+    {
+      "key": "playbackRate",
+      "group": "audio",
+      "label": "Playback rate",
+      "type": "number",
+      "default": 1,
+      "description": "Playback speed multiplier.",
+      "min": 0.25,
+      "max": 2.5,
+      "urlParam": "playbackRate"
+    },
+    {
+      "key": "exportIncludeAudio",
+      "group": "audio",
+      "label": "Include audio",
+      "type": "boolean",
+      "default": true,
+      "description": "Renders the video with an audio track."
+    },
+    {
+      "key": "exportHeight",
+      "group": "export",
+      "label": "Export resolution height",
+      "type": "enum",
+      "options": [
+        480,
+        720,
+        1080,
+        1440,
+        2160
+      ],
+      "default": 1080,
+      "description": "Output height in pixels; width follows the aspect ratio.",
+      "urlParam": "res"
+    },
+    {
+      "key": "exportFps",
+      "group": "export",
+      "label": "Export frame rate",
+      "type": "enum",
+      "options": [
+        24,
+        30,
+        48,
+        60,
+        90,
+        120,
+        144,
+        240
+      ],
+      "default": 60,
+      "description": "Output frame rate.",
+      "urlParam": "fps"
+    },
+    {
+      "key": "exportBitrateMbps",
+      "group": "export",
+      "label": "Export bitrate (Mbps)",
+      "type": "number",
+      "default": 18,
+      "description": "Video bitrate in Mbps.",
+      "min": 2,
+      "max": 60,
+      "step": 2,
+      "urlParam": "bitrate"
+    },
+    {
+      "key": "exportBitrateMode",
+      "group": "export",
+      "label": "Export bitrate mode",
+      "type": "enum",
+      "options": [
+        "variable",
+        "constant"
+      ],
+      "default": "variable",
+      "description": "Bitrate control mode."
+    },
+    {
+      "key": "exportKeyframeIntervalSec",
+      "group": "export",
+      "label": "Export keyframe interval (s)",
+      "type": "enum",
+      "options": [
+        1,
+        2,
+        4
+      ],
+      "default": 2,
+      "description": "Keyframe interval in seconds.",
+      "urlParam": "keyint"
+    },
+    {
+      "key": "exportAudioBitrateKbps",
+      "group": "export",
+      "label": "Export audio bitrate (kbps)",
+      "type": "enum",
+      "options": [
+        128,
+        192,
+        256,
+        320
+      ],
+      "default": 192,
+      "description": "Audio bitrate in kbps.",
+      "urlParam": "audioBitrate"
+    },
+    {
+      "key": "exportFormat",
+      "group": "export",
+      "label": "Export format",
+      "type": "enum",
+      "options": [
+        "auto",
+        "mp4",
+        "webm"
+      ],
+      "default": "auto",
+      "description": "Container format; \"auto\" picks mp4 or webm from encoder support.",
+      "urlParam": "format"
+    },
+    {
+      "key": "exportAspect",
+      "group": "export",
+      "label": "Aspect ratio",
+      "type": "enum",
+      "options": [
+        "16:9",
+        "4:3",
+        "9:16"
+      ],
+      "default": "16:9",
+      "description": "Output aspect ratio.",
+      "urlParam": "aspect"
+    },
+    {
+      "key": "exportEncoderSpeed",
+      "group": "export",
+      "label": "Export encoder speed",
+      "type": "enum",
+      "options": [
+        "fast",
+        "quality"
+      ],
+      "default": "fast",
+      "description": "Encoder preset: \"fast\" renders quicker, \"quality\" is slower but cleaner."
+    },
+    {
+      "key": "modSettings",
+      "group": "mods",
+      "label": "Mod settings",
+      "type": "object",
+      "default": {
+        "customSpeed": 1,
+        "daCS": null,
+        "daAR": null,
+        "daOD": null,
+        "daHP": null,
+        "mirrorMode": "horizontal",
+        "hdOnlyFadeApproach": false,
+        "showFirstApproachCircle": true,
+        "flFollowDelay": 0.12,
+        "flSizeMultiplier": 1,
+        "flComboBasedSize": true,
+        "adScale": 3,
+        "adStyle": "Gravity",
+        "wuInitialRate": 1,
+        "wuFinalRate": 1.5,
+        "wdInitialRate": 1,
+        "wdFinalRate": 0.75,
+        "mutedInverse": false,
+        "mutedComboCount": 100,
+        "mutedAffectsHitSounds": false,
+        "randomSeed": 1337,
+        "randomAngleSharpness": 7,
+        "brSpinSpeed": 0.5,
+        "brDirection": "cw"
+      },
+      "description": "Per-mod options; only sent when mods are active."
+    }
+  ],
+  "defaultRenderConfig": {
+    "preset": "balanced",
+    "mods": [],
+    "circleSizeMode": "droid",
+    "spinnerStyle": "modern",
+    "breakOverlayStyle": "lazer",
+    "includeIntro": false,
+    "includeOutro": false,
+    "skipIntro": true,
+    "fadeInOut": true,
+    "showPlayfieldBorder": true,
+    "showSliderEndCircles": true,
+    "showComboNumbers": true,
+    "showFollowPoints": true,
+    "showHitBursts": true,
+    "snakingSliders": true,
+    "showHud": true,
+    "hudPreset": "osudroid",
+    "showKeyOverlay": true,
+    "showHitErrorBar": true,
+    "showUrCounter": true,
+    "showPpCounter": false,
+    "showTosuOverlay": false,
+    "showHitCounters": false,
+    "showSpeedCounters": false,
+    "showColorHitErrorMeter": false,
+    "showAimErrorMeter": false,
+    "showLinearProgress": false,
+    "showLeaderboard": true,
+    "showStrainOverlay": false,
+    "autoPlayStyle": "spline",
+    "autoSliderDance": "off",
+    "autoSpinnerMover": "circle",
+    "autoSpinnerRadius": 100,
+    "autoBreakStyle": "center",
+    "linearChoppyLongObjects": false,
+    "resolve2BObjects": true,
+    "mandalaMirrors": 0,
+    "cursorSize": 1,
+    "cursorTrailLength": 22,
+    "longTrailEnabled": false,
+    "longTrailLength": 2048,
+    "longTrailDensity": 1,
+    "cursorSquashStretch": true,
+    "cursorDirectionalBlur": false,
+    "cursorRipple": false,
+    "automaticCursorSizing": false,
+    "backgroundDim": 0.72,
+    "backgroundBlur": false,
+    "parallaxEnabled": true,
+    "parallaxStrength": 0.35,
+    "trianglesEnabled": true,
+    "triangleDensity": 1,
+    "triangleScale": 1,
+    "triangleSpeed": 1,
+    "kiaiFlash": true,
+    "kiaiFlashBrightness": 0.2,
+    "kiaiParticles": true,
+    "hitCirclePulse": true,
+    "shaderEffects": false,
+    "bloomIntensity": 0.08,
+    "playfieldSize": 0.88,
+    "playfieldVerticalPos": 0.5,
+    "musicVolume": 0.65,
+    "hitsoundVolume": 0.75,
+    "playbackRate": 1,
+    "exportIncludeAudio": true,
+    "exportHeight": 1080,
+    "exportFps": 60,
+    "exportBitrateMbps": 18,
+    "exportBitrateMode": "variable",
+    "exportKeyframeIntervalSec": 2,
+    "exportAudioBitrateKbps": 192,
+    "exportFormat": "auto",
+    "exportAspect": "16:9",
+    "exportEncoderSpeed": "fast"
+  },
+  "modSettings": [
+    {
+      "key": "customSpeed",
+      "group": "mods",
+      "label": "Custom speed",
+      "type": "number",
+      "default": 1,
+      "description": "Track speed multiplier for the CS mod.",
+      "min": 0.4,
+      "max": 2.5,
+      "urlParam": "customSpeed"
+    },
+    {
+      "key": "daCS",
+      "group": "mods",
+      "label": "DA circle size",
+      "type": "number",
+      "default": null,
+      "description": "Circle size override for the DA mod; null keeps the map value.",
+      "nullable": true,
+      "min": 0,
+      "max": 15,
+      "urlParam": "daCS"
+    },
+    {
+      "key": "daAR",
+      "group": "mods",
+      "label": "DA approach rate",
+      "type": "number",
+      "default": null,
+      "description": "Approach rate override for the DA mod; null keeps the map value.",
+      "nullable": true,
+      "min": 0,
+      "max": 12.5,
+      "urlParam": "daAR"
+    },
+    {
+      "key": "daOD",
+      "group": "mods",
+      "label": "DA overall difficulty",
+      "type": "number",
+      "default": null,
+      "description": "Overall difficulty override for the DA mod; null keeps the map value.",
+      "nullable": true,
+      "min": 0,
+      "max": 11,
+      "urlParam": "daOD"
+    },
+    {
+      "key": "daHP",
+      "group": "mods",
+      "label": "DA HP drain",
+      "type": "number",
+      "default": null,
+      "description": "HP drain override for the DA mod; null keeps the map value.",
+      "nullable": true,
+      "min": 0,
+      "max": 11,
+      "urlParam": "daHP"
+    },
+    {
+      "key": "mirrorMode",
+      "group": "mods",
+      "label": "Mirror mode",
+      "type": "enum",
+      "options": [
+        "horizontal",
+        "vertical",
+        "both"
+      ],
+      "default": "horizontal",
+      "description": "Mirror axis for the MR mod.",
+      "urlParam": "mirrorMode"
+    },
+    {
+      "key": "hdOnlyFadeApproach",
+      "group": "mods",
+      "label": "HD fades approach circles only",
+      "type": "boolean",
+      "default": false,
+      "description": "When set, HD fades only the approach circles."
+    },
+    {
+      "key": "flFollowDelay",
+      "group": "mods",
+      "label": "Flashlight follow delay",
+      "type": "number",
+      "default": 0.12,
+      "description": "Flashlight follow delay in seconds.",
+      "min": 0,
+      "max": 1.2
+    },
+    {
+      "key": "flSizeMultiplier",
+      "group": "mods",
+      "label": "Flashlight size",
+      "type": "number",
+      "default": 1,
+      "description": "Flashlight radius multiplier.",
+      "min": 0.5,
+      "max": 2
+    },
+    {
+      "key": "flComboBasedSize",
+      "group": "mods",
+      "label": "Flashlight combo size",
+      "type": "boolean",
+      "default": true,
+      "description": "Grows the flashlight with combo."
+    },
+    {
+      "key": "adScale",
+      "group": "mods",
+      "label": "Approach different scale",
+      "type": "number",
+      "default": 3,
+      "description": "Approach different curve scale.",
+      "min": 1.5,
+      "max": 10
+    },
+    {
+      "key": "adStyle",
+      "group": "mods",
+      "label": "Approach different style",
+      "type": "enum",
+      "options": [
+        "Linear",
+        "Gravity",
+        "InOut1",
+        "InOut2",
+        "Accelerate1",
+        "Accelerate2",
+        "Accelerate3",
+        "Decelerate1",
+        "Decelerate2",
+        "Decelerate3",
+        "BounceIn",
+        "BounceOut",
+        "BounceInOut"
+      ],
+      "default": "Gravity",
+      "description": "Approach different curve style."
+    },
+    {
+      "key": "wuInitialRate",
+      "group": "mods",
+      "label": "Wind up start rate",
+      "type": "number",
+      "default": 1,
+      "description": "Wind up start speed multiplier.",
+      "min": 0.5,
+      "max": 2
+    },
+    {
+      "key": "wuFinalRate",
+      "group": "mods",
+      "label": "Wind up end rate",
+      "type": "number",
+      "default": 1.5,
+      "description": "Wind up end speed multiplier.",
+      "min": 0.5,
+      "max": 2
+    },
+    {
+      "key": "wdInitialRate",
+      "group": "mods",
+      "label": "Wind down start rate",
+      "type": "number",
+      "default": 1,
+      "description": "Wind down start speed multiplier.",
+      "min": 0.5,
+      "max": 2
+    },
+    {
+      "key": "wdFinalRate",
+      "group": "mods",
+      "label": "Wind down end rate",
+      "type": "number",
+      "default": 0.75,
+      "description": "Wind down end speed multiplier.",
+      "min": 0.5,
+      "max": 2
+    },
+    {
+      "key": "mutedInverse",
+      "group": "mods",
+      "label": "Muted inverse",
+      "type": "boolean",
+      "default": false,
+      "description": "Mutes the map instead of the music as combo grows."
+    },
+    {
+      "key": "mutedComboCount",
+      "group": "mods",
+      "label": "Muted combo count",
+      "type": "number",
+      "default": 100,
+      "description": "Combo count where the muted mod kicks in.",
+      "min": 1,
+      "max": 1000
+    },
+    {
+      "key": "mutedAffectsHitSounds",
+      "group": "mods",
+      "label": "Muted removes hitsounds",
+      "type": "boolean",
+      "default": false,
+      "description": "Muted mod also removes hitsounds."
+    },
+    {
+      "key": "randomSeed",
+      "group": "mods",
+      "label": "Random seed",
+      "type": "number",
+      "default": 1337,
+      "description": "Seed for the RN layout; null picks a random seed.",
+      "nullable": true
+    },
+    {
+      "key": "randomAngleSharpness",
+      "group": "mods",
+      "label": "Random angle sharpness",
+      "type": "number",
+      "default": 7,
+      "description": "RN rotation sharpness from 1 to 10.",
+      "min": 1,
+      "max": 10
+    },
+    {
+      "key": "showFirstApproachCircle",
+      "group": "mods",
+      "label": "First approach circle",
+      "type": "boolean",
+      "default": true,
+      "description": "Draws the first approach circle."
+    },
+    {
+      "key": "brSpinSpeed",
+      "group": "mods",
+      "label": "Barrel roll speed",
+      "type": "number",
+      "default": 0.5,
+      "description": "Barrel roll rotations per second.",
+      "min": 0.02,
+      "max": 12,
+      "urlParam": "brSpinSpeed"
+    },
+    {
+      "key": "brDirection",
+      "group": "mods",
+      "label": "Barrel roll direction",
+      "type": "enum",
+      "options": [
+        "cw",
+        "ccw"
+      ],
+      "default": "cw",
+      "description": "Barrel roll direction.",
+      "urlParam": "brDirection"
+    }
+  ],
+  "hudPresets": [
+    {
+      "id": "osudroid",
+      "group": "osudroid",
+      "label": "osu!droid",
+      "description": "Classic client 1:1 (HP, score, acc, combo, leaderboard, UR, K1/K2)",
+      "source": "osudroid/osu-droid"
+    },
+    {
+      "id": "osudroid-full",
+      "group": "osudroid",
+      "label": "osu!droid Pro",
+      "description": "Full client v2 (PP, 300/100/50/X, aim error radar, strain graph, BPM/NPS/TPS)",
+      "source": "osudroid/osu-droid"
+    },
+    {
+      "id": "dr-cpol-arms",
+      "group": "droid-render",
+      "label": "CPOL Arms",
+      "description": "Droid-Render 1:1 (HP arcs from the avatar #c26a6e, Combo/PP pills, SB/Miss/UR/Ok/Meh, speed/aim/reading graph, input log)",
+      "source": "Shenac10/Droid-Render"
+    },
+    {
+      "id": "dr-cpol-panels",
+      "group": "droid-render",
+      "label": "CPOL Panels",
+      "description": "Droid-Render 1:1 (angled HP wings, 58px avatar, BPM metronome, rank, counters, K1/K2 graph and log)",
+      "source": "Shenac10/Droid-Render"
+    },
+    {
+      "id": "dr-extra",
+      "group": "droid-render",
+      "label": "Extra (o!rdr)",
+      "description": "Droid-Render 1:1 ExtraHud (100/50/X on the left at y=290, K1-K4 squares on the right at x=1222, mods at y=130)",
+      "source": "Shenac10/Droid-Render"
+    },
+    {
+      "id": "ord-stable-plus",
+      "group": "ord",
+      "label": "Stable+",
+      "description": "osu-replay-director Stable+ 1:1 (classic look plus the osu!lazer/stable UR bar and live PP)",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "ord-showcase",
+      "group": "ord",
+      "label": "Showcase",
+      "description": "osu-replay-director Showcase 1:1 (broadcast top panel, Aim/Spd graph, leaderboard, K1/K2 trail, UR box, PP with corner marks)",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "ord-arc",
+      "group": "ord",
+      "label": "Arc",
+      "description": "osu-replay-director Arc 1:1 (14px slant, blue #4aa3df, Nunito, smooth graph areas, hard shadow 1/2)",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "ord-block",
+      "group": "ord",
+      "label": "Block",
+      "description": "osu-replay-director Block 1:1 (black blocks, yellow #ffd200, Saira Semi Condensed, 5px top line, graph bars)",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "ord-hairline",
+      "group": "ord",
+      "label": "Hairline",
+      "description": "osu-replay-director Hairline 1:1 (no plates, thin 1px lines, vermilion #ff4f1f, Newsreader + Outfit fonts)",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "ord-arcade",
+      "group": "ord",
+      "label": "Arcade",
+      "description": "osu-replay-director Arcade 1:1 (16px slant, lime #c6f432, segmented HP of 20 chips, 3/3 shadow, out-back pop)",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "ord-riso",
+      "group": "ord",
+      "label": "Riso",
+      "description": "osu-replay-director Riso 1:1 (paper #e0e4e8, pink #ff3d8b plus an offset blue #2a55e6 layer at 4px, black typography)",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "ord-visor",
+      "group": "ord",
+      "label": "Visor",
+      "description": "osu-replay-director Visor 1:1 (no plates, corner brackets, HP scale with 20 ticks, teal #3ee8c4, JetBrains Mono)",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "ord-facet",
+      "group": "ord",
+      "label": "Facet",
+      "description": "osu-replay-director Facet 1:1 (cut corners, purple #15111f and lilac #a47dff, hex HP, 36 graph shards)",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "ord-arc-vertical",
+      "group": "ord-vertical",
+      "label": "Arc V",
+      "description": "Vertical Arc preset (1080x1920, playfield 864x648, HP bar y=327.5, bottom graph)",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "ord-block-vertical",
+      "group": "ord-vertical",
+      "label": "Block V",
+      "description": "Vertical Block preset (1080x1920, full-width HP at y=350.5, square blocks)",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "ord-hairline-vertical",
+      "group": "ord-vertical",
+      "label": "Hairline V",
+      "description": "Vertical Hairline preset (1080x1920, no plates, thin lines, y=276.75)",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "ord-arcade-vertical",
+      "group": "ord-vertical",
+      "label": "Arcade V",
+      "description": "Vertical Arcade preset (1080x1920, angled plates and HP chips at y=338)",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "ord-riso-vertical",
+      "group": "ord-vertical",
+      "label": "Riso V",
+      "description": "Vertical Riso preset (1080x1920, paper and double ink, HP at y=370)",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "ord-visor-vertical",
+      "group": "ord-vertical",
+      "label": "Visor V",
+      "description": "Vertical Visor preset (1080x1920, instrument brackets and a mono HP scale at y=366.5)",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "ord-facet-vertical",
+      "group": "ord-vertical",
+      "label": "Facet V",
+      "description": "Vertical Facet preset (1080x1920, cut corners, hex HP at y=286)",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "tosu-btmc",
+      "group": "youtube",
+      "label": "BTMC",
+      "description": "Full BTMC-Overlay style HUD (#F3F589 gold BPM pulse, SR/BPM, PP/FC, misses graph)",
+      "source": "tosuapp/counters/BTMC-Overlay by Happy_24"
+    },
+    {
+      "id": "tosu-luscent",
+      "group": "youtube",
+      "label": "Luscent",
+      "description": "Full Luscent Remake HUD (wave graph along the bottom, PP/FC pill, smooth scrolling title)",
+      "source": "tosuapp/counters/Luscent Remake by Dartandr"
+    },
+    {
+      "id": "tosu-anon",
+      "group": "youtube",
+      "label": "ANON",
+      "description": "Full ANON OVERLAY esports HUD (centered score, PP + glowing rank, leaderboard, K1/K2 input graph)",
+      "source": "tosuapp/counters/ANON OVERLAY by ANON TOKYO"
+    },
+    {
+      "id": "tosu-comfortaa",
+      "group": "youtube",
+      "label": "reComfortaa",
+      "description": "Full soft reComfortaa HUD (rounded pastel type, card with background, PP/rank, K1/K2 pills)",
+      "source": "tosuapp/counters/reComfortaa by Dartandr"
+    },
+    {
+      "id": "tosu-modern",
+      "group": "youtube",
+      "label": "Modern",
+      "description": "Full Modern HUD (dark Poppins minimalism, #9532FF purple neon, bottom progress bar)",
+      "source": "tosuapp/counters/Modern by iSweat"
+    },
+    {
+      "id": "tosu-simple",
+      "group": "tosu",
+      "label": "SimpleOverlay",
+      "description": "Full SimpleOverlay HUD (white minimalism: top HP bar, centered score, PP/UR, K1/K2 boxes)",
+      "source": "tosuapp/counters/SimpleOverlay by HosizoraN"
+    },
+    {
+      "id": "tosu-compact",
+      "group": "tosu",
+      "label": "VictimCrasher",
+      "description": "Full VictimCrasherOverlay HUD (HUD wings, 1300px HP, 1400px graph, 80px PP, CS/AR/OD/HP card)",
+      "source": "tosuapp/counters/VictimCrasherOverlay by VictimCrasher"
+    },
+    {
+      "id": "tosu-souei",
+      "group": "tosu",
+      "label": "Souei",
+      "description": "Full Souei-Overlay HUD (tilted ±20° combo and PP/FC wings around the UR bar, K1/K2 input trail)",
+      "source": "tosuapp/counters/Souei-Overlay by -Souei"
+    },
+    {
+      "id": "tosu-evos",
+      "group": "tosu",
+      "label": "EvosOverlay",
+      "description": "Full EvosOverlay HUD (top HP 1491px with stars and BPM, 4-lane hit graph, dark combo/PP wings)",
+      "source": "tosuapp/counters/EvosOverlay by Paraliyzed_evo"
+    },
+    {
+      "id": "tosu-simplistic",
+      "group": "tosu",
+      "label": "Simplistic",
+      "description": "Full Simplistic HUD (#5837EC purple gradient, floating FC pill, live rank, dark UR bar)",
+      "source": "tosuapp/counters/Simplistic by jassper0"
+    },
+    {
+      "id": "tosu-minimal",
+      "group": "tosu",
+      "label": "DarkAndWhite",
+      "description": "Full monochrome DarkAndWhite HUD (hard black-and-white Roboto contrast, white x100/x50/x0 plate)",
+      "source": "tosuapp/counters/DarkAndWhite by cyperdark"
+    },
+    {
+      "id": "tosu-osulike",
+      "group": "tosu",
+      "label": "osuLike",
+      "description": "Full classic osuLike HUD (beveled HP bar, large score/acc, combo with black outline)",
+      "source": "tosuapp/counters/osuLike Overlay by Dartandr"
+    },
+    {
+      "id": "tosu-nekomimi",
+      "group": "streamer",
+      "label": "Nekomimi",
+      "description": "Kawaii streamer HUD (soft pink glass pills, BPM pulse, compact PP/FC and UR)",
+      "source": "tosu! Streamer Pack"
+    },
+    {
+      "id": "tosu-broadcast",
+      "group": "streamer",
+      "label": "Broadcast",
+      "description": "Esports broadcast (top map ticker, CS/AR/OD/HP, mini leaderboard and vertical K1/K2)",
+      "source": "tosu! Esports Pack"
+    },
+    {
+      "id": "tosu-glass",
+      "group": "streamer",
+      "label": "Glass",
+      "description": "Ultra-clean streamer HUD (matte glass corner cards and ring progress around the rank)",
+      "source": "tosu! Streamer Pack"
+    },
+    {
+      "id": "tosu-tokyo",
+      "group": "streamer",
+      "label": "Tokyo Neon",
+      "description": "Neon stream HUD (#FF2E93 + #00E5FF, angled brackets, live BPM and UR bars)",
+      "source": "tosu! Streamer Pack"
+    },
+    {
+      "id": "tosu-kuro",
+      "group": "streamer",
+      "label": "Kuro",
+      "description": "Minimal high-FPS mrekk-style HUD (thin line, tabular PP/FC, 100/50/X and K1/K2 log)",
+      "source": "tosu! Streamer Pack"
+    },
+    {
+      "id": "tosu-paradox",
+      "group": "streamer",
+      "label": "Paradox",
+      "description": "Tournament HUD (map card with cover, score/acc frame, 300/100/50/X bar and UR telemetry)",
+      "source": "tosu! Tournament Pack"
+    },
+    {
+      "id": "off",
+      "group": "none",
+      "label": "Off",
+      "description": "Playfield only, no interface elements"
+    }
+  ],
+  "mods": [
+    {
+      "key": "EZ",
+      "label": "EZ",
+      "title": "Easy - lower CS/AR/OD/HP (0.80x)",
+      "group": "Easier",
+      "configurable": false
+    },
+    {
+      "key": "NF",
+      "label": "NF",
+      "title": "No Fail - cannot lose (0.50x)",
+      "group": "Easier",
+      "configurable": false
+    },
+    {
+      "key": "HT",
+      "label": "HT",
+      "title": "Half Time - 0.75x speed",
+      "group": "Easier",
+      "configurable": false
+    },
+    {
+      "key": "RE",
+      "label": "RE",
+      "title": "Really Easy - easier for the speed (0.30x)",
+      "group": "Easier",
+      "configurable": false
+    },
+    {
+      "key": "HR",
+      "label": "HR",
+      "title": "Hard Rock - Y flip and higher difficulty (1.04x)",
+      "group": "Harder",
+      "configurable": false
+    },
+    {
+      "key": "SD",
+      "label": "SD",
+      "title": "Sudden Death - one miss ends the run",
+      "group": "Harder",
+      "configurable": false
+    },
+    {
+      "key": "PF",
+      "label": "PF",
+      "title": "Perfect - 300s only",
+      "group": "Harder",
+      "configurable": false
+    },
+    {
+      "key": "DT",
+      "label": "DT",
+      "title": "Double Time - 1.50x speed",
+      "group": "Harder",
+      "configurable": false
+    },
+    {
+      "key": "NC",
+      "label": "NC",
+      "title": "Nightcore - 1.50x speed (pitch up)",
+      "group": "Harder",
+      "configurable": false
+    },
+    {
+      "key": "HD",
+      "label": "HD",
+      "title": "Hidden - circles fade out (1.06x)",
+      "group": "Harder",
+      "configurable": true
+    },
+    {
+      "key": "FL",
+      "label": "FL",
+      "title": "Flashlight - limited view (1.02x–1.20x)",
+      "group": "Harder",
+      "configurable": true
+    },
+    {
+      "key": "PR",
+      "label": "PR",
+      "title": "Precise - tight hit windows",
+      "group": "Harder",
+      "configurable": false
+    },
+    {
+      "key": "SC",
+      "label": "SC",
+      "title": "Small Circle - CS +4",
+      "group": "Harder",
+      "configurable": false
+    },
+    {
+      "key": "TC",
+      "label": "TC",
+      "title": "Traceable - hides circles and slider bodies (1.03x)",
+      "group": "Harder",
+      "configurable": false
+    },
+    {
+      "key": "AT",
+      "label": "AT",
+      "title": "Auto - perfect bot play",
+      "group": "Auto",
+      "configurable": false
+    },
+    {
+      "key": "RX",
+      "label": "RX",
+      "title": "Relax - auto clicks (0.001x)",
+      "group": "Auto",
+      "configurable": false
+    },
+    {
+      "key": "AP",
+      "label": "AP",
+      "title": "Autopilot - auto aim (0.001x)",
+      "group": "Auto",
+      "configurable": false
+    },
+    {
+      "key": "CS",
+      "label": "CS",
+      "title": "Custom Speed - own track speed (0.40x–2.50x)",
+      "group": "Special / Conversion",
+      "configurable": true
+    },
+    {
+      "key": "DA",
+      "label": "DA",
+      "title": "Difficulty Adjust - manual CS/AR/OD/HP",
+      "group": "Special / Conversion",
+      "configurable": true
+    },
+    {
+      "key": "MR",
+      "label": "MR",
+      "title": "Mirror - flip playfield X/Y",
+      "group": "Special / Conversion",
+      "configurable": true
+    },
+    {
+      "key": "FR",
+      "label": "FR",
+      "title": "Freeze Frame - same-combo objects appear at once",
+      "group": "Special / Conversion",
+      "configurable": false
+    },
+    {
+      "key": "RN",
+      "label": "RN",
+      "title": "Random - new layout generated (0.70x)",
+      "group": "Special / Conversion",
+      "configurable": true
+    },
+    {
+      "key": "MU",
+      "label": "MU",
+      "title": "Muted - music fades with combo",
+      "group": "Special / Conversion",
+      "configurable": true
+    },
+    {
+      "key": "WU",
+      "label": "WU",
+      "title": "Wind Up - gradual speed up",
+      "group": "Special / Conversion",
+      "configurable": true
+    },
+    {
+      "key": "WD",
+      "label": "WD",
+      "title": "Wind Down - gradual slow down",
+      "group": "Special / Conversion",
+      "configurable": true
+    },
+    {
+      "key": "SY",
+      "label": "SY",
+      "title": "Synesthesia - object colors by beat divisions (0.99x)",
+      "group": "Special / Conversion",
+      "configurable": false
+    },
+    {
+      "key": "AD",
+      "label": "AD",
+      "title": "Approach Different - custom approach curves (0.70x)",
+      "group": "Special / Conversion",
+      "configurable": true
+    },
+    {
+      "key": "V2",
+      "label": "V2",
+      "title": "ScoreV2 - modern scoring system",
+      "group": "Special / Conversion",
+      "configurable": false
+    },
+    {
+      "key": "BR",
+      "label": "BR",
+      "title": "Barrel Roll - playfield rotation (osu!droid+)",
+      "group": "Special / Conversion",
+      "configurable": true
+    },
+    {
+      "key": "RV6",
+      "label": "RV6",
+      "title": "Replay V6 - applied automatically by v6 replays in droid mode",
+      "group": "Special / Conversion",
+      "configurable": false
+    }
+  ],
+  "modMutex": {
+    "EZ": [
+      "HR"
+    ],
+    "HR": [
+      "EZ"
+    ],
+    "DT": [
+      "HT",
+      "NC"
+    ],
+    "NC": [
+      "HT",
+      "DT"
+    ],
+    "HT": [
+      "DT",
+      "NC"
+    ],
+    "WU": [
+      "WD"
+    ],
+    "WD": [
+      "WU"
+    ],
+    "HD": [
+      "TC",
+      "AD",
+      "FR"
+    ],
+    "TC": [
+      "HD"
+    ],
+    "AD": [
+      "HD",
+      "FR"
+    ],
+    "FR": [
+      "HD",
+      "AD"
+    ],
+    "NF": [
+      "SD",
+      "PF",
+      "AP",
+      "RX"
+    ],
+    "SD": [
+      "NF",
+      "PF",
+      "AT"
+    ],
+    "PF": [
+      "NF",
+      "SD",
+      "AT"
+    ],
+    "RX": [
+      "AT",
+      "NF",
+      "AP"
+    ],
+    "AP": [
+      "RX",
+      "AT",
+      "NF"
+    ],
+    "AT": [
+      "RX",
+      "AP",
+      "PF",
+      "SD"
+    ]
+  },
+  "adStyles": [
+    "Gravity",
+    "Linear",
+    "InOut1",
+    "InOut2",
+    "Accelerate1",
+    "Accelerate2",
+    "Accelerate3",
+    "Decelerate1",
+    "Decelerate2",
+    "Decelerate3",
+    "BounceIn",
+    "BounceOut",
+    "BounceInOut"
+  ],
+  "exportPresets": [
+    "telegram",
+    "compact",
+    "balanced",
+    "high",
+    "ultra"
+  ],
+  "resolutions": [
+    480,
+    720,
+    1080,
+    1440,
+    2160
+  ],
+  "fpsOptions": [
+    24,
+    30,
+    48,
+    60,
+    90,
+    120,
+    144,
+    240
+  ],
+  "deepLink": {
+    "note": "Append autorun=1&bot=1 to the site URL with these params to open it preconfigured; only non-default values are written.",
+    "params": [
+      {
+        "param": "scoreId",
+        "note": "Score id to load."
+      },
+      {
+        "param": "setId",
+        "note": "Beatmap set id to load."
+      },
+      {
+        "param": "beatmapId",
+        "note": "Beatmap id to load."
+      },
+      {
+        "param": "mods",
+        "section": "mods",
+        "source": "mods",
+        "note": "Comma separated mod keys."
+      },
+      {
+        "param": "customSpeed",
+        "section": "modSettings",
+        "source": "customSpeed"
+      },
+      {
+        "param": "mirrorMode",
+        "section": "modSettings",
+        "source": "mirrorMode"
+      },
+      {
+        "param": "daCS",
+        "section": "modSettings",
+        "source": "daCS"
+      },
+      {
+        "param": "daAR",
+        "section": "modSettings",
+        "source": "daAR"
+      },
+      {
+        "param": "daOD",
+        "section": "modSettings",
+        "source": "daOD"
+      },
+      {
+        "param": "daHP",
+        "section": "modSettings",
+        "source": "daHP"
+      },
+      {
+        "param": "brSpinSpeed",
+        "section": "modSettings",
+        "source": "brSpinSpeed"
+      },
+      {
+        "param": "brDirection",
+        "section": "modSettings",
+        "source": "brDirection"
+      },
+      {
+        "param": "intro",
+        "note": "Set to 1 when the intro card is enabled."
+      },
+      {
+        "param": "outro",
+        "note": "Set to 1 when the outro ranking screen is enabled."
+      },
+      {
+        "param": "skipIntro",
+        "note": "Set to 0 when auto-skip is disabled."
+      },
+      {
+        "param": "fadeInOut",
+        "note": "Set to 0 when fade in/out is disabled."
+      },
+      {
+        "param": "includeAudio",
+        "note": "Set to 0 when the audio track is excluded."
+      },
+      {
+        "param": "noEndCircles",
+        "note": "Set to 1 when slider end circles are hidden."
+      },
+      {
+        "param": "noNumbers",
+        "note": "Set to 1 when combo numbers are hidden."
+      },
+      {
+        "param": "hud",
+        "note": "HUD preset id; \"0\" means off."
+      },
+      {
+        "param": "hud",
+        "section": "settings",
+        "source": "hudPreset",
+        "note": "HUD preset id; \"0\" means off."
+      },
+      {
+        "param": "dance",
+        "section": "settings",
+        "source": "autoPlayStyle"
+      },
+      {
+        "param": "sliderDance",
+        "section": "settings",
+        "source": "autoSliderDance"
+      },
+      {
+        "param": "spinnerMover",
+        "section": "settings",
+        "source": "autoSpinnerMover"
+      },
+      {
+        "param": "spinnerRadius",
+        "section": "settings",
+        "source": "autoSpinnerRadius"
+      },
+      {
+        "param": "breakMove",
+        "section": "settings",
+        "source": "autoBreakStyle"
+      },
+      {
+        "param": "choppyLong"
+      },
+      {
+        "param": "solve2b",
+        "note": "Written only when the setting is off."
+      },
+      {
+        "param": "mandala",
+        "section": "settings",
+        "source": "mandalaMirrors"
+      },
+      {
+        "param": "longTrail"
+      },
+      {
+        "param": "longTrailLength",
+        "section": "settings",
+        "source": "longTrailLength"
+      },
+      {
+        "param": "longTrailDensity",
+        "section": "settings",
+        "source": "longTrailDensity"
+      },
+      {
+        "param": "bloom"
+      },
+      {
+        "param": "blur"
+      },
+      {
+        "param": "csMode"
+      },
+      {
+        "param": "spinner"
+      },
+      {
+        "param": "break"
+      },
+      {
+        "param": "encoder"
+      },
+      {
+        "param": "bitrateMode"
+      },
+      {
+        "param": "keyint",
+        "section": "settings",
+        "source": "exportKeyframeIntervalSec"
+      },
+      {
+        "param": "audioBitrate",
+        "section": "settings",
+        "source": "exportAudioBitrateKbps"
+      },
+      {
+        "param": "playfieldSize",
+        "section": "settings",
+        "source": "playfieldSize"
+      },
+      {
+        "param": "verticalPos",
+        "section": "settings",
+        "source": "playfieldVerticalPos"
+      },
+      {
+        "param": "dim",
+        "section": "settings",
+        "source": "backgroundDim"
+      },
+      {
+        "param": "musicVol",
+        "section": "settings",
+        "source": "musicVolume"
+      },
+      {
+        "param": "sfxVol",
+        "section": "settings",
+        "source": "hitsoundVolume"
+      },
+      {
+        "param": "playbackRate",
+        "section": "settings",
+        "source": "playbackRate"
+      },
+      {
+        "param": "fps",
+        "section": "settings",
+        "source": "exportFps"
+      },
+      {
+        "param": "res",
+        "section": "settings",
+        "source": "exportHeight"
+      },
+      {
+        "param": "bitrate",
+        "section": "settings",
+        "source": "exportBitrateMbps"
+      },
+      {
+        "param": "format",
+        "section": "settings",
+        "source": "exportFormat"
+      },
+      {
+        "param": "aspect",
+        "section": "settings",
+        "source": "exportAspect"
+      },
+      {
+        "param": "autorun",
+        "note": "Starts rendering immediately after load."
+      },
+      {
+        "param": "bot",
+        "note": "Compact bot deep link mode."
+      }
+    ]
+  },
+  "api": {
+    "auth": "Send Authorization: Bearer <BOT_API_TOKEN> or X-Bot-Token: <BOT_API_TOKEN>; no auth is needed while the server has no BOT_API_TOKEN set.",
+    "endpoints": [
+      {
+        "method": "GET",
+        "path": "/api/bot/capabilities",
+        "purpose": "Mods, HUD presets, quality presets, resolutions, frame rates and limits."
+      },
+      {
+        "method": "GET",
+        "path": "/api/bot/resolve",
+        "purpose": "Unified lookup by scoreId, player, md5, beatmapId or free-text query."
+      },
+      {
+        "method": "POST",
+        "path": "/api/bot/upload",
+        "purpose": "Stage a .odr/.edr/.osr/.osz/.osk file and receive a token."
+      },
+      {
+        "method": "GET",
+        "path": "/api/bot/file/:token",
+        "purpose": "Download a staged file."
+      },
+      {
+        "method": "POST",
+        "path": "/api/bot/prepare",
+        "purpose": "Create a render job from tokens or scoreId plus renderConfig."
+      },
+      {
+        "method": "GET",
+        "path": "/api/bot/job/:jobId",
+        "purpose": "Job progress, etaSec and result availability."
+      },
+      {
+        "method": "GET",
+        "path": "/api/bot/job/:jobId/video",
+        "purpose": "Download the finished MP4 or WebM."
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/bot/job/:jobId",
+        "purpose": "Free server memory after the video is downloaded."
+      }
+    ]
+  }
+}

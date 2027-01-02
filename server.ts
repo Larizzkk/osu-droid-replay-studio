@@ -2079,6 +2079,7 @@ app.get('/api/bot/capabilities', (req, res) => {
   res.json({
     ok: true,
     authRequired: Boolean(getBotApiToken()),
+    settingsCatalog: '/catalog/render-settings.json',
     mods: Array.from(VALID_MODS),
     adStyles: Array.from(VALID_AD_STYLES),
     autoPlayStyles: Array.from(VALID_AUTO_PLAY_STYLES),

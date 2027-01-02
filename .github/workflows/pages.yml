@@ -27,6 +27,8 @@ jobs:
       - name: Snapshot the o!rdr catalog
         run: bun scripts/snapshot-ordr-catalog.ts
         continue-on-error: true
+      - name: Generate the render settings catalog
+        run: bun run catalog:settings
       - name: Type-check
         run: bun run lint
       - name: Build

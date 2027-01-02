@@ -6,4 +6,5 @@ coverage/
 *.log
 .env*
 !.env.example
-public/catalog/
+public/catalog/*
+!public/catalog/render-settings.json
