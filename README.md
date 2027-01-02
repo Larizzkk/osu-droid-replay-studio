@@ -99,6 +99,18 @@ Runs are serialized by a `concurrency` group (`cancel-in-progress: false`), so a
 
 Do not commit the hub token, and keep the repository public unless you really need it private: a private repository turns the free runner hours into a limited monthly quota.
 
+## DroidRender auto-update
+
+The bots and the render hub use DroidRender from https://github.com/Shenac10/Droid-Render. On the hub VM, `scripts/update-droidrender.py` runs from the `droid-render-update.timer` systemd timer every 15 minutes:
+
+- it checks the latest commit on `Shenac10/Droid-Render` `main`;
+- on a new commit it downloads the source tarball, runs `npm ci` and `npm run build`, and swaps `/home/opc/droid-render/dist` (served to the local bots by `droid-render-web` on `127.0.0.1:3100`), keeping the previous build as `dist.bak-*`;
+- it rebuilds `/home/opc/render-hub/bundle/droid-dist.tar.gz` and `worker-bundle.tar.gz`, which every new worker downloads from the hub;
+- when the hub has no running jobs it pushes the fresh bundle to the InstaBox DC worker, restarts its `render-worker` service, and stores the bundle hash so the sync is not repeated;
+- if the build fails, the current dist and bundles stay untouched and the timer retries on the next run.
+
+Check the latest upstream commit with `python3 /home/opc/droid-render/update-droidrender.py --check`, trigger an update by hand with `sudo systemctl start droid-render-update.service`, and follow the log with `journalctl -u droid-render-update.service -n 50 --no-pager`.
+
 ## Project layout
 
 ```
