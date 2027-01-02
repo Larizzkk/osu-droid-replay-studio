@@ -124,16 +124,6 @@ function drawAvatarSquare(
   ctx.restore();
 }
 
-function drawSourceWatermark(ctx: CanvasRenderingContext2D): void {
-  ctx.save();
-  ctx.font = '600 10px "JetBrains Mono", monospace';
-  ctx.fillStyle = 'rgba(255,255,255,0.42)';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'bottom';
-  ctx.fillText('HUD: Shenac10/Droid-Render (1:1)', 12, 712);
-  ctx.restore();
-}
-
 function drawCpolGraph(c: OrdRenderContext): void {
   const { ctx, map, displaySongProg, recentHits, state } = c;
   const pts = map.strainPoints;
@@ -687,8 +677,6 @@ function drawCpolHud(c: OrdRenderContext, style: 'arms' | 'panels'): void {
     ctx.fillText(displaySr.toFixed(2), 640, barY + 42);
     ctx.restore();
   }
-
-  drawSourceWatermark(ctx);
 }
 
 function drawExtraHud(c: OrdRenderContext): void {
@@ -804,8 +792,6 @@ function drawExtraHud(c: OrdRenderContext): void {
       }
     }
   }
-
-  drawSourceWatermark(ctx);
 }
 
 export function drawDroidRenderPresetHud(c: OrdRenderContext): void {

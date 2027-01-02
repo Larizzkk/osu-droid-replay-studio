@@ -1633,6 +1633,25 @@ const VALID_HUD_PRESETS = new Set([
   'off',
 ]);
 
+const VALID_INTRO_STYLES = new Set([
+  'osudroid', 'osustable', 'lazer-argon',
+  'danser', 'ordr', 'droid-render', 'ord-director',
+  'cpol', 'circle-people', 'btmc-stream', 'owc-broadcast',
+  'tokyo-neon', 'sakura-kiai', 'minimal-cinema',
+]);
+
+const VALID_OUTRO_STYLES = new Set([
+  'osudroid', 'osustable', 'lazer-argon',
+  'danser', 'ordr', 'droid-render', 'ord-director', 'tosu-glass',
+  'cpol', 'circle-people', 'btmc-stream', 'owc-broadcast',
+  'tokyo-neon', 'minimal-cinema',
+]);
+
+const VALID_THUMBNAIL_STYLES = new Set([
+  'osu-thumb-reference', 'osu-thumb-cute', 'osu-thumb-adaptable',
+  'osu-thumb-showcase', 'cpol-classic',
+]);
+
 type BotFileKind = 'replay' | 'map' | 'skin';
 
 interface StagedBotFile {
@@ -1956,7 +1975,7 @@ function buildBotRenderSettings(body: Record<string, unknown>): Record<string, u
   if (modSettings) out.modSettings = modSettings;
 
   const boolKeys = [
-    'includeIntro', 'includeOutro', 'skipIntro', 'fadeInOut', 'showPlayfieldBorder', 'showSliderEndCircles', 'showComboNumbers',
+    'includeThumbnail', 'includeIntro', 'includeOutro', 'skipIntro', 'fadeInOut', 'showPlayfieldBorder', 'showSliderEndCircles', 'showComboNumbers',
     'showHud', 'showKeyOverlay', 'showHitErrorBar', 'showUrCounter', 'showPpCounter', 'showTosuOverlay', 'showHitCounters',
     'showSpeedCounters', 'showColorHitErrorMeter', 'showAimErrorMeter', 'showLinearProgress',
     'showLeaderboard', 'showStrainOverlay', 'showFollowPoints', 'showHitBursts', 'snakingSliders',
@@ -1986,13 +2005,14 @@ function buildBotRenderSettings(body: Record<string, unknown>): Record<string, u
     ['musicVolume', 0, 1],
     ['hitsoundVolume', 0, 1],
     ['playbackRate', 0.25, 2.5],
+    ['thumbnailDurationMs', 1000, 5000],
     ['exportBitrateMbps', 2, 60],
   ];
   for (const [k, min, max] of numericBounds) {
     const v = clampFinite(src[k], min, max);
     if (v !== undefined) {
       out[k] =
-        k === 'cursorTrailLength' || k === 'longTrailLength' || k === 'exportBitrateMbps' || k === 'autoSpinnerRadius'
+        k === 'cursorTrailLength' || k === 'longTrailLength' || k === 'exportBitrateMbps' || k === 'autoSpinnerRadius' || k === 'thumbnailDurationMs'
           ? Math.round(v)
           : v;
     }
@@ -2032,6 +2052,15 @@ function buildBotRenderSettings(body: Record<string, unknown>): Record<string, u
   }
   if (typeof src.hudPreset === 'string' && VALID_HUD_PRESETS.has(src.hudPreset.toLowerCase())) {
     out.hudPreset = src.hudPreset.toLowerCase();
+  }
+  if (typeof src.introStyle === 'string' && VALID_INTRO_STYLES.has(src.introStyle)) {
+    out.introStyle = src.introStyle;
+  }
+  if (typeof src.outroStyle === 'string' && VALID_OUTRO_STYLES.has(src.outroStyle)) {
+    out.outroStyle = src.outroStyle;
+  }
+  if (typeof src.thumbnailStyle === 'string' && VALID_THUMBNAIL_STYLES.has(src.thumbnailStyle)) {
+    out.thumbnailStyle = src.thumbnailStyle;
   }
 
   const allowedFps = new Set([24, 30, 48, 60, 90, 120, 144, 240]);
@@ -2085,6 +2114,9 @@ app.get('/api/bot/capabilities', (req, res) => {
     adStyles: Array.from(VALID_AD_STYLES),
     autoPlayStyles: Array.from(VALID_AUTO_PLAY_STYLES),
     hudPresets: Array.from(VALID_HUD_PRESETS),
+    introStyles: Array.from(VALID_INTRO_STYLES),
+    outroStyles: Array.from(VALID_OUTRO_STYLES),
+    thumbnailStyles: Array.from(VALID_THUMBNAIL_STYLES),
     presets: ['telegram', 'compact', 'balanced', 'high', 'ultra'],
     resolutions: [480, 720, 1080, 1440, 2160],
     fpsOptions: [24, 30, 48, 60, 90, 120, 144, 240],

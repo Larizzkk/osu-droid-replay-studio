@@ -13,6 +13,12 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { HUD_PRESETS, resolveHudPreset } from '../src/engine/hudPresets.ts';
+import { INTRO_STYLES, OUTRO_STYLES, resolveIntroStyle, resolveOutroStyle } from '../src/engine/introOutroPresets.ts';
+import {
+  THUMBNAIL_STYLES,
+  getThumbnailDurationMs,
+  resolveThumbnailStyle,
+} from '../src/engine/playThumbnailPresets.ts';
 import { DEFAULT_BATTLE_SETTINGS } from '../src/engine/battleEngine.ts';
 
 const OUT = process.argv[2] ?? 'public/catalog/render-settings.json';
@@ -142,6 +148,11 @@ const LABEL_OVERRIDES: Record<string, string> = {
   cursorSquashStretch: 'Cursor squash and stretch',
   exportIncludeAudio: 'Include audio',
   exportAspect: 'Aspect ratio',
+  includeThumbnail: 'Include play cover',
+  thumbnailStyle: 'Play cover style',
+  thumbnailDurationMs: 'Play cover duration (ms)',
+  introStyle: 'Intro style',
+  outroStyle: 'Outro style',
 };
 
 const DESC_OVERRIDES: Record<string, string> = {
@@ -197,6 +208,11 @@ const DESC_OVERRIDES: Record<string, string> = {
   exportAspect: 'Output aspect ratio.',
   exportFormat: 'Container format; "auto" picks mp4 or webm from encoder support.',
   exportIncludeAudio: 'Renders the video with an audio track.',
+  includeThumbnail: 'Shows a 1:1 osu! play cover card at the very start of the video.',
+  thumbnailStyle: 'Play cover layout id; see thumbnailStyles below.',
+  thumbnailDurationMs: 'How long the play cover stays on screen in milliseconds (1000 to 5000).',
+  introStyle: 'Intro style id; see introStyles below.',
+  outroStyle: 'Outro style id; see outroStyles below.',
 };
 
 const MOD_LABEL_OVERRIDES: Record<string, string> = {
@@ -261,8 +277,13 @@ const GROUP_OF: Record<string, string> = {
   circleSizeMode: 'playfield',
   spinnerStyle: 'playfield',
   breakOverlayStyle: 'playfield',
+  includeThumbnail: 'timeline',
+  thumbnailStyle: 'timeline',
+  thumbnailDurationMs: 'timeline',
   includeIntro: 'timeline',
+  introStyle: 'timeline',
   includeOutro: 'timeline',
+  outroStyle: 'timeline',
   skipIntro: 'timeline',
   fadeInOut: 'timeline',
   showPlayfieldBorder: 'playfield',
@@ -355,8 +376,13 @@ const PARAM_NOTES: Record<string, string> = {
   scoreId: 'Score id to load.',
   setId: 'Beatmap set id to load.',
   beatmapId: 'Beatmap id to load.',
+  thumbnail: 'Set to 1 when the play cover is enabled.',
+  thumbnailMs: 'Play cover duration in milliseconds; written only when not 2000.',
+  thumbnailStyle: 'Play cover style id; written only when not the default.',
   intro: 'Set to 1 when the intro card is enabled.',
+  introStyle: 'Intro style id; written only when not the default.',
   outro: 'Set to 1 when the outro ranking screen is enabled.',
+  outroStyle: 'Outro style id; written only when not the default.',
   skipIntro: 'Set to 0 when auto-skip is disabled.',
   fadeInOut: 'Set to 0 when fade in/out is disabled.',
   includeAudio: 'Set to 0 when the audio track is excluded.',
@@ -407,6 +433,10 @@ const renderConfig = evalLiteral<Record<string, unknown>>(
     activeMods: [] as string[],
     modCfg: defaultModSettings,
     activeHudPreset: resolveHudPreset(defaultSettings as never),
+    activeThumbStyle: resolveThumbnailStyle(defaultSettings as never),
+    activeIntroStyle: resolveIntroStyle(defaultSettings as never),
+    activeOutroStyle: resolveOutroStyle(defaultSettings as never),
+    getThumbnailDurationMs,
   },
 );
 
@@ -490,6 +520,13 @@ interface DeepLinkParam {
   note?: string;
 }
 
+const FLAG_PARAM_SOURCES: Record<string, string> = {
+  thumbnail: 'includeThumbnail',
+  thumbnailMs: 'thumbnailDurationMs',
+  intro: 'includeIntro',
+  outro: 'includeOutro',
+};
+
 const deepLinkParams: DeepLinkParam[] = [];
 {
   const start = leftSrc.indexOf('const p = new URLSearchParams();');
@@ -518,12 +555,27 @@ const deepLinkParams: DeepLinkParam[] = [];
     } else if (value.includes('activeHudPreset')) {
       entry.section = 'settings';
       entry.source = 'hudPreset';
+    } else if (value.includes('activeThumbStyle')) {
+      entry.section = 'settings';
+      entry.source = 'thumbnailStyle';
+    } else if (value.includes('activeIntroStyle')) {
+      entry.section = 'settings';
+      entry.source = 'introStyle';
+    } else if (value.includes('activeOutroStyle')) {
+      entry.section = 'settings';
+      entry.source = 'outroStyle';
     } else if (value.includes('modCfg.')) {
       entry.section = 'modSettings';
       entry.source = /modCfg\.(\w+)/.exec(value)?.[1];
     } else if (value.includes('settings.')) {
       entry.section = 'settings';
       entry.source = /settings\.(\w+)/.exec(value)?.[1];
+    }
+    // Flag params are written as literals ('1', '0', String(...)), so map them by name.
+    const flagSource = FLAG_PARAM_SOURCES[param];
+    if (!entry.source && flagSource) {
+      entry.section = 'settings';
+      entry.source = flagSource;
     }
     if (PARAM_NOTES[param]) entry.note = PARAM_NOTES[param];
     else if (/!\s*settings\.|=== false|!== true/.test(cond)) entry.note = 'Written only when the setting is off.';
@@ -737,6 +789,26 @@ const catalog = {
     description: p.description,
     ...(p.source ? { source: p.source } : {}),
   })),
+  introStyles: INTRO_STYLES.map((s) => ({
+    id: s.id,
+    group: s.group,
+    label: s.label,
+    description: s.description,
+    source: s.source,
+  })),
+  outroStyles: OUTRO_STYLES.map((s) => ({
+    id: s.id,
+    group: s.group,
+    label: s.label,
+    description: s.description,
+    source: s.source,
+  })),
+  thumbnailStyles: THUMBNAIL_STYLES.map((s) => ({
+    id: s.id,
+    label: s.label,
+    description: s.description,
+    source: s.source,
+  })),
   mods,
   modMutex,
   adStyles: adStyles.map((a) => a.value),
@@ -768,5 +840,6 @@ await mkdir(path.dirname(path.resolve(OUT)), { recursive: true });
 await writeFile(path.resolve(OUT), json, 'utf8');
 console.log(
   `wrote ${settings.length} settings, ${modSettings.length} mod settings, ${mods.length} mods, ` +
-    `${HUD_PRESETS.length} HUD presets to ${OUT}`,
+    `${HUD_PRESETS.length} HUD presets, ${INTRO_STYLES.length} intro styles, ` +
+    `${OUTRO_STYLES.length} outro styles, ${THUMBNAIL_STYLES.length} cover styles to ${OUT}`,
 );

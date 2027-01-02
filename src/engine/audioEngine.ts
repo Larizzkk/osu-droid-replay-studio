@@ -70,6 +70,7 @@ export class AudioEngine {
 
   private anchorCtxTime = 0;
   private anchorMapTimeMs = 0;
+  private lastMusicStartMapMs = 0;
   private lastScheduledEventIdx = 0;
 
   private ensureContext(): AudioContext {
@@ -178,7 +179,7 @@ export class AudioEngine {
     const currentMapMs = this.getCurrentMapTimeMs();
     this.playbackRate = clamped;
     if (this.isPlaying) {
-      this.play(currentMapMs);
+      this.play(currentMapMs, this.lastMusicStartMapMs);
     }
   }
 
@@ -225,11 +226,12 @@ export class AudioEngine {
 
     this.anchorMapTimeMs = Math.max(-15000, fromMapTimeMs);
     this.anchorCtxTime = ctx.currentTime;
+    const safeMusicStartMs = Number.isFinite(musicStartMapMs) && musicStartMapMs > 0 ? musicStartMapMs : 0;
+    this.lastMusicStartMapMs = safeMusicStartMs;
     this.isPlaying = true;
     this.lastScheduledEventIdx = this.findFirstEventAfter(this.anchorMapTimeMs);
 
     if (this.musicBuffer) {
-      const safeMusicStartMs = Number.isFinite(musicStartMapMs) && musicStartMapMs > 0 ? musicStartMapMs : 0;
       if (this.musicGain && fadeInSec > 0.01) {
         const targetGain = Math.max(0.0001, this.musicVolume * this.muMusicScale);
         this.musicGain.gain.cancelScheduledValues(ctx.currentTime);
@@ -273,7 +275,7 @@ export class AudioEngine {
     this.anchorMapTimeMs = Math.max(-15000, mapTimeMs);
     this.lastScheduledEventIdx = this.findFirstEventAfter(this.anchorMapTimeMs);
     if (this.isPlaying) {
-      this.play(this.anchorMapTimeMs);
+      this.play(this.anchorMapTimeMs, this.lastMusicStartMapMs);
     }
   }
 

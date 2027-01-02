@@ -135,12 +135,78 @@
       "description": "Style of the break time overlay."
     },
     {
+      "key": "includeThumbnail",
+      "group": "timeline",
+      "label": "Include play cover",
+      "type": "boolean",
+      "default": false,
+      "description": "Shows a 1:1 osu! play cover card at the very start of the video.",
+      "urlParam": "thumbnail",
+      "urlParamNote": "Set to 1 when the play cover is enabled."
+    },
+    {
+      "key": "thumbnailStyle",
+      "group": "timeline",
+      "label": "Play cover style",
+      "type": "enum",
+      "options": [
+        "osu-thumb-reference",
+        "osu-thumb-cute",
+        "osu-thumb-adaptable",
+        "osu-thumb-showcase",
+        "cpol-classic"
+      ],
+      "default": "osu-thumb-reference",
+      "description": "Play cover layout id; see thumbnailStyles below.",
+      "urlParam": "thumbnailStyle",
+      "urlParamNote": "Play cover style id; written only when not the default."
+    },
+    {
+      "key": "thumbnailDurationMs",
+      "group": "timeline",
+      "label": "Play cover duration (ms)",
+      "type": "number",
+      "default": 2000,
+      "description": "How long the play cover stays on screen in milliseconds (1000 to 5000).",
+      "min": 1000,
+      "max": 5000,
+      "urlParam": "thumbnailMs",
+      "urlParamNote": "Play cover duration in milliseconds; written only when not 2000."
+    },
+    {
       "key": "includeIntro",
       "group": "timeline",
       "label": "Include intro",
       "type": "boolean",
       "default": false,
-      "description": "optional pre-gameplay beatmap card intro"
+      "description": "optional pre-gameplay beatmap card intro",
+      "urlParam": "intro",
+      "urlParamNote": "Set to 1 when the intro card is enabled."
+    },
+    {
+      "key": "introStyle",
+      "group": "timeline",
+      "label": "Intro style",
+      "type": "enum",
+      "options": [
+        "osudroid",
+        "danser",
+        "lazer-argon",
+        "cpol",
+        "circle-people",
+        "osustable",
+        "btmc-stream",
+        "owc-broadcast",
+        "droid-render",
+        "ord-director",
+        "tokyo-neon",
+        "sakura-kiai",
+        "minimal-cinema"
+      ],
+      "default": "osudroid",
+      "description": "Intro style id; see introStyles below.",
+      "urlParam": "introStyle",
+      "urlParamNote": "Intro style id; written only when not the default."
     },
     {
       "key": "includeOutro",
@@ -148,7 +214,34 @@
       "label": "Include outro",
       "type": "boolean",
       "default": false,
-      "description": "optional post-gameplay ranking screen outro"
+      "description": "optional post-gameplay ranking screen outro",
+      "urlParam": "outro",
+      "urlParamNote": "Set to 1 when the outro ranking screen is enabled."
+    },
+    {
+      "key": "outroStyle",
+      "group": "timeline",
+      "label": "Outro style",
+      "type": "enum",
+      "options": [
+        "osudroid",
+        "osustable",
+        "lazer-argon",
+        "danser",
+        "cpol",
+        "circle-people",
+        "droid-render",
+        "ord-director",
+        "btmc-stream",
+        "owc-broadcast",
+        "tosu-glass",
+        "tokyo-neon",
+        "minimal-cinema"
+      ],
+      "default": "osudroid",
+      "description": "Outro style id; see outroStyles below.",
+      "urlParam": "outroStyle",
+      "urlParamNote": "Outro style id; written only when not the default."
     },
     {
       "key": "skipIntro",
@@ -929,8 +1022,13 @@
     "circleSizeMode": "droid",
     "spinnerStyle": "modern",
     "breakOverlayStyle": "lazer",
+    "includeThumbnail": false,
+    "thumbnailStyle": "osu-thumb-reference",
+    "thumbnailDurationMs": 2000,
     "includeIntro": false,
+    "introStyle": "osudroid",
     "includeOutro": false,
+    "outroStyle": "osudroid",
     "skipIntro": true,
     "fadeInOut": true,
     "showPlayfieldBorder": true,
@@ -1542,6 +1640,224 @@
       "description": "Playfield only, no interface elements"
     }
   ],
+  "introStyles": [
+    {
+      "id": "osudroid",
+      "group": "clients",
+      "label": "osu!droid",
+      "description": "Original GameLoaderScene.kt (text on the left, mods, spinner, smooth dim)",
+      "source": "osudroid/osu-droid"
+    },
+    {
+      "id": "osustable",
+      "group": "clients",
+      "label": "osu!stable",
+      "description": "Clean PC client loading screen: beatmap background, title, difficulty and mapper",
+      "source": "osu!stable Classic"
+    },
+    {
+      "id": "lazer-argon",
+      "group": "clients",
+      "label": "osu!lazer Argon",
+      "description": "PlayerLoader + BeatmapMetadataDisplay from ppy/osu: official OsuLogo, 300×60 cover with spinner, ★ pill, Source/Mapper",
+      "source": "ppy/osu (BeatmapMetadataDisplay)"
+    },
+    {
+      "id": "danser",
+      "group": "renderers",
+      "label": "danser-go",
+      "description": "Original player.go: warning.png screen, DanserCoin (coinbig.png) and rising triangles",
+      "source": "Wieku/danser-go"
+    },
+    {
+      "id": "droid-render",
+      "group": "renderers",
+      "label": "Droid-Render",
+      "description": "Exact intro.ts from Shenac10/Droid-Render: official droid-render-logo.png (0.25×2×1.05) with beat pulse and background dim",
+      "source": "Shenac10/Droid-Render"
+    },
+    {
+      "id": "ord-director",
+      "group": "renderers",
+      "label": "Director",
+      "description": "Exact beatmap-card from osu-replay-director (#141416, #8e9aff, 250×152 cover, AR/OD/CS/HP bars 590px, 1260×132 strain)",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "cpol",
+      "group": "youtube",
+      "label": "CPOL (DarkAndWhite)",
+      "description": "Original CPOL (cyperdark) overlay: #000000 bar, progress on top, white block with a 0 6px 0 #ccc shadow",
+      "source": "tosuapp/counters · DarkAndWhite (cyperdark)"
+    },
+    {
+      "id": "circle-people",
+      "group": "youtube",
+      "label": "Circle People",
+      "description": "Original Circle People title card: \"Player | Artist - Title [Diff]\" and the signature white-pink rings (#FF4E88)",
+      "source": "YouTube · Circle People"
+    },
+    {
+      "id": "btmc-stream",
+      "group": "youtube",
+      "label": "BTMC Overlay",
+      "description": "Exact BTMC-Overlay by Happy_24: mod-container tab, 570×104 #1D3860→#072045, #F3F589 BPM, #F06363 SR, graph",
+      "source": "tosuapp/counters · BTMC-Overlay"
+    },
+    {
+      "id": "owc-broadcast",
+      "group": "youtube",
+      "label": "WaveTournament (OWC)",
+      "description": "Exact WaveTournament by VictimCrasher: #007E93 Blue / #8E0029 Red player pills and a white \"Now Playing\" plate",
+      "source": "tosuapp/counters · WaveTournament"
+    },
+    {
+      "id": "tokyo-neon",
+      "group": "aesthetic",
+      "label": "ANON OVERLAY",
+      "description": "Exact ANON OVERLAY by ANON TOKYO: skewX(±5deg) dark glass beatmap/player cards and white stat plates",
+      "source": "tosuapp/counters · ANON TOKYO"
+    },
+    {
+      "id": "sakura-kiai",
+      "group": "aesthetic",
+      "label": "PP Blossom",
+      "description": "Exact PP Blossom by rosekki: #111014 with soft background blur, DM Sans, rgba(18,18,19,0.92) rounded panels",
+      "source": "tosuapp/counters · PP Blossom"
+    },
+    {
+      "id": "minimal-cinema",
+      "group": "aesthetic",
+      "label": "Triangles Lazer",
+      "description": "Exact Triangles Lazer PP by uwuclxdy with rising ppy/osu triangles (#E0FFFF)",
+      "source": "tosuapp/counters · Triangles Lazer PP"
+    }
+  ],
+  "outroStyles": [
+    {
+      "id": "osudroid",
+      "group": "clients",
+      "label": "osu!droid",
+      "description": "Original ScoringScene.java (ranking-panel, 300g/100k/50/X, UR and ★ dpp)",
+      "source": "osudroid/osu-droid"
+    },
+    {
+      "id": "osustable",
+      "group": "clients",
+      "label": "osu!stable",
+      "description": "Exact osu!stable/danser results screen (img1=64/img2=384, ranking-graph.png, ranking-panel, score-*, rank)",
+      "source": "osu!stable / Wieku/danser-go"
+    },
+    {
+      "id": "lazer-argon",
+      "group": "clients",
+      "label": "osu!lazer Argon",
+      "description": "ScorePanel + AccuracyCircle from ppy/osu: 360×586 card, #7CF6FF→#BAFFA9 ring (0.8× GradedCircles), RankText and #222 pills",
+      "source": "ppy/osu (ScorePanel / AccuracyCircle)"
+    },
+    {
+      "id": "danser",
+      "group": "renderers",
+      "label": "danser-go",
+      "description": "Exact ranking.go from Wieku/danser-go: ranking-panel, HP graph, stats window (582, 684.8) 12px and PP",
+      "source": "Wieku/danser-go"
+    },
+    {
+      "id": "droid-render",
+      "group": "renderers",
+      "label": "Droid-Render",
+      "description": "Exact resultsScreen.ts from Shenac10/Droid-Render: 1280×720 scale 0.9, Slider ticks/repeats/ends, Error/UR and dpp",
+      "source": "Shenac10/Droid-Render"
+    },
+    {
+      "id": "ord-director",
+      "group": "renderers",
+      "label": "Director",
+      "description": "Exact results.ts + results-right.ts from osu-replay-director: small \"SCORE\" above the 64px score, #8e9aff PP, skewed judgementCells",
+      "source": "ChingJe/osu-replay-director"
+    },
+    {
+      "id": "tosu-glass",
+      "group": "renderers",
+      "label": "Simplistic (tosu)",
+      "description": "Exact Simplistic by jassper0 from tosuapp/counters: #313131→#161616 bar, purple progress line, 75px Rank, hr dividers",
+      "source": "tosuapp/counters · Simplistic"
+    },
+    {
+      "id": "cpol",
+      "group": "youtube",
+      "label": "CPOL (DarkAndWhite)",
+      "description": "Exact DarkAndWhite by cyperdark (CPOL author): #000000 block, white top line and raised #FFFFFF card with a 0 6px 0 #ccc shadow",
+      "source": "tosuapp/counters · DarkAndWhite (cyperdark)"
+    },
+    {
+      "id": "circle-people",
+      "group": "youtube",
+      "label": "Circle People",
+      "description": "Original Circle People end screen: \"Thanks for watching!\", credits on the left and 2 16:9 recommendation slots on the right + emblem",
+      "source": "YouTube · Circle People"
+    },
+    {
+      "id": "btmc-stream",
+      "group": "youtube",
+      "label": "BTMC Overlay",
+      "description": "Exact BTMC-Overlay by Happy_24: 570×114 #1D3860→#072045 panel, #254982 dashed line, colored 100/50/X bars and graph at the bottom",
+      "source": "tosuapp/counters · BTMC-Overlay"
+    },
+    {
+      "id": "owc-broadcast",
+      "group": "youtube",
+      "label": "WaveTournament (OWC)",
+      "description": "Exact WaveTournament by VictimCrasher: #007E93 vs #8E0029 rounded team cards, accuracy/combo/hits and beatmap",
+      "source": "tosuapp/counters · WaveTournament"
+    },
+    {
+      "id": "tokyo-neon",
+      "group": "aesthetic",
+      "label": "ANON OVERLAY",
+      "description": "Exact ANON OVERLAY by ANON TOKYO: giant 460px italic rank at the bottom left, skewX(-5deg) white plates and 4 dark hit blocks",
+      "source": "tosuapp/counters · ANON TOKYO"
+    },
+    {
+      "id": "minimal-cinema",
+      "group": "aesthetic",
+      "label": "Triangles Lazer",
+      "description": "Exact Triangles Lazer PP by uwuclxdy with rising ppy/osu triangles (#E0FFFF), accuracy, hits and PP",
+      "source": "tosuapp/counters · Triangles Lazer PP"
+    }
+  ],
+  "thumbnailStyles": [
+    {
+      "id": "osu-thumb-reference",
+      "label": "osu-thumbnailer (Classic)",
+      "description": "Top bar with FC/Miss status, Ranked ★ tab, Combo/Diff/BPM badges, giant rank, avatar and tilted mods",
+      "source": "purnac501/osu-thumbnailer (reference)"
+    },
+    {
+      "id": "osu-thumb-cute",
+      "label": "osu-thumbnailer (Glass)",
+      "description": "Centered glass card with Grade · PP · FC/Miss, avatar and mods at the top left, accuracy and #Rank on the right",
+      "source": "purnac501/osu-thumbnailer (cute)"
+    },
+    {
+      "id": "osu-thumb-adaptable",
+      "label": "osu-thumbnailer (Edge)",
+      "description": "Inner white frame, neon PP gradient (#FFEAA7→#55E6C1), FC and accuracy pills, mods next to the profile",
+      "source": "purnac501/osu-thumbnailer (adaptable)"
+    },
+    {
+      "id": "osu-thumb-showcase",
+      "label": "Showcase Title",
+      "description": "Widescreen showcase cover: bold gradient beatmap title with 3D shadow and subtitles",
+      "source": "purnac501/osu-thumbnailer (showcase)"
+    },
+    {
+      "id": "cpol-classic",
+      "label": "AutoThumb Classic (YouTube)",
+      "description": "Blurred dimmed background, title and difficulty on top, avatar in the center, accuracy/mods/rank on the left and PP/★/#1 on the right",
+      "source": "ishnad/automatic-osu-thumbnail-maker"
+    }
+  ],
   "mods": [
     {
       "key": "EZ",
@@ -1929,12 +2245,46 @@
         "source": "brDirection"
       },
       {
+        "param": "thumbnail",
+        "section": "settings",
+        "source": "includeThumbnail",
+        "note": "Set to 1 when the play cover is enabled."
+      },
+      {
+        "param": "thumbnailMs",
+        "section": "settings",
+        "source": "thumbnailDurationMs",
+        "note": "Play cover duration in milliseconds; written only when not 2000."
+      },
+      {
+        "param": "thumbnailStyle",
+        "section": "settings",
+        "source": "thumbnailStyle",
+        "note": "Play cover style id; written only when not the default."
+      },
+      {
         "param": "intro",
+        "section": "settings",
+        "source": "includeIntro",
         "note": "Set to 1 when the intro card is enabled."
       },
       {
+        "param": "introStyle",
+        "section": "settings",
+        "source": "introStyle",
+        "note": "Intro style id; written only when not the default."
+      },
+      {
         "param": "outro",
+        "section": "settings",
+        "source": "includeOutro",
         "note": "Set to 1 when the outro ranking screen is enabled."
+      },
+      {
+        "param": "outroStyle",
+        "section": "settings",
+        "source": "outroStyle",
+        "note": "Outro style id; written only when not the default."
       },
       {
         "param": "skipIntro",

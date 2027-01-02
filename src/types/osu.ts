@@ -491,6 +491,43 @@ export type HudPresetId =
   | 'ord-facet-vertical'
   | 'off';
 
+export type ThumbnailStyleId =
+  | 'osu-thumb-reference'
+  | 'osu-thumb-cute'
+  | 'osu-thumb-adaptable'
+  | 'osu-thumb-showcase'
+  | 'cpol-classic';
+
+export type IntroStyleId =
+  | 'osudroid'
+  | 'danser'
+  | 'lazer-argon'
+  | 'cpol'
+  | 'circle-people'
+  | 'osustable'
+  | 'btmc-stream'
+  | 'owc-broadcast'
+  | 'droid-render'
+  | 'ord-director'
+  | 'tokyo-neon'
+  | 'sakura-kiai'
+  | 'minimal-cinema';
+
+export type OutroStyleId =
+  | 'osudroid'
+  | 'osustable'
+  | 'lazer-argon'
+  | 'danser'
+  | 'cpol'
+  | 'circle-people'
+  | 'droid-render'
+  | 'ord-director'
+  | 'btmc-stream'
+  | 'owc-broadcast'
+  | 'tosu-glass'
+  | 'tokyo-neon'
+  | 'minimal-cinema';
+
 export interface RenderSettings {
   backgroundDim: number; // 0..1
   playfieldSize: number; // 0.50..1.00 (GameScene.java SmoothCamera zoom)
@@ -500,8 +537,13 @@ export interface RenderSettings {
   spinnerStyle: 'modern' | 'classic'; // GameplayModernSpinner vs GameplaySpinner
   showSliderEndCircles: boolean; // toggle GameplaySlider tailCirclePiece
   showComboNumbers: boolean; // toggle NumberedCirclePiece digits
+  includeThumbnail?: boolean; // optional pre-intro 1:1 osu! play cover card
+  thumbnailStyle?: ThumbnailStyleId;
+  thumbnailDurationMs?: number; // 1000..5000 (default 2000)
   includeIntro: boolean; // optional pre-gameplay beatmap card intro
+  introStyle?: IntroStyleId;
   includeOutro: boolean; // optional post-gameplay ranking screen outro
+  outroStyle?: OutroStyleId;
   skipIntro?: boolean; // auto-skip long empty map intros (> 4.5s before first object)
   fadeInOut?: boolean; // smooth fade-in from black at start & fade-out to black at end
   cursorSize: number; // 0.5..2.0

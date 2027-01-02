@@ -24,6 +24,26 @@ import { drawTosuFullScreenHud, type KeyTrailSegment } from './tosuHudRenderers'
 import { drawOrdPresetHud } from './ordHudRenderers';
 import { drawDroidRenderPresetHud } from './droidRenderHud';
 import { drawLeaderboardAvatar } from './leaderboardAnim';
+import {
+  getIntroDurationMs,
+  getOutroDurationMs,
+  resolveIntroStyle,
+  resolveOutroStyle,
+} from './introOutroPresets';
+import {
+  renderStyledIntro,
+  renderStyledOutro,
+  type OutroComputedStats,
+} from './introOutroRenderers';
+import {
+  getThumbnailDurationMs,
+  resolveThumbnailStyle,
+} from './playThumbnailPresets';
+import {
+  exportPlayThumbnailPngDataUrl,
+  renderPlayThumbnail,
+  type PlayThumbnailStats,
+} from './playThumbnailRenderers';
 import type {
   ActiveGameplayState,
   ApproachDifferentStyle,
@@ -117,6 +137,8 @@ const DEFAULT_HUD_LAYOUT: HudElementLayoutConfig[] = [
 ];
 
 export interface RenderTimeline {
+  thumbnailMs: number;
+  introStartMs: number;
   introMs: number;
   gameplayStartMs: number;
   mapDurationMs: number;
@@ -158,12 +180,23 @@ export function resolveEffectiveRenderSettings(
 
 export function getRenderTimeline(
   map: BeatmapData | null,
-  settings: Pick<RenderSettings, 'includeIntro' | 'includeOutro' | 'skipIntro'>,
+  settings: Pick<
+    RenderSettings,
+    | 'includeThumbnail'
+    | 'thumbnailDurationMs'
+    | 'includeIntro'
+    | 'includeOutro'
+    | 'skipIntro'
+    | 'introStyle'
+    | 'outroStyle'
+  >,
 ): RenderTimeline {
-  const introMs = 0;
+  const introStyle = resolveIntroStyle(settings);
+  const outroStyle = resolveOutroStyle(settings);
+  const thumbnailMs = getThumbnailDurationMs(settings);
+  const introMs = settings.includeIntro ? getIntroDurationMs(introStyle) : 0;
   const gameplayStartMs = settings.skipIntro !== false ? getMapSkipTargetMs(map) : 0;
   // Exact danser-go player.go end timing: end shortly after the last hit object finishes
-  // (no dead empty 2.5s+ trailing silence after the last circle/slider/spinner).
   let lastObjEnd = 0;
   if (map && map.hitObjects.length > 0) {
     for (let i = 0; i < map.hitObjects.length; i++) {
@@ -175,10 +208,13 @@ export function getRenderTimeline(
   }
   const tailMs = settings.includeOutro ? 1250 : 950;
   const mapDurationMs = map ? Math.max(gameplayStartMs + 1000, lastObjEnd + tailMs) : 0;
-  const outroMs = settings.includeOutro ? 4200 : 0;
-  const minTimeMs = gameplayStartMs - introMs;
+  const outroMs = settings.includeOutro ? getOutroDurationMs(outroStyle) : 0;
+  const introStartMs = gameplayStartMs - introMs;
+  const minTimeMs = introStartMs - thumbnailMs;
   const maxTimeMs = mapDurationMs + outroMs;
   return {
+    thumbnailMs,
+    introStartMs,
     introMs,
     gameplayStartMs,
     mapDurationMs,
@@ -248,9 +284,7 @@ export class OsuReplayRenderer {
   private bloomAccumCanvas: HTMLCanvasElement | null = null;
   private flMaskCache: HTMLCanvasElement | null = null;
   private flMaskRadius = 0;
-  private marqueeCache: HTMLCanvasElement | null = null;
-  private marqueeCacheKey = '';
-  private marqueeCacheW = 0;
+  private stageBlendCanvas: HTMLCanvasElement | null = null;
   private hudLayoutCache: HudElementLayoutConfig[] | null = null;
   private hudLayoutCacheKey = '';
   private tintedImageCache = new WeakMap<ImageBitmap | HTMLImageElement, Map<string, HTMLCanvasElement>>();
@@ -890,10 +924,8 @@ export class OsuReplayRenderer {
     zeroCanvas(this.flMaskCache);
     this.flMaskCache = null;
     this.flMaskRadius = 0;
-    zeroCanvas(this.marqueeCache);
-    this.marqueeCache = null;
-    this.marqueeCacheKey = '';
-    this.marqueeCacheW = 0;
+    zeroCanvas(this.stageBlendCanvas);
+    this.stageBlendCanvas = null;
     zeroCanvas(this.kiaiStarCache);
     this.kiaiStarCache = null;
     for (const c of this.triangleSpriteCache.values()) zeroCanvas(c);
@@ -1580,6 +1612,45 @@ export class OsuReplayRenderer {
     return null;
   }
 
+  private getStageBlendCtx(w: number, h: number): CanvasRenderingContext2D | null {
+    if (typeof document === 'undefined') return null;
+    if (!this.stageBlendCanvas) {
+      this.stageBlendCanvas = document.createElement('canvas');
+    }
+    if (this.stageBlendCanvas.width !== w || this.stageBlendCanvas.height !== h) {
+      this.stageBlendCanvas.width = w;
+      this.stageBlendCanvas.height = h;
+    }
+    const bctx = this.stageBlendCanvas.getContext('2d');
+    if (bctx) {
+      bctx.setTransform(1, 0, 0, 1, 0, 0);
+      bctx.clearRect(0, 0, w, h);
+    }
+    return bctx;
+  }
+
+  private compositeOutgoingStage(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    elapsedInStageMs: number,
+    transitionMs = 420,
+  ): void {
+    if (!this.stageBlendCanvas) return;
+    const t = Math.max(0, Math.min(1, elapsedInStageMs / transitionMs));
+    const smooth = 0.5 - 0.5 * Math.cos(Math.PI * t);
+    const outAlpha = 1 - smooth;
+    if (outAlpha <= 0.005) return;
+    const outScale = 1 + 0.025 * smooth;
+    ctx.save();
+    ctx.globalAlpha = outAlpha;
+    ctx.translate(w * 0.5, h * 0.5);
+    ctx.scale(outScale, outScale);
+    ctx.translate(-w * 0.5, -h * 0.5);
+    ctx.drawImage(this.stageBlendCanvas, 0, 0, w, h);
+    ctx.restore();
+  }
+
   public renderFrame(
     ctx: CanvasRenderingContext2D,
     canvasW: number,
@@ -1590,25 +1661,96 @@ export class OsuReplayRenderer {
     const safeW = Math.max(64, Math.floor(Number.isFinite(canvasW) ? canvasW : 960));
     const safeH = Math.max(64, Math.floor(Number.isFinite(canvasH) ? canvasH : 540));
     const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
-    settings = resolveEffectiveRenderSettings(settings, this.replay);
+    const effSettings = resolveEffectiveRenderSettings(settings, this.replay);
+    const state = this.renderFrameCore(ctx, safeW, safeH, safeTimeMs, effSettings, false);
+
+    if (this.map && this.diff) {
+      const timeline = getRenderTimeline(this.map, effSettings);
+      const useRealReplay =
+        effSettings.useReplay && this.replay !== null && this.replay.frames.length > 0;
+      const BLEND_MS = 420;
+
+      // Crossfade Cover -> Intro
+      if (
+        timeline.thumbnailMs > 0 &&
+        timeline.introMs > 0 &&
+        safeTimeMs >= timeline.introStartMs &&
+        safeTimeMs < timeline.introStartMs + BLEND_MS
+      ) {
+        const bctx = this.getStageBlendCtx(safeW, safeH);
+        if (bctx) {
+          this.renderThumbnailScene(bctx, safeW, safeH, 1, effSettings, useRealReplay);
+          this.compositeOutgoingStage(ctx, safeW, safeH, safeTimeMs - timeline.introStartMs, BLEND_MS);
+        }
+      }
+
+      // Crossfade Cover/Intro -> Gameplay
+      if (
+        (timeline.introMs > 0 || timeline.thumbnailMs > 0) &&
+        safeTimeMs >= timeline.gameplayStartMs &&
+        safeTimeMs < timeline.gameplayStartMs + BLEND_MS
+      ) {
+        const bctx = this.getStageBlendCtx(safeW, safeH);
+        if (bctx) {
+          if (timeline.introMs > 0) {
+            this.renderIntroScene(bctx, safeW, safeH, 1, effSettings, useRealReplay);
+          } else {
+            this.renderThumbnailScene(bctx, safeW, safeH, 1, effSettings, useRealReplay);
+          }
+          this.compositeOutgoingStage(ctx, safeW, safeH, safeTimeMs - timeline.gameplayStartMs, BLEND_MS);
+        }
+      }
+
+      // Crossfade Gameplay -> Outro
+      if (
+        timeline.outroMs > 0 &&
+        safeTimeMs >= timeline.mapDurationMs &&
+        safeTimeMs < timeline.mapDurationMs + BLEND_MS
+      ) {
+        const bctx = this.getStageBlendCtx(safeW, safeH);
+        if (bctx) {
+          this.renderFrameCore(
+            bctx,
+            safeW,
+            safeH,
+            Math.max(timeline.gameplayStartMs, timeline.mapDurationMs - 1),
+            effSettings,
+            true,
+          );
+          this.compositeOutgoingStage(ctx, safeW, safeH, safeTimeMs - timeline.mapDurationMs, BLEND_MS);
+        }
+      }
+
+      this.drawBlackTransition(ctx, safeW, safeH, safeTimeMs, timeline, effSettings);
+    }
+
+    return state;
+  }
+
+  private renderFrameCore(
+    ctx: CanvasRenderingContext2D,
+    canvasW: number,
+    canvasH: number,
+    timeMs: number,
+    settings: RenderSettings,
+    skipSceneSwitch: boolean,
+  ): ActiveGameplayState {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'medium';
     const modSig = this.computeModSignature(settings);
     if (this.map && this.lastModSignature !== modSig) {
       this.recomputeModState(settings);
     }
-    this.updatePlayfieldGeometry(safeW, safeH, settings);
-    canvasW = safeW;
-    canvasH = safeH;
-    timeMs = safeTimeMs;
+    this.updatePlayfieldGeometry(canvasW, canvasH, settings);
 
     this.skipButtonRect = null;
 
     // Reset transient state when the playhead jumps (seek or first frame)
     const didSeek =
-      Number.isNaN(this.lastRenderTimeMs) ||
-      timeMs < this.lastRenderTimeMs - 120 ||
-      timeMs > this.lastRenderTimeMs + 500;
+      !skipSceneSwitch &&
+      (Number.isNaN(this.lastRenderTimeMs) ||
+        timeMs < this.lastRenderTimeMs - 120 ||
+        timeMs > this.lastRenderTimeMs + 500);
     if (didSeek) {
       this.autoTrail.length = 0;
       this.autoTapTimestamps.length = 0;
@@ -1620,7 +1762,9 @@ export class OsuReplayRenderer {
       this.parallaxY = 0;
     }
     const prevRenderTimeMs = this.lastRenderTimeMs;
-    this.lastRenderTimeMs = timeMs;
+    if (!skipSceneSwitch) {
+      this.lastRenderTimeMs = timeMs;
+    }
 
     const emptyState: ActiveGameplayState = {
       time: timeMs,
@@ -1663,29 +1807,40 @@ export class OsuReplayRenderer {
     }
 
     const timeline = getRenderTimeline(this.map, settings);
-    // Hard skip: never render frames before gameplayStartMs when skipIntro is active
-    if (settings.skipIntro !== false && timeMs < timeline.gameplayStartMs) {
-      timeMs = timeline.gameplayStartMs;
-    }
     const useRealReplay =
       settings.useReplay && this.replay !== null && this.replay.frames.length > 0;
 
-    // Optional Intro scene (timeMs < 0): GameLoaderScene.kt draws unblurred full-bleed BG + dimBox
-    if (settings.includeIntro && timeMs < 0) {
-      const introProg = Math.max(0, Math.min(1, (timeMs + timeline.introMs) / Math.max(1, timeline.introMs)));
-      this.renderIntroScene(ctx, canvasW, canvasH, introProg, settings, useRealReplay);
-      return emptyState;
-    }
+    if (!skipSceneSwitch) {
+      // Optional Play Cover scene at the very beginning
+      if (timeline.thumbnailMs > 0 && timeMs < timeline.introStartMs) {
+        const thumbElapsed = Math.max(0, timeMs - timeline.minTimeMs);
+        const thumbProg = Math.max(0, Math.min(1, thumbElapsed / timeline.thumbnailMs));
+        this.renderThumbnailScene(ctx, canvasW, canvasH, thumbProg, settings, useRealReplay);
+        return emptyState;
+      }
 
-    // Optional Outro ranking scene (timeMs >= mapDurationMs): ScoringScene.java draws unblurred width-fit BG
-    if (settings.includeOutro && timeMs >= timeline.mapDurationMs) {
-      const finalIdx = this.judgementEvents.length - 1;
-      const finalState = this.buildGameplayState(timeline.mapDurationMs, finalIdx);
-      const outroMs = Math.max(1, timeMs - timeline.mapDurationMs);
-      const outroProg = Math.max(0, Math.min(1, outroMs / Math.max(1, timeline.outroMs)));
-      this.renderOutroScene(ctx, canvasW, canvasH, outroProg, finalState, settings, useRealReplay);
-      this.drawBlackTransition(ctx, canvasW, canvasH, timeMs, timeline, settings);
-      return finalState;
+      // Optional Intro scene (introStartMs <= timeMs < gameplayStartMs)
+      if (settings.includeIntro && timeline.introMs > 0 && timeMs < timeline.gameplayStartMs) {
+        const introElapsed = Math.max(0, timeMs - timeline.introStartMs);
+        const introProg = Math.max(0, Math.min(1, introElapsed / timeline.introMs));
+        this.renderIntroScene(ctx, canvasW, canvasH, introProg, settings, useRealReplay);
+        return emptyState;
+      }
+
+      // Hard skip: never render frames before gameplayStartMs when intro is disabled
+      if (settings.skipIntro !== false && timeMs < timeline.gameplayStartMs) {
+        timeMs = timeline.gameplayStartMs;
+      }
+
+      // Optional Outro ranking scene (timeMs >= mapDurationMs)
+      if (settings.includeOutro && timeMs >= timeline.mapDurationMs) {
+        const finalIdx = this.judgementEvents.length - 1;
+        const finalState = this.buildGameplayState(timeline.mapDurationMs, finalIdx);
+        const outroMs = Math.max(1, timeMs - timeline.mapDurationMs);
+        const outroProg = Math.max(0, Math.min(1, outroMs / Math.max(1, timeline.outroMs)));
+        this.renderOutroScene(ctx, canvasW, canvasH, outroProg, finalState, settings, useRealReplay);
+        return finalState;
+      }
     }
 
     const hardRock = settings.mods.includes('HR');
@@ -2279,8 +2434,6 @@ export class OsuReplayRenderer {
     if (!isBattleHud && hudPreset !== 'off' && (presetShowsKeys && settings.showKeyOverlay !== false)) {
       this.drawKeyOverlay(ctx, canvasW, canvasH, state, frameDt, didSeek);
     }
-
-    this.drawBlackTransition(ctx, canvasW, canvasH, timeMs, timeline, settings);
 
     return state;
   }
@@ -2890,44 +3043,6 @@ export class OsuReplayRenderer {
           ctx.restore();
           ctx.globalAlpha = 1;
         }
-      }
-    }
-
-    // Authentic GameScene.java play-skip button during long intro (only when auto skipIntro is off)
-    if (settings.skipIntro === false && firstTime > 4500 && timeMs < firstTime - 2500) {
-      const targetMs = Math.max(0, Math.round(firstTime - 2500));
-      const skipImg = this.skin.images['play-skip'] ?? getBundledClientImage('play-skip', this.onAssetReady);
-      const pulse = 0.8 + 0.2 * Math.sin(timeMs * 0.008);
-      if (skipImg) {
-        const { w: iw, h: ih } = this.getImageLogicalSize('play-skip', skipImg);
-        const sw = iw * hudScale;
-        const sh = ih * hudScale;
-        const sx = w - sw;
-        const sy = h - sh;
-        this.skipButtonRect = { x: sx, y: sy, w: sw, h: sh, targetMs };
-        ctx.globalAlpha = pulse;
-        ctx.drawImage(skipImg, sx, sy, sw, sh);
-        ctx.globalAlpha = 1;
-      } else {
-        const sw = 148 * hudScale;
-        const sh = 56 * hudScale;
-        const sx = w - sw - 16 * hudScale;
-        const sy = h - sh - 16 * hudScale;
-        this.skipButtonRect = { x: sx, y: sy, w: sw, h: sh, targetMs };
-        ctx.save();
-        ctx.globalAlpha = pulse;
-        ctx.fillStyle = 'rgba(20, 12, 18, 0.82)';
-        this.traceRoundedRect(ctx, sx, sy, sw, sh, 10 * hudScale);
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(244, 169, 196, 0.75)';
-        ctx.lineWidth = Math.max(1.5, 2 * hudScale);
-        ctx.stroke();
-        ctx.fillStyle = '#FAF4F7';
-        ctx.font = `700 ${Math.round(18 * hudScale)}px "Exo 2", sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('SKIP >>', sx + sw * 0.5, sy + sh * 0.5);
-        ctx.restore();
       }
     }
   }
@@ -6988,63 +7103,6 @@ export class OsuReplayRenderer {
       }
       ctx.globalAlpha = 1;
     }
-
-    // Authentic GameScene.java:1276,1912 play-unranked badge at TopCenter y=80 (fades 1.5s after first object)
-    const hasUnranked = settings.mods.includes('AT') || settings.mods.includes('RX') || settings.mods.includes('AP') || !useRealReplay;
-    const unrankedImg = this.skin.images['play-unranked'] ?? getBundledClientImage('play-unranked', this.onAssetReady);
-    if (hasUnranked && unrankedImg) {
-      const fadeStart = firstObjTime + 1500;
-      if (state.time <= fadeStart + 500) {
-        let uScale = 1;
-        let uAlpha = 1;
-        if (state.time > fadeStart) {
-          const p = Math.max(0, Math.min(1, (state.time - fadeStart) / 500));
-          uScale = 1 + 0.5 * p;
-          uAlpha = 1 - p;
-        }
-        if (uAlpha > 0.01) {
-          const { w: uw, h: uh } = this.getImageLogicalSize('play-unranked', unrankedImg);
-          const dw = uw * hudScale * uScale;
-          const dh = uh * hudScale * uScale;
-          ctx.globalAlpha = uAlpha;
-          ctx.drawImage(unrankedImg, (w - dw) * 0.5, 80 * hudScale - dh * 0.5, dw, dh);
-          ctx.globalAlpha = 1;
-        }
-      }
-    }
-
-    // Authentic GameScene.java:1362 scrolling replay marquee (pre-baked to offscreen canvas for zero per-frame text shaping)
-    if (this.map && useRealReplay && this.replay) {
-      const marqueeText = `Watching ${this.replay.playerName} play ${this.map.metadata.artist} - ${this.map.metadata.title} [${this.map.metadata.version}]`;
-      const cycle = 40_000;
-      const fontSize = Math.max(11, Math.round(20 * hudScale));
-      const mKey = `${fontSize}|${marqueeText}`;
-      if (this.marqueeCacheKey !== mKey || !this.marqueeCache) {
-        this.marqueeCacheKey = mKey;
-        if (!this.marqueeCache) this.marqueeCache = document.createElement('canvas');
-        const mctx = this.marqueeCache.getContext('2d');
-        if (mctx) {
-          mctx.font = `600 ${fontSize}px "Onest", "Exo 2", sans-serif`;
-          const tw = Math.ceil(mctx.measureText(marqueeText).width) + 4;
-          const th = Math.ceil(fontSize * 1.45);
-          this.marqueeCache.width = tw;
-          this.marqueeCache.height = th;
-          this.marqueeCacheW = tw;
-          mctx.font = `600 ${fontSize}px "Onest", "Exo 2", sans-serif`;
-          mctx.fillStyle = '#FFFFFF';
-          mctx.textAlign = 'left';
-          mctx.textBaseline = 'top';
-          mctx.fillText(marqueeText, 2, 0);
-        }
-      }
-      if (this.marqueeCache && this.marqueeCacheW > 0) {
-        const mp = (((state.time % cycle) + cycle) % cycle) / cycle;
-        const marqueeX = w - mp * (w + this.marqueeCacheW);
-        ctx.globalAlpha = 0.7;
-        ctx.drawImage(this.marqueeCache, marqueeX, 140 * hudScale);
-        ctx.globalAlpha = 1;
-      }
-    }
   }
 
   private traceRoundedRect(
@@ -7107,18 +7165,251 @@ export class OsuReplayRenderer {
     return `${m}:${String(s).padStart(2, '0')}`;
   }
 
+  private estimateDisplaySr(): number {
+    if (!this.map || !this.diff) return 1.2;
+    const totalObjs = Math.max(1, this.map.hitObjects.length);
+    const drainSec = Math.max(
+      10,
+      ((this.map.hitObjects[totalObjs - 1]?.endTime ?? this.map.metadata.duration) -
+        (this.map.hitObjects[0]?.time ?? 0)) /
+        1000 /
+        this.diff.speedMultiplier,
+    );
+    const nps = totalObjs / drainSec;
+    return Math.max(
+      1.2,
+      Math.min(11.5, 1.45 * Math.pow(nps, 0.56) * (0.88 + this.diff.cs * 0.03) * (0.9 + this.diff.od * 0.02)),
+    );
+  }
+
+  public computePlayThumbnailStats(
+    settings: RenderSettings,
+    useRealReplay: boolean,
+  ): PlayThumbnailStats {
+    const map = this.map;
+    const diff = this.diff;
+    const rStats = useRealReplay && this.replay ? this.replay.stats : null;
+    const lastEv = this.judgementEvents.length > 0 ? this.judgementEvents[this.judgementEvents.length - 1] : null;
+    const totalObjs = Math.max(1, map?.hitObjects.length ?? 1);
+    let maxComboMap = 0;
+    if (map) {
+      for (let i = 0; i < map.hitObjects.length; i++) {
+        const obj = map.hitObjects[i];
+        if (obj.type === 'slider') {
+          maxComboMap += 1 + Math.max(0, (obj.slides ?? 1) - 1) + (obj.ticks?.length ?? 0) + 1;
+        } else {
+          maxComboMap += 1;
+        }
+      }
+    }
+
+    const finalC300 = rStats && (rStats.count300 + rStats.count100 + rStats.count50 + rStats.countMiss > 0)
+      ? rStats.count300
+      : lastEv?.count300 ?? totalObjs;
+    const finalC100 = rStats && (rStats.count300 + rStats.count100 + rStats.count50 + rStats.countMiss > 0)
+      ? rStats.count100
+      : lastEv?.count100 ?? 0;
+    const finalC50 = rStats && (rStats.count300 + rStats.count100 + rStats.count50 + rStats.countMiss > 0)
+      ? rStats.count50
+      : lastEv?.count50 ?? 0;
+    const finalMiss = rStats && (rStats.count300 + rStats.count100 + rStats.count50 + rStats.countMiss > 0)
+      ? rStats.countMiss
+      : lastEv?.countMiss ?? 0;
+    const finalCombo = rStats && rStats.maxCombo > 0
+      ? rStats.maxCombo
+      : lastEv?.maxCombo ?? maxComboMap;
+    const finalAcc = rStats
+      ? rStats.accuracy
+      : lastEv
+        ? (lastEv.count300 + lastEv.count100 * (1 / 3) + lastEv.count50 * (1 / 6)) /
+          Math.max(1, lastEv.count300 + lastEv.count100 + lastEv.count50 + lastEv.countMiss)
+        : 1;
+    const finalScore = rStats && rStats.score > 0 ? rStats.score : lastEv?.score ?? 0;
+
+    const estSr = this.estimateDisplaySr();
+    const ms = settings.modSettings;
+    const flRaw = Math.max(1.02, Math.min(1.2, 1.2 - 0.2 * ((ms?.flSizeMultiplier ?? 1.0) - 1)));
+    const flMult = ms?.flComboBasedSize === false ? 1 + (flRaw - 1) / 5 : flRaw;
+    const flFinal = settings.mods.includes('FR') ? 1 + (flMult - 1) / 2 : flMult;
+    const hdMult = settings.mods.includes('HD') ? (ms?.hdOnlyFadeApproach ? 1.03 : 1.06) : 1;
+    const modBonus = hdMult * (settings.mods.includes('HR') ? 1.04 : 1) * (settings.mods.includes('FL') ? flFinal : 1);
+    const maxPpEst = (Math.pow(Math.max(0.5, 5 * Math.max(1, estSr / 0.0675) - 4), 2.2) / 10000) * modBonus;
+
+    let lbRank: number | undefined;
+    let replayTargetPp: number | undefined;
+    if (useRealReplay && this.replay && this.replay.scoreId) {
+      const idx = this.leaderboardScores.findIndex((sc) => sc.scoreId === this.replay?.scoreId);
+      if (idx >= 0) {
+        lbRank = this.leaderboardScores[idx].rank ?? idx + 1;
+        replayTargetPp = this.leaderboardScores[idx].pp;
+      }
+    }
+    const curPp =
+      replayTargetPp && replayTargetPp > 0
+        ? replayTargetPp
+        : Math.max(
+            0,
+            maxPpEst *
+              Math.pow(Math.max(0.1, finalAcc), 4.2) *
+              Math.pow(0.97, finalMiss) *
+              Math.min(1, Math.pow(Math.max(1, finalCombo) / Math.max(1, totalObjs), 0.35)),
+          );
+
+    const dummyState: ActiveGameplayState = {
+      time: 0,
+      score: finalScore,
+      combo: finalCombo,
+      maxCombo: finalCombo,
+      accuracy: finalAcc,
+      count300: finalC300,
+      count100: finalC100,
+      count50: finalC50,
+      countMiss: finalMiss,
+      hp: 1,
+      recentHitOffsets: [],
+      activePointers: [],
+      k1Pressed: false,
+      k2Pressed: false,
+      k1Count: 0,
+      k2Count: 0,
+    };
+    const smallGrade = this.computeGradeKey(dummyState, settings.mods);
+    const gradeLetter = smallGrade.replace('ranking-', '').replace('-small', '').toUpperCase();
+    const bpm = Math.round((map?.metadata.bpmMain || 120) * (diff?.speedMultiplier || 1));
+
+    return {
+      playerName: useRealReplay && this.replay ? this.replay.playerName : 'Autoplay',
+      accuracy: finalAcc,
+      pp: curPp,
+      maxCombo: finalCombo,
+      maxComboMap: Math.max(finalCombo, maxComboMap),
+      missCount: finalMiss,
+      gradeLetter,
+      sr: estSr,
+      bpm,
+      leaderboardRank: lbRank ?? 1,
+      isPerfect: finalMiss === 0 && Math.abs(finalAcc - 1) < 1e-6,
+      ppUnit: settings.circleSizeMode === 'droid' ? 'dpp' : 'pp',
+    };
+  }
+
+  private renderThumbnailScene(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    prog: number,
+    settings: RenderSettings,
+    useRealReplay: boolean,
+  ): void {
+    if (!this.map || !this.diff) return;
+    const blurredBgCanvas = this.ensureBackgroundCache(w, h, 0, true, 1);
+    renderPlayThumbnail({
+      ctx,
+      w,
+      h,
+      prog,
+      style: resolveThumbnailStyle(settings),
+      map: this.map,
+      diff: this.diff,
+      settings,
+      stats: this.computePlayThumbnailStats(settings, useRealReplay),
+      bgImage: this.bgImage,
+      blurredBgCanvas,
+      playerAvatarImg: this.playerAvatarImg,
+      skin: this.skin,
+      onAssetReady: this.onAssetReady,
+    });
+  }
+
+  public renderThumbnailToCanvas(
+    canvas: HTMLCanvasElement,
+    settings: RenderSettings,
+    prog = 1,
+  ): boolean {
+    if (!this.map) return false;
+    const eff = resolveEffectiveRenderSettings(settings, this.replay);
+    const modSig = this.computeModSignature(eff);
+    if (this.lastModSignature !== modSig || !this.diff) {
+      this.recomputeModState(eff);
+    }
+    if (!this.diff) return false;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return false;
+    const useRealReplay = eff.useReplay && this.replay !== null && this.replay.frames.length > 0;
+    this.renderThumbnailScene(ctx, canvas.width, canvas.height, prog, eff, useRealReplay);
+    return true;
+  }
+
+  public exportThumbnailPngDataUrl(
+    settings: RenderSettings,
+    width = 1920,
+    height = 1080,
+  ): string | null {
+    if (!this.map) return null;
+    const eff = resolveEffectiveRenderSettings(settings, this.replay);
+    const modSig = this.computeModSignature(eff);
+    if (this.lastModSignature !== modSig || !this.diff) {
+      this.recomputeModState(eff);
+    }
+    if (!this.diff) return null;
+    const useRealReplay = eff.useReplay && this.replay !== null && this.replay.frames.length > 0;
+    const blurredBgCanvas = this.ensureBackgroundCache(width, height, 0, true, 1);
+    return exportPlayThumbnailPngDataUrl(
+      {
+        style: resolveThumbnailStyle(eff),
+        map: this.map,
+        diff: this.diff,
+        settings: eff,
+        stats: this.computePlayThumbnailStats(eff, useRealReplay),
+        bgImage: this.bgImage,
+        blurredBgCanvas,
+        playerAvatarImg: this.playerAvatarImg,
+        skin: this.skin,
+        onAssetReady: this.onAssetReady,
+      },
+      width,
+      height,
+    );
+  }
+
   private renderIntroScene(
     ctx: CanvasRenderingContext2D,
     w: number,
     h: number,
     prog: number,
     settings: RenderSettings,
-    _useRealReplay: boolean,
+    useRealReplay: boolean,
   ): void {
     if (!this.map || !this.diff) return;
 
+    const introStyle = resolveIntroStyle(settings);
+    if (introStyle !== 'osudroid') {
+      const blurredBgCanvas = this.ensureBackgroundCache(w, h, 0, true, 1);
+      renderStyledIntro({
+        ctx,
+        w,
+        h,
+        prog,
+        style: introStyle,
+        map: this.map,
+        diff: this.diff,
+        settings,
+        replay: this.replay,
+        useRealReplay,
+        bgImage: this.bgImage,
+        blurredBgCanvas,
+        playerAvatarImg: this.playerAvatarImg,
+        skin: this.skin,
+        estSr: this.estimateDisplaySr(),
+        durationMs: this.map.metadata.duration,
+        onAssetReady: this.onAssetReady,
+        getImageLogicalSize: (key, img) => this.getImageLogicalSize(key, img),
+      });
+      return;
+    }
+
     // Exact osudroid/osu-droid GameLoaderScene.kt timing mapped onto introMs (2800ms)
-    const totalMs = 2800;
+    const totalMs = getIntroDurationMs(introStyle);
     const elapsedMs = Math.max(0, Math.min(totalMs, prog * totalMs));
     const easeOutCubic = (t: number) => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
     const easeOutExpo = (t: number) => {
@@ -7270,29 +7561,10 @@ export class OsuReplayRenderer {
   ): void {
     if (!this.map || !this.diff) return;
 
-    // Exact osudroid/osu-droid ScoringScene.java timing (mark animates over 2.0s)
-    const totalOutroMs = 4200;
+    const outroStyle = resolveOutroStyle(settings);
+    const totalOutroMs = getOutroDurationMs(outroStyle);
     const elapsedMs = Math.max(0, Math.min(totalOutroMs, prog * totalOutroMs));
     const markT = Math.min(1, elapsedMs / 2000);
-
-    // 1. Background sprite (ScoringScene.java lines 101-105: width-fit, vertically centered, unblurred)
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, w, h);
-    if (this.bgImage && this.bgImage.naturalWidth > 0) {
-      const iw = this.bgImage.naturalWidth;
-      const ih = this.bgImage.naturalHeight;
-      const drawH = ih * (w / Math.max(1, iw));
-      ctx.drawImage(this.bgImage, 0, (h - drawH) * 0.5, w, drawH);
-    }
-
-    // 1280x720 virtual coordinate space matching Config.RES_WIDTH / RES_HEIGHT
-    const s = Math.min(w / 1280, h / 720);
-    const ox = (w - 1280 * s) * 0.5;
-    const oy = (h - 720 * s) * 0.5;
-
-    // 2. Top dark bar bgTopRect: (0, 0, RES_WIDTH, 100), rgba(0, 0, 0, 0.8)
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
-    ctx.fillRect(0, 0, w, oy + 100 * s);
 
     // Gather final replay / gameplay stats
     const rStats = useRealReplay && this.replay ? this.replay.stats : null;
@@ -7307,7 +7579,7 @@ export class OsuReplayRenderer {
     const finalMiss = hasReplayHits && rStats ? rStats.countMiss : state.countMiss;
     const finalAcc = rStats ? rStats.accuracy : state.accuracy;
 
-    // Compute hit300k/geki and hit100k/katu from replay stats or judgementEvents
+    // Compute hit300k/geki, hit100k/katu and hit error metrics from judgementEvents
     let ev300k = 0;
     let ev100k = 0;
     let negSum = 0;
@@ -7317,6 +7589,7 @@ export class OsuReplayRenderer {
     let offSum = 0;
     let offSqSum = 0;
     let offCount = 0;
+    const hitOffsets: number[] = [];
     for (let i = 0; i < this.judgementEvents.length; i++) {
       const ev = this.judgementEvents[i];
       if (ev.burstKey === 'hit300g' || ev.burstKey === 'hit300k') ev300k++;
@@ -7332,6 +7605,7 @@ export class OsuReplayRenderer {
         offSum += ev.offset;
         offSqSum += ev.offset * ev.offset;
         offCount++;
+        hitOffsets.push(ev.offset);
       }
     }
     const final300k = rStats && rStats.countGeki > 0 ? rStats.countGeki : ev300k;
@@ -7360,6 +7634,157 @@ export class OsuReplayRenderer {
     const clientGradeKey = `ranking-${gradeLetter}`;
     const isPerfect =
       finalC300 + finalC100 + finalC50 + finalMiss > 0 && Math.abs(finalAcc - 1) < 1e-6;
+
+    const totalObjs = Math.max(1, this.map.hitObjects.length);
+    const estSr = this.estimateDisplaySr();
+    const ms = settings.modSettings;
+    const flRaw = Math.max(1.02, Math.min(1.2, 1.2 - 0.2 * ((ms?.flSizeMultiplier ?? 1.0) - 1)));
+    const flMult = ms?.flComboBasedSize === false ? 1 + (flRaw - 1) / 5 : flRaw;
+    const flFinal = settings.mods.includes('FR') ? 1 + (flMult - 1) / 2 : flMult;
+    const hdMult = settings.mods.includes('HD') ? (ms?.hdOnlyFadeApproach ? 1.03 : 1.06) : 1;
+    const modBonus = hdMult * (settings.mods.includes('HR') ? 1.04 : 1) * (settings.mods.includes('FL') ? flFinal : 1);
+    const maxPpEst = (Math.pow(Math.max(0.5, 5 * Math.max(1, estSr / 0.0675) - 4), 2.2) / 10000) * modBonus;
+    const replayTargetPp =
+      useRealReplay && this.replay && this.replay.scoreId
+        ? this.leaderboardScores.find((sc) => sc.scoreId === this.replay?.scoreId)?.pp
+        : undefined;
+    const curPpEst =
+      replayTargetPp && replayTargetPp > 0
+        ? replayTargetPp
+        : Math.max(
+            0,
+            maxPpEst *
+              Math.pow(Math.max(0.1, finalAcc), 4.2) *
+              Math.pow(0.97, finalMiss) *
+              Math.min(1, Math.pow(Math.max(1, finalCombo) / Math.max(1, totalObjs), 0.35)),
+          );
+    const ppUnit: 'dpp' | 'pp' = settings.circleSizeMode === 'droid' ? 'dpp' : 'pp';
+
+    const playerName = useRealReplay && this.replay ? this.replay.playerName : 'Autoplay';
+    const ts = useRealReplay && this.replay && this.replay.timestamp > 0 ? this.replay.timestamp : Date.now();
+
+    if (outroStyle !== 'osudroid') {
+      // Sample HP graph (exact danser-go ranking.go thinning to <= 100 points)
+      const hpGraph: Array<{ time: number; hp: number }> = [];
+      if (this.judgementEvents.length > 0) {
+        const t0 = Math.max(0, (this.map.hitObjects[0]?.time ?? this.judgementEvents[0].time) - 100);
+        hpGraph.push({ time: t0, hp: 1 });
+        for (let i = 0; i < this.judgementEvents.length; i++) {
+          hpGraph.push({ time: this.judgementEvents[i].time, hp: this.judgementEvents[i].hp });
+        }
+        while (hpGraph.length > 100) {
+          for (let i = hpGraph.length - 1; i >= 0 && hpGraph.length > 100; i -= 2) {
+            hpGraph.splice(i, 1);
+          }
+        }
+      }
+
+      // Compute slider ticks/repeats/ends and map max achievable combo
+      let totalSliderTicks = 0;
+      let hitSliderTicks = 0;
+      let totalSliderRepeats = 0;
+      let hitSliderRepeats = 0;
+      let totalSliderEnds = 0;
+      let hitSliderEnds = 0;
+      let maxComboMap = 0;
+      for (let i = 0; i < this.map.hitObjects.length; i++) {
+        const obj = this.map.hitObjects[i];
+        if (obj.type === 'slider') {
+          const tCount = obj.ticks?.length ?? 0;
+          const sCount = Math.max(1, obj.slides ?? 1);
+          const repCount = Math.max(0, sCount - 1);
+          totalSliderTicks += tCount;
+          totalSliderRepeats += repCount;
+          totalSliderEnds += 1;
+          maxComboMap += 1 + repCount + tCount + 1;
+          const ev = this.judgementEvents[i];
+          if (!useRealReplay || ev?.judgement === 300) {
+            hitSliderTicks += tCount;
+            hitSliderRepeats += repCount;
+            hitSliderEnds += 1;
+          } else if (ev?.judgement === 100) {
+            hitSliderTicks += Math.max(0, tCount - 1);
+            hitSliderRepeats += repCount;
+          } else if (ev?.judgement === 50) {
+            hitSliderTicks += Math.floor(tCount * 0.5);
+            hitSliderRepeats += Math.floor(repCount * 0.5);
+          }
+        } else {
+          maxComboMap += 1;
+        }
+      }
+
+      const stats: OutroComputedStats = {
+        playerName,
+        timestamp: ts,
+        score: finalScore,
+        maxCombo: finalCombo,
+        maxComboMap: Math.max(finalCombo, maxComboMap),
+        accuracy: finalAcc,
+        count300: finalC300,
+        count100: finalC100,
+        count50: finalC50,
+        countMiss: finalMiss,
+        countGeki: final300k,
+        countKatu: final100k,
+        gradeLetter,
+        smallGradeKey: smallGrade,
+        isPerfect,
+        sr: estSr,
+        pp: curPpEst,
+        maxPp: Math.max(maxPpEst, curPpEst),
+        ppUnit,
+        ur: finalUr,
+        negErr: negHitErr,
+        posErr: posHitErr,
+        hitOffsets,
+        hpGraph,
+        sliderTicks: [hitSliderTicks, totalSliderTicks],
+        sliderRepeats: [hitSliderRepeats, totalSliderRepeats],
+        sliderEnds: [hitSliderEnds, totalSliderEnds],
+        durationMs: this.map.metadata.duration,
+      };
+      const blurredBgCanvas = this.ensureBackgroundCache(w, h, 0, true, 1);
+      renderStyledOutro({
+        ctx,
+        w,
+        h,
+        prog,
+        style: outroStyle,
+        map: this.map,
+        diff: this.diff,
+        settings,
+        stats,
+        bgImage: this.bgImage,
+        blurredBgCanvas,
+        playerAvatarImg: this.playerAvatarImg,
+        skin: this.skin,
+        onAssetReady: this.onAssetReady,
+        drawScoreSprites: (targetCtx, text, dx, dy, heightPx, align = 'left', fixedCell = false) =>
+          this.drawScoreSpriteText(targetCtx, text, dx, dy, heightPx, align, 'score', fixedCell),
+        getImageLogicalSize: (key, img) => this.getImageLogicalSize(key, img),
+      });
+      return;
+    }
+
+    // 1. Background sprite (ScoringScene.java lines 101-105: width-fit, vertically centered, unblurred)
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, w, h);
+    if (this.bgImage && this.bgImage.naturalWidth > 0) {
+      const iw = this.bgImage.naturalWidth;
+      const ih = this.bgImage.naturalHeight;
+      const drawH = ih * (w / Math.max(1, iw));
+      ctx.drawImage(this.bgImage, 0, (h - drawH) * 0.5, w, drawH);
+    }
+
+    // 1280x720 virtual coordinate space matching Config.RES_WIDTH / RES_HEIGHT
+    const s = Math.min(w / 1280, h / 720);
+    const ox = (w - 1280 * s) * 0.5;
+    const oy = (h - 720 * s) * 0.5;
+
+    // 2. Top dark bar bgTopRect: (0, 0, RES_WIDTH, 100), rgba(0, 0, 0, 0.8)
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+    ctx.fillRect(0, 0, w, oy + 100 * s);
 
     const getClientTex = (key: string): ImageBitmap | HTMLImageElement | undefined =>
       this.skin.images[key] ??
@@ -7589,7 +8014,6 @@ export class OsuReplayRenderer {
 
     let mapperStr = `Beatmap by ${this.map.metadata.creator}`;
     const customParts: string[] = [];
-    const ms = settings.modSettings;
     if (settings.mods.includes('CS') && ms?.customSpeed && Math.abs(ms.customSpeed - 1) > 0.001) {
       customParts.push(`${ms.customSpeed.toFixed(2)}x`);
     }
@@ -7611,8 +8035,6 @@ export class OsuReplayRenderer {
       mapperStr += ` [${customParts.join(',')}]`;
     }
 
-    const playerName = useRealReplay && this.replay ? this.replay.playerName : 'Autoplay';
-    const ts = useRealReplay && this.replay && this.replay.timestamp > 0 ? this.replay.timestamp : Date.now();
     const d = new Date(ts);
     const pad2 = (n: number) => String(n).padStart(2, '0');
     const dateStr = `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
@@ -7636,41 +8058,6 @@ export class OsuReplayRenderer {
 
     // 8. Bottom statistics box (ScoringScene.java lines 516-540)
     // Positioned at x=240, y=720 - boxH - 4, rgba(0, 0, 0, 0.5)
-    const totalObjs = Math.max(1, this.map.hitObjects.length);
-    const drainSec = Math.max(
-      10,
-      ((this.map.hitObjects[totalObjs - 1]?.endTime ?? this.map.metadata.duration) -
-        (this.map.hitObjects[0]?.time ?? 0)) /
-        1000 /
-        this.diff.speedMultiplier,
-    );
-    const nps = totalObjs / drainSec;
-    const estSr = Math.max(
-      1.2,
-      Math.min(11.5, 1.45 * Math.pow(nps, 0.56) * (0.88 + this.diff.cs * 0.03) * (0.9 + this.diff.od * 0.02)),
-    );
-    const flRaw = Math.max(1.02, Math.min(1.2, 1.2 - 0.2 * ((ms?.flSizeMultiplier ?? 1.0) - 1)));
-    const flMult = ms?.flComboBasedSize === false ? 1 + (flRaw - 1) / 5 : flRaw;
-    const flFinal = settings.mods.includes('FR') ? 1 + (flMult - 1) / 2 : flMult;
-    const hdMult = settings.mods.includes('HD') ? (ms?.hdOnlyFadeApproach ? 1.03 : 1.06) : 1;
-    const modBonus = hdMult * (settings.mods.includes('HR') ? 1.04 : 1) * (settings.mods.includes('FL') ? flFinal : 1);
-    const maxPpEst = (Math.pow(Math.max(0.5, 5 * Math.max(1, estSr / 0.0675) - 4), 2.2) / 10000) * modBonus;
-    const replayTargetPp =
-      useRealReplay && this.replay && this.replay.scoreId
-        ? this.leaderboardScores.find((sc) => sc.scoreId === this.replay?.scoreId)?.pp
-        : undefined;
-    const curPpEst =
-      replayTargetPp && replayTargetPp > 0
-        ? replayTargetPp
-        : Math.max(
-            0,
-            maxPpEst *
-              Math.pow(Math.max(0.1, finalAcc), 4.2) *
-              Math.pow(0.97, finalMiss) *
-              Math.min(1, Math.pow(Math.max(1, finalCombo) / Math.max(1, totalObjs), 0.35)),
-          );
-    const ppUnit = settings.circleSizeMode === 'droid' ? 'dpp' : 'pp';
-
     const statLines: string[] = [
       `${estSr.toFixed(2)}★ | ${curPpEst.toFixed(2)}/${Math.max(maxPpEst, curPpEst).toFixed(2)}${ppUnit}`,
     ];

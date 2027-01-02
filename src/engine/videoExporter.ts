@@ -259,7 +259,7 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
   const gameplayStartMs = timeline.gameplayStartMs;
   const minTimeMs = timeline.minTimeMs;
   const maxTimeMs = timeline.maxTimeMs;
-  const introMs = timeline.introMs;
+  const introMs = timeline.thumbnailMs + timeline.introMs;
   const outroMs = timeline.outroMs;
   const totalRenderMs = Math.max(1000, timeline.totalMs);
   const firstObjMs = map.hitObjects[0]?.time ?? 0;

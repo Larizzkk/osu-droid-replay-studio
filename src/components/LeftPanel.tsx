@@ -1,4 +1,4 @@
-import { memo, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   Search,
   Upload,
@@ -18,6 +18,9 @@ import {
   Activity,
   ChevronDown,
   ChevronUp,
+  ChevronLeft,
+  ChevronRight,
+  Image as ImageIcon,
 } from 'lucide-react';
 import type {
   ActiveSidebarTab,
@@ -46,6 +49,17 @@ import type {
 import { calculateBaseTrackRate } from '../engine/osuParser';
 import { apiOrigin } from '../lib/http';
 import { HUD_PRESETS, getHudPresetPatch, resolveHudPreset } from '../engine/hudPresets';
+import {
+  INTRO_STYLES,
+  OUTRO_STYLES,
+  resolveIntroStyle,
+  resolveOutroStyle,
+} from '../engine/introOutroPresets';
+import {
+  THUMBNAIL_STYLES,
+  getThumbnailDurationMs,
+  resolveThumbnailStyle,
+} from '../engine/playThumbnailPresets';
 import { getRenderTimeline } from '../engine/renderer';
 import { BUILTIN_SKIN_PRESETS } from '../engine/skinPresets';
 import { getModIconUrl } from '../engine/modIcons';
@@ -137,6 +151,10 @@ interface LeftPanelProps {
   // Render settings
   settings: RenderSettings;
   onUpdateSettings: (patch: Partial<RenderSettings>) => void;
+  thumbnailAssetVersion?: number;
+  onRenderThumbnailCanvas?: (canvas: HTMLCanvasElement) => boolean;
+  onExportThumbnailPng?: () => string | null;
+  onOpenTab?: (tab: ActiveSidebarTab) => void;
   // Export job
   renderJob: RenderJobState;
   onStartExport: () => void;
@@ -281,18 +299,72 @@ function formatBytes(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const MAPS_PAGE_SIZE = 6;
+const SCORES_PAGE_SIZE = 8;
+
 export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
   const { activeTab, settings, onUpdateSettings } = props;
   const mapInputRef = useRef<HTMLInputElement | null>(null);
   const replayInputRef = useRef<HTMLInputElement | null>(null);
   const skinInputRef = useRef<HTMLInputElement | null>(null);
+  const thumbCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [failedCovers, setFailedCovers] = useState<Set<number>>(new Set());
+  const [mapsPage, setMapsPage] = useState(1);
+  const [scoresPage, setScoresPage] = useState(1);
+  const [activityPage, setActivityPage] = useState(1);
+  const [settingsSubTab, setSettingsSubTab] = useState<'start' | 'hud' | 'mods' | 'effects'>('start');
+  const [thumbPreviewReady, setThumbPreviewReady] = useState(false);
   const [showBotPanel, setShowBotPanel] = useState(false);
-  const [showModOptions, setShowModOptions] = useState(false);
+  const [showModOptions, setShowModOptions] = useState(true);
   const [showExtraHud, setShowExtraHud] = useState(false);
-  const [showVisualFx, setShowVisualFx] = useState(false);
   const [botFramework, setBotFramework] = useState<'telegram' | 'discord' | 'rest' | 'json'>('telegram');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMapsPage(1);
+  }, [props.searchResults]);
+
+  useEffect(() => {
+    setScoresPage(1);
+  }, [props.apiScores, props.apiMode, props.apiServerMode]);
+
+  useEffect(() => {
+    setActivityPage(1);
+  }, [props.apiActivity, props.apiMode, props.apiServerMode]);
+
+  useEffect(() => {
+    if (activeTab !== 'settings' || settingsSubTab !== 'start') return;
+    const canvas = thumbCanvasRef.current;
+    if (!canvas) return;
+    const ok = props.onRenderThumbnailCanvas?.(canvas) ?? false;
+    setThumbPreviewReady(ok);
+  }, [
+    activeTab,
+    settingsSubTab,
+    settings,
+    props.beatmap,
+    props.replay,
+    props.activeSkin,
+    props.apiScores,
+    props.thumbnailAssetVersion,
+    props.onRenderThumbnailCanvas,
+  ]);
+
+  const handleDownloadCoverPng = () => {
+    const dataUrl = props.onExportThumbnailPng?.();
+    if (!dataUrl) return;
+    const safeTitle =
+      (props.beatmap?.metadata.title || 'osudroid-play')
+        .replace(/[<>:"/\\|?*]+/g, '')
+        .trim()
+        .slice(0, 60) || 'osudroid-play';
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `${safeTitle}-cover.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
 
   const copyText = (key: string, text: string) => {
     void navigator.clipboard?.writeText(text).then(() => {
@@ -534,62 +606,100 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 </div>
               )}
 
-              {props.searchResults.map((set) => {
-                const isDownloading = props.downloadingSetId === set.id;
-                const coverBroken = failedCovers.has(set.id);
-                const minStar = set.beatmaps[0]?.difficultyRating ?? 0;
-                const maxStar = set.beatmaps[set.beatmaps.length - 1]?.difficultyRating ?? 0;
-
-                return (
-                  <button
-                    key={set.id}
-                    type="button"
-                    disabled={isDownloading}
-                    onClick={() => props.onDownloadBeatmapSet(set)}
-                    className="w-full text-left group rounded-md overflow-hidden border border-[#241B21] hover:border-[#F4A9C4]/50 bg-[#000000] transition-colors cursor-pointer disabled:opacity-75"
-                  >
-                    <div className="relative h-14 w-full overflow-hidden bg-[#120E12]">
-                      {!coverBroken && (
-                        <img
-                          src={set.coverUrl}
-                          alt={set.title}
-                          referrerPolicy="no-referrer"
-                          onError={() =>
-                            setFailedCovers((prev) => new Set(prev).add(set.id))
-                          }
-                          className="w-full h-full object-cover opacity-50 group-hover:opacity-70 transition-opacity"
-                        />
-                      )}
-                      <div className="absolute inset-0 bg-gradient-to-r from-[#000000]/95 via-[#000000]/70 to-[#000000]/45" />
-                      <div className="absolute inset-0 px-3 py-2 flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-[#FAF4F7] truncate">
-                            {set.title}
-                          </div>
-                          <div className="text-[11px] text-[#B6A3AD] truncate">
-                            {set.artist} · {set.creator}
-                          </div>
-                        </div>
-                        <div className="shrink-0 text-[#B6A3AD] group-hover:text-[#F4A9C4]">
-                          {isDownloading ? (
-                            <Loader2 className="w-4 h-4 animate-spin text-[#F4A9C4]" />
-                          ) : (
-                            <Download className="w-4 h-4" />
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="px-3 py-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-[#9A8590]">
-                      <span>
-                        {set.status} · {Math.round(set.bpm)} BPM · {set.beatmaps.length} diff
-                      </span>
-                      <span className="text-[#B6A3AD]">
-                        {minStar.toFixed(1)}–{maxStar.toFixed(1)}★
-                      </span>
-                    </div>
-                  </button>
+              {(() => {
+                const totalMapsPages = Math.max(1, Math.ceil(props.searchResults.length / MAPS_PAGE_SIZE));
+                const safeMapsPage = Math.min(mapsPage, totalMapsPages);
+                const pageItems = props.searchResults.slice(
+                  (safeMapsPage - 1) * MAPS_PAGE_SIZE,
+                  safeMapsPage * MAPS_PAGE_SIZE,
                 );
-              })}
+                return (
+                  <>
+                    {pageItems.map((set) => {
+                      const isDownloading = props.downloadingSetId === set.id;
+                      const coverBroken = failedCovers.has(set.id);
+                      const minStar = set.beatmaps[0]?.difficultyRating ?? 0;
+                      const maxStar = set.beatmaps[set.beatmaps.length - 1]?.difficultyRating ?? 0;
+
+                      return (
+                        <button
+                          key={set.id}
+                          type="button"
+                          disabled={isDownloading}
+                          onClick={() => props.onDownloadBeatmapSet(set)}
+                          className="w-full text-left group rounded-md overflow-hidden border border-[#241B21] hover:border-[#F4A9C4]/50 bg-[#000000] transition-colors cursor-pointer disabled:opacity-75"
+                        >
+                          <div className="relative h-14 w-full overflow-hidden bg-[#120E12]">
+                            {!coverBroken && (
+                              <img
+                                src={set.coverUrl}
+                                alt={set.title}
+                                referrerPolicy="no-referrer"
+                                onError={() =>
+                                  setFailedCovers((prev) => new Set(prev).add(set.id))
+                                }
+                                className="w-full h-full object-cover opacity-50 group-hover:opacity-70 transition-opacity"
+                              />
+                            )}
+                            <div className="absolute inset-0 bg-gradient-to-r from-[#000000]/95 via-[#000000]/70 to-[#000000]/45" />
+                            <div className="absolute inset-0 px-3 py-2 flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-[#FAF4F7] truncate">
+                                  {set.title}
+                                </div>
+                                <div className="text-[11px] text-[#B6A3AD] truncate">
+                                  {set.artist} · {set.creator}
+                                </div>
+                              </div>
+                              <div className="shrink-0 text-[#B6A3AD] group-hover:text-[#F4A9C4]">
+                                {isDownloading ? (
+                                  <Loader2 className="w-4 h-4 animate-spin text-[#F4A9C4]" />
+                                ) : (
+                                  <Download className="w-4 h-4" />
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="px-3 py-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-[#9A8590]">
+                            <span>
+                              {set.status} · {Math.round(set.bpm)} BPM · {set.beatmaps.length} diff
+                            </span>
+                            <span className="text-[#B6A3AD]">
+                              {minStar.toFixed(1)}–{maxStar.toFixed(1)}★
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+
+                    {totalMapsPages > 1 && (
+                      <div className="flex items-center justify-between gap-2 pt-2">
+                        <button
+                          type="button"
+                          disabled={safeMapsPage <= 1}
+                          onClick={() => setMapsPage((p) => Math.max(1, p - 1))}
+                          className="h-7 px-2.5 flex items-center gap-1 rounded bg-[#000000] hover:bg-[#120E12] border border-[#241B21] text-[11px] text-[#FAF4F7] disabled:opacity-35 cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                          <span>Back</span>
+                        </button>
+                        <span className="text-[11px] font-mono tabular-nums text-[#9A8590]">
+                          {safeMapsPage} / {totalMapsPages} ({props.searchResults.length})
+                        </span>
+                        <button
+                          type="button"
+                          disabled={safeMapsPage >= totalMapsPages}
+                          onClick={() => setMapsPage((p) => Math.min(totalMapsPages, p + 1))}
+                          className="h-7 px-2.5 flex items-center gap-1 rounded bg-[#000000] hover:bg-[#120E12] border border-[#241B21] text-[11px] text-[#FAF4F7] disabled:opacity-35 cursor-pointer"
+                        >
+                          <span>Next</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           </>
         )}
@@ -766,7 +876,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     <div>
                       <div className="text-[11px] text-[#9A8590]">Score</div>
                       <div className="font-mono tabular-nums text-[#FAF4F7]">
-                        {props.replay.stats.score.toLocaleString('en-US')}
+                        {props.replay.stats.score.toLocaleString('ru-RU')}
                       </div>
                     </div>
                     <div>
@@ -974,11 +1084,11 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                         {props.apiProfile.username}
                       </span>
                       <span className="text-[11px] font-mono tabular-nums text-[#F4A9C4] shrink-0">
-                        #{props.apiProfile.globalRank.toLocaleString('en-US')}
+                        #{props.apiProfile.globalRank.toLocaleString('ru-RU')}
                       </span>
                     </div>
                     <div className="text-[11px] font-mono tabular-nums text-[#9A8590] mt-0.5">
-                      {Math.round(props.apiProfile.overallPp).toLocaleString('en-US')} pp ·{' '}
+                      {Math.round(props.apiProfile.overallPp).toLocaleString('ru-RU')} pp ·{' '}
                       {(props.apiProfile.overallAccuracy * 100).toFixed(2)}%
                     </div>
                   </div>
@@ -996,110 +1106,172 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 </div>
               )}
 
-              {!props.isLoadingApi && props.apiMode !== 'activity' && props.apiScores.length > 0 && (
-                <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
-                  {props.apiScores.map((sc) => {
-                    const loadingThis = props.loadingScoreId === sc.scoreId;
-                    const grade = (sc.mark || 'B').toUpperCase();
-                    const gradeTone =
-                      grade === 'X' || grade === 'XH'
-                        ? 'text-[#FFE28A] border-[#FFE28A]/40'
-                        : grade === 'S' || grade === 'SH'
-                          ? 'text-[#F4A9C4] border-[#F4A9C4]/40'
-                          : grade === 'A'
-                            ? 'text-[#9EE2BD] border-[#9EE2BD]/35'
-                            : 'text-[#B6A3AD] border-[#362731]';
-                    return (
-                      <button
-                        key={sc.scoreId}
-                        type="button"
-                        disabled={Boolean(props.loadingScoreId)}
-                        onClick={() => props.onSelectApiScore(sc)}
-                        className="w-full text-left px-2.5 py-2 rounded-md bg-[#000000] hover:bg-[#140D12] border border-[#241B21] hover:border-[#F4A9C4]/50 transition-colors flex items-center gap-2.5 cursor-pointer disabled:opacity-60"
-                      >
-                        {props.apiMode === 'leaderboard' && sc.avatarUrl ? (
-                          <div className="relative w-7 h-7 shrink-0">
-                            <img
-                              src={sc.avatarUrl}
-                              alt={sc.username}
-                              loading="lazy"
-                              referrerPolicy="no-referrer"
-                              onError={(e) => {
-                                e.currentTarget.style.display = 'none';
-                              }}
-                              className="w-7 h-7 rounded-sm object-cover border border-[#362731] bg-[#0A080A]"
-                            />
-                            <span
-                              className={`absolute -bottom-1 -right-1 px-0.5 rounded-[2px] border bg-[#0A080A] font-mono text-[8px] font-bold leading-tight ${gradeTone}`}
+              {!props.isLoadingApi && props.apiMode !== 'activity' && props.apiScores.length > 0 && (() => {
+                const totalScorePages = Math.max(1, Math.ceil(props.apiScores.length / SCORES_PAGE_SIZE));
+                const safeScorePage = Math.min(scoresPage, totalScorePages);
+                const pagedScores = props.apiScores.slice(
+                  (safeScorePage - 1) * SCORES_PAGE_SIZE,
+                  safeScorePage * SCORES_PAGE_SIZE,
+                );
+                return (
+                  <div className="space-y-1.5">
+                    {pagedScores.map((sc) => {
+                      const loadingThis = props.loadingScoreId === sc.scoreId;
+                      const grade = (sc.mark || 'B').toUpperCase();
+                      const gradeTone =
+                        grade === 'X' || grade === 'XH'
+                          ? 'text-[#FFE28A] border-[#FFE28A]/40'
+                          : grade === 'S' || grade === 'SH'
+                            ? 'text-[#F4A9C4] border-[#F4A9C4]/40'
+                            : grade === 'A'
+                              ? 'text-[#9EE2BD] border-[#9EE2BD]/35'
+                              : 'text-[#B6A3AD] border-[#362731]';
+                      return (
+                        <button
+                          key={sc.scoreId}
+                          type="button"
+                          disabled={Boolean(props.loadingScoreId)}
+                          onClick={() => props.onSelectApiScore(sc)}
+                          className="w-full text-left px-2.5 py-2 rounded-md bg-[#000000] hover:bg-[#140D12] border border-[#241B21] hover:border-[#F4A9C4]/50 transition-colors flex items-center gap-2.5 cursor-pointer disabled:opacity-60"
+                        >
+                          {props.apiMode === 'leaderboard' && sc.avatarUrl ? (
+                            <div className="relative w-7 h-7 shrink-0">
+                              <img
+                                src={sc.avatarUrl}
+                                alt={sc.username}
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                                onError={(e) => {
+                                  e.currentTarget.style.display = 'none';
+                                }}
+                                className="w-7 h-7 rounded-sm object-cover border border-[#362731] bg-[#0A080A]"
+                              />
+                              <span
+                                className={`absolute -bottom-1 -right-1 px-0.5 rounded-[2px] border bg-[#0A080A] font-mono text-[8px] font-bold leading-tight ${gradeTone}`}
+                              >
+                                {loadingThis ? '…' : grade}
+                              </span>
+                            </div>
+                          ) : (
+                            <div
+                              className={`w-7 h-7 rounded-sm border bg-[#0A080A] flex items-center justify-center font-mono text-xs font-bold shrink-0 ${gradeTone}`}
                             >
-                              {loadingThis ? '…' : grade}
-                            </span>
+                              {loadingThis ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F4A9C4]" /> : grade}
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-medium text-[#FAF4F7] truncate">
+                                {props.apiMode === 'leaderboard' ? sc.username : sc.filename}
+                              </span>
+                              <span className="text-[11px] font-mono tabular-nums text-[#F4A9C4] shrink-0">
+                                {(sc.accuracy * 100).toFixed(2)}%
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#9A8590] mt-0.5">
+                              <span className="truncate">
+                                {sc.mods ? `+${sc.mods} · ` : ''}
+                                {sc.combo}x · {sc.score.toLocaleString('ru-RU')}
+                              </span>
+                              {sc.pp !== undefined && sc.pp > 0 && (
+                                <span className="text-[#B6A3AD] shrink-0">{Math.round(sc.pp)}pp</span>
+                              )}
+                            </div>
                           </div>
-                        ) : (
-                          <div
-                            className={`w-7 h-7 rounded-sm border bg-[#0A080A] flex items-center justify-center font-mono text-xs font-bold shrink-0 ${gradeTone}`}
-                          >
-                            {loadingThis ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F4A9C4]" /> : grade}
-                          </div>
-                        )}
+                        </button>
+                      );
+                    })}
+                    {totalScorePages > 1 && (
+                      <div className="flex items-center justify-between gap-2 pt-1.5">
+                        <button
+                          type="button"
+                          disabled={safeScorePage <= 1}
+                          onClick={() => setScoresPage((p) => Math.max(1, p - 1))}
+                          className="h-7 px-2 flex items-center gap-1 rounded bg-[#000000] hover:bg-[#120E12] border border-[#241B21] text-[11px] text-[#FAF4F7] disabled:opacity-35 cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="text-[11px] font-mono tabular-nums text-[#9A8590]">
+                          {safeScorePage} / {totalScorePages} ({props.apiScores.length})
+                        </span>
+                        <button
+                          type="button"
+                          disabled={safeScorePage >= totalScorePages}
+                          onClick={() => setScoresPage((p) => Math.min(totalScorePages, p + 1))}
+                          className="h-7 px-2 flex items-center gap-1 rounded bg-[#000000] hover:bg-[#120E12] border border-[#241B21] text-[11px] text-[#FAF4F7] disabled:opacity-35 cursor-pointer"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {!props.isLoadingApi && props.apiMode === 'activity' && props.apiActivity.length > 0 && (() => {
+                const totalActPages = Math.max(1, Math.ceil(props.apiActivity.length / SCORES_PAGE_SIZE));
+                const safeActPage = Math.min(activityPage, totalActPages);
+                const pagedAct = props.apiActivity.slice(
+                  (safeActPage - 1) * SCORES_PAGE_SIZE,
+                  safeActPage * SCORES_PAGE_SIZE,
+                );
+                return (
+                  <div className="space-y-1.5">
+                    {pagedAct.map((item, idx) => (
+                      <button
+                        key={`${item.uid}-${idx}`}
+                        type="button"
+                        onClick={() => {
+                          props.onApiModeChange('search');
+                          props.onSearchApiPlayer(String(item.uid || item.username));
+                        }}
+                        className="w-full text-left px-2.5 py-2 rounded-md bg-[#000000] hover:bg-[#140D12] border border-[#241B21] hover:border-[#F4A9C4]/50 transition-colors flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <img
+                          src={item.avatarUrl}
+                          alt={item.username}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            e.currentTarget.style.visibility = 'hidden';
+                          }}
+                          className="w-7 h-7 rounded-sm object-cover border border-[#362731] bg-[#0A080A] shrink-0"
+                        />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-medium text-[#FAF4F7] truncate">
-                              {props.apiMode === 'leaderboard' ? sc.username : sc.filename}
-                            </span>
-                            <span className="text-[11px] font-mono tabular-nums text-[#F4A9C4] shrink-0">
-                              {(sc.accuracy * 100).toFixed(2)}%
-                            </span>
+                            <span className="text-xs font-medium text-[#FAF4F7] truncate">{item.username}</span>
+                            <span className="text-[11px] font-mono text-[#F4A9C4] shrink-0">{item.mark}</span>
                           </div>
-                          <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#9A8590] mt-0.5">
-                            <span className="truncate">
-                              {sc.mods ? `+${sc.mods} · ` : ''}
-                              {sc.combo}x · {sc.score.toLocaleString('en-US')}
-                            </span>
-                            {sc.pp !== undefined && sc.pp > 0 && (
-                              <span className="text-[#B6A3AD] shrink-0">{Math.round(sc.pp)}pp</span>
-                            )}
-                          </div>
+                          <div className="text-[11px] text-[#9A8590] truncate">{item.filename}</div>
                         </div>
                       </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {!props.isLoadingApi && props.apiMode === 'activity' && props.apiActivity.length > 0 && (
-                <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
-                  {props.apiActivity.map((item, idx) => (
-                    <button
-                      key={`${item.uid}-${idx}`}
-                      type="button"
-                      onClick={() => {
-                        props.onApiModeChange('search');
-                        props.onSearchApiPlayer(String(item.uid || item.username));
-                      }}
-                      className="w-full text-left px-2.5 py-2 rounded-md bg-[#000000] hover:bg-[#140D12] border border-[#241B21] hover:border-[#F4A9C4]/50 transition-colors flex items-center gap-2.5 cursor-pointer"
-                    >
-                      <img
-                        src={item.avatarUrl}
-                        alt={item.username}
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                        onError={(e) => {
-                          e.currentTarget.style.visibility = 'hidden';
-                        }}
-                        className="w-7 h-7 rounded-sm object-cover border border-[#362731] bg-[#0A080A] shrink-0"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-medium text-[#FAF4F7] truncate">{item.username}</span>
-                          <span className="text-[11px] font-mono text-[#F4A9C4] shrink-0">{item.mark}</span>
-                        </div>
-                        <div className="text-[11px] text-[#9A8590] truncate">{item.filename}</div>
+                    ))}
+                    {totalActPages > 1 && (
+                      <div className="flex items-center justify-between gap-2 pt-1.5">
+                        <button
+                          type="button"
+                          disabled={safeActPage <= 1}
+                          onClick={() => setActivityPage((p) => Math.max(1, p - 1))}
+                          className="h-7 px-2 flex items-center gap-1 rounded bg-[#000000] hover:bg-[#120E12] border border-[#241B21] text-[11px] text-[#FAF4F7] disabled:opacity-35 cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="text-[11px] font-mono tabular-nums text-[#9A8590]">
+                          {safeActPage} / {totalActPages} ({props.apiActivity.length})
+                        </span>
+                        <button
+                          type="button"
+                          disabled={safeActPage >= totalActPages}
+                          onClick={() => setActivityPage((p) => Math.min(totalActPages, p + 1))}
+                          className="h-7 px-2 flex items-center gap-1 rounded bg-[#000000] hover:bg-[#120E12] border border-[#241B21] text-[11px] text-[#FAF4F7] disabled:opacity-35 cursor-pointer"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
                       </div>
-                    </button>
-                  ))}
-                </div>
-              )}
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           </>
         )}
@@ -1326,13 +1498,13 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
 
         {/* ================= SETTINGS TAB ================= */}
         {activeTab === 'settings' && (
-          <>
-            <div className="space-y-3">
+          <div className="space-y-4">
+            <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display text-sm font-semibold text-[#FAF4F7]">
-                  Settings and mods
+                  Studio settings
                 </h2>
-                {!isReplayModsLocked && activeMods.length > 0 && (
+                {settingsSubTab === 'mods' && !isReplayModsLocked && activeMods.length > 0 && (
                   <button
                     type="button"
                     onClick={() => onUpdateSettings({ mods: [] })}
@@ -1343,1001 +1515,603 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 )}
               </div>
 
-              {isReplayModsLocked && (
-                <div className="rounded-md border border-[#F4A9C4]/35 bg-[#F4A9C4]/10 px-2.5 py-2 text-[11px] text-[#F4D9E4] space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-[#F4A9C4]">Replay mods</span>
-                    <span className="font-mono text-[#FAF4F7]">
-                      {activeMods.length > 0 ? activeMods.join(' + ') : 'NM'}
-                    </span>
-                  </div>
-                  <div className="text-[10px] leading-snug text-[#D6BAC7]">
-                    A replay always uses its own mods. You can only change mods in Autoplay mode.
-                  </div>
-                </div>
-              )}
-
-              <div className={`space-y-3 ${isReplayModsLocked ? 'opacity-55 pointer-events-none select-none' : ''}`}>
-                {MOD_GROUPS.map((grp) => (
-                  <div key={grp.title} className="space-y-1.5">
-                    <div className="text-[11px] text-[#8E7F88]">
-                      {grp.title}
-                    </div>
-                    <div className="grid grid-cols-5 gap-1.5">
-                      {grp.items.map((m) => {
-                        const active = activeMods.includes(m.key);
-                        const iconUrl = getModIconUrl(m.key);
-                        return (
-                          <button
-                            key={m.key}
-                            type="button"
-                            disabled={isReplayModsLocked}
-                            title={isReplayModsLocked ? `${m.title} (Autoplay only)` : m.title}
-                            aria-label={m.title}
-                            aria-pressed={active}
-                            onClick={() => toggleMod(m.key)}
-                            className={`h-10 rounded-md flex items-center justify-center transition-colors ${
-                              isReplayModsLocked ? 'cursor-not-allowed' : 'cursor-pointer'
-                            } ${
-                              active
-                                ? 'bg-[#F4A9C4]/20 ring-1 ring-[#F4A9C4]'
-                                : 'bg-[#120E11] hover:bg-[#1B151A] opacity-80 hover:opacity-100'
-                            }`}
-                          >
-                            {iconUrl ? (
-                              <img
-                                src={iconUrl}
-                                alt={m.label}
-                                draggable={false}
-                                className={`w-8 h-8 object-contain select-none ${
-                                  active ? '' : 'grayscale-[25%]'
-                                }`}
-                              />
-                            ) : (
-                              <span
-                                className={`font-mono text-[11px] font-bold ${
-                                  active ? 'text-[#F4A9C4]' : 'text-[#B6A3AD]'
-                                }`}
-                              >
-                                {m.label}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+              <div className="grid grid-cols-4 gap-1 bg-[#000000] p-1 rounded-md border border-[#241B21]">
+                {(
+                  [
+                    { id: 'start' as const, label: 'Cover' },
+                    { id: 'hud' as const, label: 'HUD' },
+                    { id: 'mods' as const, label: activeMods.length > 0 ? `Mods (${activeMods.length})` : 'Mods' },
+                    { id: 'effects' as const, label: 'Effects' },
+                  ]
+                ).map((sub) => (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => setSettingsSubTab(sub.id)}
+                    className={`py-1.5 px-1 rounded text-[11px] font-medium transition-colors truncate cursor-pointer ${
+                      settingsSubTab === sub.id
+                        ? 'bg-[#F4A9C4] text-[#14090E] font-semibold'
+                        : 'text-[#B6A3AD] hover:text-[#FAF4F7] hover:bg-[#120E12]'
+                    }`}
+                  >
+                    {sub.label}
+                  </button>
                 ))}
               </div>
+            </div>
 
-              {activeMods.includes('RV6') && (
-                <div className="flex items-center justify-between py-1.5 text-[12px] text-[#B6A3AD]">
-                  <span>Replay V6</span>
-                  {!isReplayModsLocked ? (
-                    <button
-                      type="button"
-                      onClick={() => toggleMod('RV6')}
-                      className="font-mono text-[#F4A9C4] hover:underline cursor-pointer"
-                    >
-                      RV6 ✕
-                    </button>
-                  ) : (
-                    <span className="font-mono text-[#9A8590]">from replay</span>
-                  )}
-                </div>
-              )}
-
-              {!isReplayModsLocked && activeMods.some((m) => CONFIGURABLE_MODS.has(m)) && (
-                <div className="pt-3 border-t border-[#241B21] space-y-3">
+            {/* -------- SUB-TAB 1: PLAY COVER & INTRO / OUTRO -------- */}
+            {settingsSubTab === 'start' && (
+              <div className="space-y-4">
+                {/* Play Cover Section at the very beginning */}
+                <div className="space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#FAF4F7] flex items-center gap-1.5">
+                      <ImageIcon className="w-3.5 h-3.5 text-[#F4A9C4]" />
+                      <span>Play cover (YouTube)</span>
+                    </span>
                     <button
                       type="button"
-                      onClick={() => setShowModOptions((v) => !v)}
-                      className="flex items-center gap-1.5 text-[12px] font-medium text-[#F4A9C4] cursor-pointer"
+                      disabled={!props.beatmap || !thumbPreviewReady}
+                      onClick={handleDownloadCoverPng}
+                      className="h-7 px-2.5 flex items-center gap-1 rounded bg-[#F4A9C4] hover:bg-[#F9C1D5] text-[#14090E] text-[11px] font-semibold disabled:opacity-35 transition-colors cursor-pointer"
                     >
-                      <span>Mod parameters</span>
-                      {showModOptions ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onUpdateSettings({ modSettings: { ...DEFAULT_MOD_SETTINGS } })}
-                      className="text-[11px] text-[#8E7F88] hover:text-[#F4A9C4] cursor-pointer"
-                    >
-                      Reset
+                      <Download className="w-3 h-3" />
+                      <span>PNG 1080p</span>
                     </button>
                   </div>
-                  {showModOptions && (
-                    <div className="space-y-3">
 
-                  {settings.mods.includes('CS') && (
-                    <div className="space-y-1.5">
+                  <div className="relative w-full aspect-video rounded-md overflow-hidden border border-[#241B21] bg-[#000000]">
+                    <canvas
+                      ref={thumbCanvasRef}
+                      width={640}
+                      height={360}
+                      className="w-full h-full block"
+                    />
+                    {(!props.beatmap || !thumbPreviewReady) && (
+                      <div className="absolute inset-0 flex items-center justify-center p-4 text-center text-[11px] text-[#9A8590] bg-[#000000]/80">
+                        Load a beatmap to preview the play cover
+                      </div>
+                    )}
+                  </div>
+
+                  <label className="flex items-center justify-between gap-2 py-1 text-xs text-[#FAF4F7] cursor-pointer">
+                    <span>Show cover at the start of the video</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.includeThumbnail)}
+                      onChange={(e) => onUpdateSettings({ includeThumbnail: e.target.checked })}
+                      className="w-4 h-4 accent-[#F4A9C4] rounded"
+                    />
+                  </label>
+
+                  {settings.includeThumbnail && (
+                    <label className="block space-y-1">
                       <div className="flex justify-between text-[11px]">
-                        <span className="text-[#B6A3AD]">Custom Speed (CS)</span>
+                        <span className="text-[#B6A3AD]">Cover duration</span>
                         <span className="font-mono tabular-nums text-[#F4A9C4]">
-                          {(modCfg.customSpeed ?? 1.0).toFixed(2)}x
+                          {(getThumbnailDurationMs(settings) / 1000).toFixed(1)}s
                         </span>
                       </div>
                       <input
                         type="range"
-                        aria-label="Custom Speed rate"
-                        min={0.4}
-                        max={2.5}
-                        step={0.05}
-                        value={modCfg.customSpeed ?? 1.0}
-                        onChange={(e) => updateModSettings({ customSpeed: Number(e.target.value) })}
-                        className="w-full"
+                        min={1000}
+                        max={5000}
+                        step={250}
+                        value={getThumbnailDurationMs(settings)}
+                        onChange={(e) => onUpdateSettings({ thumbnailDurationMs: Number(e.target.value) })}
+                        className="w-full accent-[#F4A9C4]"
                       />
-                      <div className="flex flex-wrap gap-1">
-                        {[0.75, 1.0, 1.1, 1.25, 1.5, 2.0].map((rate) => {
-                          const isCurrent = Math.abs((modCfg.customSpeed ?? 1.0) - rate) < 0.005;
+                    </label>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-mono text-[#7C6773]">Cover template (1:1)</div>
+                    <div className="grid grid-cols-2 gap-1 bg-[#120E11] p-1 rounded-md">
+                      {THUMBNAIL_STYLES.map((st) => {
+                        const active = resolveThumbnailStyle(settings) === st.id;
+                        return (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => onUpdateSettings({ thumbnailStyle: st.id })}
+                            className={`px-2 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
+                              active
+                                ? 'bg-[#F4A9C4] text-[#14090E]'
+                                : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
+                            }`}
+                          >
+                            {st.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {(() => {
+                      const meta = THUMBNAIL_STYLES.find((s) => s.id === resolveThumbnailStyle(settings));
+                      return (
+                        <div className="space-y-0.5">
+                          {meta?.source && (
+                            <div className="text-[10px] font-mono text-[#F4A9C4]/80">
+                              Source: {meta.source}
+                            </div>
+                          )}
+                          <p className="text-[11px] leading-snug text-[#8B7682]">{meta?.description}</p>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </div>
+
+                {/* Timeline Staging Flags */}
+                <div className="pt-3 border-t border-[#241B21] space-y-1.5">
+                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
+                    <span>Skip long empty intro</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.skipIntro !== false}
+                      onChange={(e) => onUpdateSettings({ skipIntro: e.target.checked })}
+                      className="w-4 h-4 accent-[#F4A9C4] rounded"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#FAF4F7] cursor-pointer">
+                    <span>Fade in/out to black</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.fadeInOut !== false}
+                      onChange={(e) => onUpdateSettings({ fadeInOut: e.target.checked })}
+                      className="w-4 h-4 accent-[#F4A9C4] rounded"
+                    />
+                  </label>
+                </div>
+
+                {/* Intro Section */}
+                <div className="pt-3 border-t border-[#241B21] space-y-2.5">
+                  <label className="flex items-center justify-between gap-3 text-xs font-medium text-[#FAF4F7] cursor-pointer">
+                    <span>Intro before the map (2.8s)</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.includeIntro}
+                      onChange={(e) => onUpdateSettings({ includeIntro: e.target.checked })}
+                      className="w-4 h-4 accent-[#F4A9C4] rounded"
+                    />
+                  </label>
+                  {(
+                    [
+                      { id: 'clients', title: 'osu! clients' },
+                      { id: 'renderers', title: 'Renderers (danser / Droid / Director)' },
+                      { id: 'youtube', title: 'YouTube and streams' },
+                      { id: 'aesthetic', title: 'Themed styles' },
+                    ] as const
+                  ).map((grp) => (
+                    <div key={grp.id} className="space-y-1">
+                      <div className="text-[10px] font-mono text-[#7C6773]">{grp.title}</div>
+                      <div className="grid grid-cols-2 gap-1 bg-[#120E11] p-1 rounded-md">
+                        {INTRO_STYLES.filter((s) => s.group === grp.id).map((style) => {
+                          const active = resolveIntroStyle(settings) === style.id;
                           return (
                             <button
-                              key={rate}
+                              key={style.id}
                               type="button"
-                              onClick={() => updateModSettings({ customSpeed: rate })}
-                              className={`px-1.5 py-0.5 rounded font-mono text-[10px] border transition-colors cursor-pointer ${
-                                isCurrent
-                                  ? 'bg-[#26161E] border-[#F4A9C4]/50 text-[#F4A9C4]'
-                                  : 'bg-[#0A080A] border-[#241B21] text-[#9A8590] hover:text-[#FAF4F7]'
+                              onClick={() => onUpdateSettings({ introStyle: style.id, includeIntro: true })}
+                              className={`px-2 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
+                                active
+                                  ? 'bg-[#F4A9C4] text-[#14090E]'
+                                  : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
                               }`}
                             >
-                              {rate.toFixed(rate % 0.25 === 0 && rate !== 1.25 && rate !== 0.75 ? 1 : 2)}x
+                              {style.label}
                             </button>
                           );
                         })}
                       </div>
                     </div>
-                  )}
-
-                  {settings.mods.includes('DA') && (
-                    <div className="space-y-2 pt-1 border-t border-[#181216]">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-[#B6A3AD]">Difficulty Adjust (DA)</span>
-                        <button
-                          type="button"
-                          onClick={() => updateModSettings({ daCS: null, daAR: null, daOD: null, daHP: null })}
-                          className="text-[10px] font-mono text-[#9A8590] hover:text-[#F4A9C4] cursor-pointer"
-                        >
-                          From beatmap
-                        </button>
-                      </div>
-                      {(
-                        [
-                          { field: 'daCS', label: 'CS', min: 0, max: 15, fallback: props.beatmap?.metadata.cs ?? 4 },
-                          { field: 'daAR', label: 'AR', min: 0, max: 12.5, fallback: props.beatmap?.metadata.ar ?? 9 },
-                          { field: 'daOD', label: 'OD', min: 0, max: 11, fallback: props.beatmap?.metadata.od ?? 8 },
-                          { field: 'daHP', label: 'HP', min: 0, max: 11, fallback: props.beatmap?.metadata.hp ?? 6 },
-                        ] as const
-                      ).map((stat) => {
-                        const val = modCfg[stat.field];
-                        const eff = val ?? stat.fallback;
-                        return (
-                          <div key={stat.field} className="space-y-0.5">
-                            <div className="flex items-center justify-between text-[11px]">
-                              <span className="font-mono text-[#B6A3AD]">DA {stat.label}</span>
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono tabular-nums text-[#F4A9C4]">
-                                  {val != null ? eff.toFixed(1) : `${eff.toFixed(1)} (auto)`}
-                                </span>
-                                {val != null && (
-                                  <button
-                                    type="button"
-                                    aria-label={`Reset DA ${stat.label}`}
-                                    onClick={() => updateModSettings({ [stat.field]: null })}
-                                    className="text-[10px] text-[#9A8590] hover:text-[#FAF4F7] cursor-pointer"
-                                  >
-                                    ✕
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                            <input
-                              type="range"
-                              aria-label={`Difficulty Adjust ${stat.label}`}
-                              min={stat.min}
-                              max={stat.max}
-                              step={0.1}
-                              value={eff}
-                              onChange={(e) => updateModSettings({ [stat.field]: Number(e.target.value) })}
-                              className="w-full"
-                            />
+                  ))}
+                  {(() => {
+                    const meta = INTRO_STYLES.find((s) => s.id === resolveIntroStyle(settings));
+                    return (
+                      <div className="space-y-0.5">
+                        {meta?.source && (
+                          <div className="text-[10px] font-mono text-[#F4A9C4]/80">
+                            Source: {meta.source}
                           </div>
+                        )}
+                        <p className="text-[11px] leading-snug text-[#8B7682]">{meta?.description}</p>
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Outro Section */}
+                <div className="pt-3 border-t border-[#241B21] space-y-2.5">
+                  <label className="flex items-center justify-between gap-3 text-xs font-medium text-[#FAF4F7] cursor-pointer">
+                    <span>Outro with results (4.2s)</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.includeOutro}
+                      onChange={(e) => onUpdateSettings({ includeOutro: e.target.checked })}
+                      className="w-4 h-4 accent-[#F4A9C4] rounded"
+                    />
+                  </label>
+                  {(
+                    [
+                      { id: 'clients', title: 'osu! clients' },
+                      { id: 'renderers', title: 'Renderers and tosu!' },
+                      { id: 'youtube', title: 'YouTube end screens and streams' },
+                      { id: 'aesthetic', title: 'Themed styles' },
+                    ] as const
+                  ).map((grp) => (
+                    <div key={grp.id} className="space-y-1">
+                      <div className="text-[10px] font-mono text-[#7C6773]">{grp.title}</div>
+                      <div className="grid grid-cols-2 gap-1 bg-[#120E11] p-1 rounded-md">
+                        {OUTRO_STYLES.filter((s) => s.group === grp.id).map((style) => {
+                          const active = resolveOutroStyle(settings) === style.id;
+                          return (
+                            <button
+                              key={style.id}
+                              type="button"
+                              onClick={() => onUpdateSettings({ outroStyle: style.id, includeOutro: true })}
+                              className={`px-2 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
+                                active
+                                  ? 'bg-[#F4A9C4] text-[#14090E]'
+                                  : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
+                              }`}
+                            >
+                              {style.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                  {(() => {
+                    const meta = OUTRO_STYLES.find((s) => s.id === resolveOutroStyle(settings));
+                    return (
+                      <div className="space-y-0.5">
+                        {meta?.source && (
+                          <div className="text-[10px] font-mono text-[#F4A9C4]/80">
+                            Source: {meta.source}
+                          </div>
+                        )}
+                        <p className="text-[11px] leading-snug text-[#8B7682]">{meta?.description}</p>
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+            )}
+
+            {/* -------- SUB-TAB 2: HUD & PLAYFIELD -------- */}
+            {settingsSubTab === 'hud' && (
+              <div className="space-y-4">
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium uppercase tracking-wider text-[#9A8590]">
+                      HUD preset
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings(getHudPresetPatch('off'))}
+                      className={`px-2 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
+                        resolveHudPreset(settings) === 'off'
+                          ? 'bg-[#251C22] text-[#F4A9C4]'
+                          : 'text-[#8B7682] hover:text-[#FAF4F7]'
+                      }`}
+                    >
+                      Off
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-mono text-[#7C6773]">osu!droid</div>
+                    <div className="grid grid-cols-2 gap-1 bg-[#120E11] p-1 rounded-md">
+                      {HUD_PRESETS.filter((p) => p.group === 'osudroid').map((preset) => {
+                        const active = resolveHudPreset(settings) === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
+                            className={`px-2 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[#F4A9C4] text-[#14090E]'
+                                : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
                         );
                       })}
                     </div>
-                  )}
+                  </div>
 
-                  {settings.mods.includes('MR') && (
-                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#181216]">
-                      <span className="text-[11px] text-[#B6A3AD]">Mirror (axes)</span>
-                      <div className="flex items-center gap-0.5 bg-[#0A080A] p-0.5 rounded border border-[#241B21]">
-                        {(
-                          [
-                            { id: 'horizontal', label: 'X' },
-                            { id: 'vertical', label: 'Y' },
-                            { id: 'both', label: 'X+Y' },
-                          ] as Array<{ id: MirrorMode; label: string }>
-                        ).map((ax) => (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-mono text-[#7C6773]">Shenac10/Droid-Render (1:1)</div>
+                    <div className="grid grid-cols-3 gap-1 bg-[#120E11] p-1 rounded-md">
+                      {HUD_PRESETS.filter((p) => p.group === 'droid-render').map((preset) => {
+                        const active = resolveHudPreset(settings) === preset.id;
+                        return (
                           <button
-                            key={ax.id}
+                            key={preset.id}
                             type="button"
-                            onClick={() => updateModSettings({ mirrorMode: ax.id })}
-                            className={`px-2 py-0.5 rounded text-[11px] font-mono cursor-pointer ${
-                              (modCfg.mirrorMode ?? 'horizontal') === ax.id
-                                ? 'bg-[#26161E] text-[#F4A9C4]'
-                                : 'text-[#9A8590] hover:text-[#FAF4F7]'
+                            onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
+                            className={`px-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
+                              active
+                                ? 'bg-[#F4A9C4] text-[#14090E]'
+                                : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
                             }`}
                           >
-                            {ax.label}
+                            {preset.label}
                           </button>
-                        ))}
-                      </div>
+                        );
+                      })}
                     </div>
-                  )}
+                  </div>
 
-                  {settings.mods.includes('HD') && (
-                    <div className="space-y-1.5 pt-1 border-t border-[#181216]">
-                      <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
-                        <span>HD: fade approach circles only</span>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(modCfg.hdOnlyFadeApproach)}
-                          onChange={(e) => updateModSettings({ hdOnlyFadeApproach: e.target.checked })}
-                          className="w-3.5 h-3.5 accent-[#F4A9C4] rounded"
-                        />
-                      </label>
-                      <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
-                        <span>HD: approach circle on first object</span>
-                        <input
-                          type="checkbox"
-                          checked={modCfg.showFirstApproachCircle !== false}
-                          onChange={(e) => updateModSettings({ showFirstApproachCircle: e.target.checked })}
-                          className="w-3.5 h-3.5 accent-[#F4A9C4] rounded"
-                        />
-                      </label>
-                    </div>
-                  )}
-
-                  {settings.mods.includes('FL') && (
-                    <div className="space-y-2 pt-1 border-t border-[#181216]">
-                      <label className="block space-y-0.5">
-                        <div className="flex justify-between text-[11px]">
-                          <span className="text-[#B6A3AD]">FL: follow delay</span>
-                          <span className="font-mono tabular-nums text-[#F4A9C4]">
-                            {(modCfg.flFollowDelay ?? 0.12).toFixed(2)}s
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          aria-label="Flashlight follow delay"
-                          min={0}
-                          max={1.2}
-                          step={0.04}
-                          value={modCfg.flFollowDelay ?? 0.12}
-                          onChange={(e) => updateModSettings({ flFollowDelay: Number(e.target.value) })}
-                          className="w-full"
-                        />
-                      </label>
-                      <label className="block space-y-0.5">
-                        <div className="flex justify-between text-[11px]">
-                          <span className="text-[#B6A3AD]">FL: area size</span>
-                          <span className="font-mono tabular-nums text-[#F4A9C4]">
-                            {(modCfg.flSizeMultiplier ?? 1.0).toFixed(2)}x
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          aria-label="Flashlight area size"
-                          min={0.5}
-                          max={2.0}
-                          step={0.05}
-                          value={modCfg.flSizeMultiplier ?? 1.0}
-                          onChange={(e) => updateModSettings({ flSizeMultiplier: Number(e.target.value) })}
-                          className="w-full"
-                        />
-                      </label>
-                      <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
-                        <span>FL: combo shrink (100/200)</span>
-                        <input
-                          type="checkbox"
-                          checked={modCfg.flComboBasedSize !== false}
-                          onChange={(e) => updateModSettings({ flComboBasedSize: e.target.checked })}
-                          className="w-3.5 h-3.5 accent-[#F4A9C4] rounded"
-                        />
-                      </label>
-                    </div>
-                  )}
-
-                  {settings.mods.includes('AD') && (
-                    <div className="space-y-2 pt-1 border-t border-[#181216]">
-                      <label className="block space-y-1">
-                        <span className="text-[11px] text-[#B6A3AD]">AD: animation style</span>
-                        <select
-                          aria-label="Approach Different animation style"
-                          value={modCfg.adStyle ?? 'Gravity'}
-                          onChange={(e) =>
-                            updateModSettings({ adStyle: e.target.value as ApproachDifferentStyle })
-                          }
-                          className="w-full h-7 px-2 rounded bg-[#0A080A] border border-[#241B21] text-[11px] font-mono text-[#FAF4F7]"
-                        >
-                          {AD_STYLES.map((st) => (
-                            <option key={st.value} value={st.value}>
-                              {st.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="block space-y-0.5">
-                        <div className="flex justify-between text-[11px]">
-                          <span className="text-[#B6A3AD]">AD: initial scale</span>
-                          <span className="font-mono tabular-nums text-[#F4A9C4]">
-                            {(modCfg.adScale ?? 3.0).toFixed(1)}x
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          aria-label="Approach Different initial scale"
-                          min={1.5}
-                          max={10.0}
-                          step={0.5}
-                          value={modCfg.adScale ?? 3.0}
-                          onChange={(e) => updateModSettings({ adScale: Number(e.target.value) })}
-                          className="w-full"
-                        />
-                      </label>
-                    </div>
-                  )}
-
-                  {settings.mods.includes('WU') && (
-                    <div className="space-y-1.5 pt-1 border-t border-[#181216]">
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-[#B6A3AD]">Wind Up (WU): speed</span>
-                        <span className="font-mono tabular-nums text-[#F4A9C4]">
-                          {(modCfg.wuInitialRate ?? 1.0).toFixed(2)}x → {(modCfg.wuFinalRate ?? 1.5).toFixed(2)}x
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <label className="block space-y-0.5">
-                          <span className="text-[10px] text-[#9A8590]">Start</span>
-                          <input
-                            type="range"
-                            aria-label="Wind Up start speed"
-                            min={0.5}
-                            max={2.0}
-                            step={0.05}
-                            value={modCfg.wuInitialRate ?? 1.0}
-                            onChange={(e) => updateModSettings({ wuInitialRate: Number(e.target.value) })}
-                            className="w-full"
-                          />
-                        </label>
-                        <label className="block space-y-0.5">
-                          <span className="text-[10px] text-[#9A8590]">End</span>
-                          <input
-                            type="range"
-                            aria-label="Wind Up end speed"
-                            min={0.5}
-                            max={2.0}
-                            step={0.05}
-                            value={modCfg.wuFinalRate ?? 1.5}
-                            onChange={(e) => updateModSettings({ wuFinalRate: Number(e.target.value) })}
-                            className="w-full"
-                          />
-                        </label>
-                      </div>
-                    </div>
-                  )}
-
-                  {settings.mods.includes('WD') && (
-                    <div className="space-y-1.5 pt-1 border-t border-[#181216]">
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-[#B6A3AD]">Wind Down (WD): speed</span>
-                        <span className="font-mono tabular-nums text-[#F4A9C4]">
-                          {(modCfg.wdInitialRate ?? 1.0).toFixed(2)}x → {(modCfg.wdFinalRate ?? 0.75).toFixed(2)}x
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <label className="block space-y-0.5">
-                          <span className="text-[10px] text-[#9A8590]">Start</span>
-                          <input
-                            type="range"
-                            aria-label="Wind Down start speed"
-                            min={0.5}
-                            max={2.0}
-                            step={0.05}
-                            value={modCfg.wdInitialRate ?? 1.0}
-                            onChange={(e) => updateModSettings({ wdInitialRate: Number(e.target.value) })}
-                            className="w-full"
-                          />
-                        </label>
-                        <label className="block space-y-0.5">
-                          <span className="text-[10px] text-[#9A8590]">End</span>
-                          <input
-                            type="range"
-                            aria-label="Wind Down end speed"
-                            min={0.5}
-                            max={2.0}
-                            step={0.05}
-                            value={modCfg.wdFinalRate ?? 0.75}
-                            onChange={(e) => updateModSettings({ wdFinalRate: Number(e.target.value) })}
-                            className="w-full"
-                          />
-                        </label>
-                      </div>
-                    </div>
-                  )}
-
-                  {settings.mods.includes('MU') && (
-                    <div className="space-y-1.5 pt-1 border-t border-[#181216]">
-                      <label className="block space-y-0.5">
-                        <div className="flex justify-between text-[11px]">
-                          <span className="text-[#B6A3AD]">Muted: full mute combo</span>
-                          <span className="font-mono tabular-nums text-[#F4A9C4]">
-                            {modCfg.mutedComboCount ?? 100}x
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          aria-label="Muted combo threshold"
-                          min={10}
-                          max={500}
-                          step={10}
-                          value={modCfg.mutedComboCount ?? 100}
-                          onChange={(e) => updateModSettings({ mutedComboCount: Number(e.target.value) })}
-                          className="w-full"
-                        />
-                      </label>
-                      <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
-                        <span>MU: inverse (quiet at start)</span>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(modCfg.mutedInverse)}
-                          onChange={(e) => updateModSettings({ mutedInverse: e.target.checked })}
-                          className="w-3.5 h-3.5 accent-[#F4A9C4] rounded"
-                        />
-                      </label>
-                      <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
-                        <span>MU: mute hitsounds too</span>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(modCfg.mutedAffectsHitSounds)}
-                          onChange={(e) => updateModSettings({ mutedAffectsHitSounds: e.target.checked })}
-                          className="w-3.5 h-3.5 accent-[#F4A9C4] rounded"
-                        />
-                      </label>
-                    </div>
-                  )}
-
-                  {settings.mods.includes('RN') && (
-                    <div className="space-y-1.5 pt-1 border-t border-[#181216]">
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="text-[#B6A3AD]">Random: Seed</span>
-                        <div className="flex items-center gap-1">
-                          <input
-                            type="number"
-                            aria-label="Random generator seed"
-                            value={modCfg.randomSeed ?? 1337}
-                            onChange={(e) =>
-                              updateModSettings({ randomSeed: Math.trunc(Number(e.target.value) || 0) })
-                            }
-                            className="w-20 h-6 px-2 rounded bg-[#0A080A] border border-[#241B21] font-mono text-[11px] text-[#FAF4F7]"
-                          />
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-mono text-[#7C6773]">osu-replay-director (16:9 horizontal)</div>
+                    <div className="grid grid-cols-3 gap-1 bg-[#120E11] p-1 rounded-md">
+                      {HUD_PRESETS.filter((p) => p.group === 'ord').map((preset) => {
+                        const active = resolveHudPreset(settings) === preset.id;
+                        return (
                           <button
+                            key={preset.id}
                             type="button"
-                            title="Random seed"
-                            aria-label="Generate random seed"
-                            onClick={() =>
-                              updateModSettings({ randomSeed: Math.floor(Math.random() * 999999) + 1 })
-                            }
-                            className="h-6 w-6 flex items-center justify-center rounded bg-[#0A080A] border border-[#241B21] text-[#B6A3AD] hover:text-[#F4A9C4] hover:border-[#362731] cursor-pointer"
+                            onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
+                            className={`px-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
+                              active
+                                ? 'bg-[#F4A9C4] text-[#14090E]'
+                                : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
+                            }`}
                           >
-                            <RefreshCw className="w-3 h-3" />
+                            {preset.label}
                           </button>
-                        </div>
-                      </div>
-                      <label className="block space-y-0.5">
-                        <div className="flex justify-between text-[11px]">
-                          <span className="text-[#B6A3AD]">RN: angle sharpness</span>
-                          <span className="font-mono tabular-nums text-[#F4A9C4]">
-                            {(modCfg.randomAngleSharpness ?? 7).toFixed(1)}
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          aria-label="Random angle sharpness"
-                          min={1}
-                          max={10}
-                          step={0.5}
-                          value={modCfg.randomAngleSharpness ?? 7}
-                          onChange={(e) => updateModSettings({ randomAngleSharpness: Number(e.target.value) })}
-                          className="w-full"
-                        />
-                      </label>
-                    </div>
-                  )}
-
-                  {settings.mods.includes('BR') && (
-                    <div className="space-y-2 pt-1 border-t border-[#181216]">
-                      <label className="block space-y-0.5">
-                        <div className="flex justify-between text-[11px]">
-                          <span className="text-[#B6A3AD]">Barrel Roll: speed</span>
-                          <span className="font-mono tabular-nums text-[#F4A9C4]">
-                            {(modCfg.brSpinSpeed ?? 0.5).toFixed(2)} rpm
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          aria-label="Barrel Roll spin speed"
-                          min={0.02}
-                          max={12.0}
-                          step={0.02}
-                          value={modCfg.brSpinSpeed ?? 0.5}
-                          onChange={(e) => updateModSettings({ brSpinSpeed: Number(e.target.value) })}
-                          className="w-full"
-                        />
-                      </label>
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="text-[#B6A3AD]">BR: direction</span>
-                        <div className="flex items-center gap-0.5 bg-[#0A080A] p-0.5 rounded border border-[#241B21]">
-                          {(
-                            [
-                              { id: 'cw', label: 'CW' },
-                              { id: 'ccw', label: 'CCW' },
-                            ] as const
-                          ).map((dir) => (
-                            <button
-                              key={dir.id}
-                              type="button"
-                              onClick={() => updateModSettings({ brDirection: dir.id })}
-                              className={`px-2 py-0.5 rounded text-[11px] font-mono cursor-pointer ${
-                                (modCfg.brDirection ?? 'cw') === dir.id
-                                  ? 'bg-[#26161E] text-[#F4A9C4]'
-                                  : 'text-[#9A8590] hover:text-[#FAF4F7]'
-                              }`}
-                            >
-                              {dir.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="pt-4 border-t border-[#241B21] space-y-3.5">
-              <label className="block space-y-1.5">
-                <div className="flex justify-between text-xs">
-                  <span className="text-[#C8B8C1]">Background dim</span>
-                  <span className="font-mono tabular-nums text-[#F4A9C4]">
-                    {Math.round(settings.backgroundDim * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={0.95}
-                  step={0.05}
-                  value={settings.backgroundDim}
-                  onChange={(e) => onUpdateSettings({ backgroundDim: Number(e.target.value) })}
-                  className="w-full accent-[#F4A9C4]"
-                />
-              </label>
-
-              <label className="block space-y-1.5">
-                <div className="flex justify-between text-xs">
-                  <span className="text-[#C8B8C1]">Playfield size</span>
-                  <span className="font-mono tabular-nums text-[#F4A9C4]">
-                    {Math.round(settings.playfieldSize * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.5}
-                  max={1.0}
-                  step={0.01}
-                  value={settings.playfieldSize}
-                  onChange={(e) => onUpdateSettings({ playfieldSize: Number(e.target.value) })}
-                  className="w-full accent-[#F4A9C4]"
-                />
-              </label>
-
-              <label className="block space-y-1.5">
-                <div className="flex justify-between text-xs">
-                  <span className="text-[#C8B8C1]">Cursor size</span>
-                  <span className="font-mono tabular-nums text-[#F4A9C4]">
-                    {settings.cursorSize.toFixed(2)}x
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.6}
-                  max={1.8}
-                  step={0.05}
-                  value={settings.cursorSize}
-                  onChange={(e) => onUpdateSettings({ cursorSize: Number(e.target.value) })}
-                  className="w-full accent-[#F4A9C4]"
-                />
-              </label>
-
-              <label className="block space-y-1.5">
-                <div className="flex justify-between text-xs">
-                  <span className="text-[#C8B8C1]">Trail length</span>
-                  <span className="font-mono tabular-nums text-[#F4A9C4]">
-                    {settings.cursorTrailLength}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={40}
-                  step={2}
-                  value={settings.cursorTrailLength}
-                  onChange={(e) => onUpdateSettings({ cursorTrailLength: Number(e.target.value) })}
-                  className="w-full accent-[#F4A9C4]"
-                />
-              </label>
-
-              <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                <span>Long Trail (danser-go)</span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.longTrailEnabled)}
-                  onChange={(e) => onUpdateSettings({ longTrailEnabled: e.target.checked })}
-                  className="w-4 h-4 accent-[#F4A9C4] rounded"
-                />
-              </label>
-
-              {settings.longTrailEnabled && (
-                <div className="space-y-2.5 pt-0.5">
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px]">
-                      <span className="text-[#8E7F88]">Long Trail length</span>
-                      <span className="font-mono tabular-nums text-[#F4A9C4]">
-                        {settings.longTrailLength ?? 2048}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={256}
-                      max={8192}
-                      step={256}
-                      value={settings.longTrailLength ?? 2048}
-                      onChange={(e) => onUpdateSettings({ longTrailLength: Number(e.target.value) })}
-                      className="w-full accent-[#F4A9C4]"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px]">
-                      <span className="text-[#8E7F88]">Long Trail density</span>
-                      <span className="font-mono tabular-nums text-[#F4A9C4]">
-                        {(settings.longTrailDensity ?? 1.0).toFixed(1)}x
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.2}
-                      max={3.0}
-                      step={0.1}
-                      value={settings.longTrailDensity ?? 1.0}
-                      onChange={(e) => onUpdateSettings({ longTrailDensity: Number(e.target.value) })}
-                      className="w-full accent-[#F4A9C4]"
-                    />
-                  </label>
-                </div>
-              )}
-            </div>
-
-            <div className="pt-4 border-t border-[#241B21] space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium uppercase tracking-wider text-[#9A8590]">
-                  HUD preset
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onUpdateSettings(getHudPresetPatch('off'))}
-                  className={`px-2 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
-                    resolveHudPreset(settings) === 'off'
-                      ? 'bg-[#251C22] text-[#F4A9C4]'
-                      : 'text-[#8B7682] hover:text-[#FAF4F7]'
-                  }`}
-                >
-                  Off
-                </button>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="text-[10px] font-mono text-[#7C6773]">osu!droid</div>
-                <div className="grid grid-cols-2 gap-1 bg-[#120E11] p-1 rounded-md">
-                  {HUD_PRESETS.filter((p) => p.group === 'osudroid').map((preset) => {
-                    const active = resolveHudPreset(settings) === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
-                        className={`px-2 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-[#F4A9C4] text-[#14090E]'
-                            : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="text-[10px] font-mono text-[#7C6773]">Shenac10/Droid-Render (1:1)</div>
-                <div className="grid grid-cols-3 gap-1 bg-[#120E11] p-1 rounded-md">
-                  {HUD_PRESETS.filter((p) => p.group === 'droid-render').map((preset) => {
-                    const active = resolveHudPreset(settings) === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
-                        className={`px-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
-                          active
-                            ? 'bg-[#F4A9C4] text-[#14090E]'
-                            : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="text-[10px] font-mono text-[#7C6773]">osu-replay-director (16:9 horizontal)</div>
-                <div className="grid grid-cols-3 gap-1 bg-[#120E11] p-1 rounded-md">
-                  {HUD_PRESETS.filter((p) => p.group === 'ord').map((preset) => {
-                    const active = resolveHudPreset(settings) === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
-                        className={`px-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
-                          active
-                            ? 'bg-[#F4A9C4] text-[#14090E]'
-                            : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="text-[10px] font-mono text-[#7C6773]">osu-replay-director (9:16 vertical)</div>
-                <div className="grid grid-cols-4 gap-1 bg-[#120E11] p-1 rounded-md">
-                  {HUD_PRESETS.filter((p) => p.group === 'ord-vertical').map((preset) => {
-                    const active = resolveHudPreset(settings) === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
-                        className={`px-1 py-1.5 rounded text-[10px] font-medium transition-colors cursor-pointer truncate ${
-                          active
-                            ? 'bg-[#F4A9C4] text-[#14090E]'
-                            : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="text-[10px] font-mono text-[#7C6773]">tosu! / streamer HUD</div>
-                <div className="grid grid-cols-3 gap-1 bg-[#120E11] p-1 rounded-md">
-                  {HUD_PRESETS.filter((p) => p.group === 'streamer').map((preset) => {
-                    const active = resolveHudPreset(settings) === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
-                        className={`px-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
-                          active
-                            ? 'bg-[#F4A9C4] text-[#14090E]'
-                            : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="text-[10px] font-mono text-[#7C6773]">YouTube / streams (full HUD)</div>
-                <div className="grid grid-cols-3 gap-1 bg-[#120E11] p-1 rounded-md">
-                  {HUD_PRESETS.filter((p) => p.group === 'youtube').map((preset) => {
-                    const active = resolveHudPreset(settings) === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
-                        className={`px-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
-                          active
-                            ? 'bg-[#F4A9C4] text-[#14090E]'
-                            : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="text-[10px] font-mono text-[#7C6773]">tosuapp/counters (full HUD)</div>
-                <div className="grid grid-cols-2 gap-1 bg-[#120E11] p-1 rounded-md">
-                  {HUD_PRESETS.filter((p) => p.group === 'tosu').map((preset) => {
-                    const active = resolveHudPreset(settings) === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
-                        className={`px-2 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
-                          active
-                            ? 'bg-[#F4A9C4] text-[#14090E]'
-                            : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {(() => {
-                const activeMeta = HUD_PRESETS.find((p) => p.id === resolveHudPreset(settings));
-                return (
-                  <div className="space-y-1">
-                    {activeMeta?.source && (
-                      <div className="text-[10px] font-mono text-[#F4A9C4]/80">
-                        Source: {activeMeta.source}
-                      </div>
-                    )}
-                    <p className="text-[11px] leading-snug text-[#8B7682]">{activeMeta?.description}</p>
-                  </div>
-                );
-              })()}
-            </div>
-
-            <div className="pt-3 border-t border-[#241B21] space-y-1.5">
-              {(
-                [
-                  { key: 'skipIntro', label: 'Skip long empty intro', checked: settings.skipIntro !== false },
-                  { key: 'fadeInOut', label: 'Fade in/out to black', checked: settings.fadeInOut !== false },
-                  { key: 'includeIntro', label: 'Intro', checked: settings.includeIntro },
-                  { key: 'includeOutro', label: 'Outro', checked: settings.includeOutro },
-                  { key: 'showHitBursts', label: 'Hit judgments 300 / 100 / 50 / X', checked: settings.showHitBursts },
-                  { key: 'showFollowPoints', label: 'Follow points', checked: settings.showFollowPoints },
-                ] as Array<{ key: keyof RenderSettings; label: string; checked: boolean }>
-              ).map((item) => (
-                <label
-                  key={item.key}
-                  className="flex items-center justify-between gap-3 py-1.5 text-xs text-[#FAF4F7] cursor-pointer"
-                >
-                  <span>{item.label}</span>
-                  <input
-                    type="checkbox"
-                    checked={item.checked}
-                    onChange={(e) => onUpdateSettings({ [item.key]: e.target.checked })}
-                    className="w-4 h-4 accent-[#F4A9C4] rounded"
-                  />
-                </label>
-              ))}
-            </div>
-
-            {/* Collapsible secondary HUD & gameplay controls */}
-            <div className="pt-3 border-t border-[#241B21]">
-              <button
-                type="button"
-                onClick={() => setShowExtraHud((v) => !v)}
-                className="w-full flex items-center justify-between py-1 text-xs text-[#9A8590] hover:text-[#FAF4F7] cursor-pointer"
-              >
-                <span>Gameplay options</span>
-                {showExtraHud ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-              </button>
-              {showExtraHud && (
-                <div className="mt-3 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-[#9A8590]">Circle size calc (CS)</span>
-                    <div className="flex items-center gap-0.5 bg-[#120E11] p-0.5 rounded-md">
-                      {[
-                        { id: 'droid' as const, label: 'osu!droid' },
-                        { id: 'standard' as const, label: 'osu!std' },
-                      ].map((mode) => (
-                        <button
-                          key={mode.id}
-                          type="button"
-                          onClick={() => onUpdateSettings({ circleSizeMode: mode.id })}
-                          className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
-                            settings.circleSizeMode === mode.id
-                              ? 'bg-[#251C22] text-[#F4A9C4]'
-                              : 'text-[#9A8590] hover:text-[#FAF4F7]'
-                          }`}
-                        >
-                          {mode.label}
-                        </button>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-[#9A8590]">Spinner style</span>
-                    <div className="flex items-center gap-0.5 bg-[#120E11] p-0.5 rounded-md">
-                      {[
-                        { id: 'modern' as const, label: 'Modern' },
-                        { id: 'classic' as const, label: 'Classic' },
-                      ].map((sp) => (
-                        <button
-                          key={sp.id}
-                          type="button"
-                          onClick={() => onUpdateSettings({ spinnerStyle: sp.id })}
-                          className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
-                            (settings.spinnerStyle ?? 'modern') === sp.id
-                              ? 'bg-[#251C22] text-[#F4A9C4]'
-                              : 'text-[#9A8590] hover:text-[#FAF4F7]'
-                          }`}
-                        >
-                          {sp.label}
-                        </button>
-                      ))}
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-mono text-[#7C6773]">osu-replay-director (9:16 vertical)</div>
+                    <div className="grid grid-cols-4 gap-1 bg-[#120E11] p-1 rounded-md">
+                      {HUD_PRESETS.filter((p) => p.group === 'ord-vertical').map((preset) => {
+                        const active = resolveHudPreset(settings) === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
+                            className={`px-1 py-1.5 rounded text-[10px] font-medium transition-colors cursor-pointer truncate ${
+                              active
+                                ? 'bg-[#F4A9C4] text-[#14090E]'
+                                : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
-                  <label className="block space-y-1">
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-mono text-[#7C6773]">tosu! / streamer HUD</div>
+                    <div className="grid grid-cols-3 gap-1 bg-[#120E11] p-1 rounded-md">
+                      {HUD_PRESETS.filter((p) => p.group === 'streamer').map((preset) => {
+                        const active = resolveHudPreset(settings) === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
+                            className={`px-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
+                              active
+                                ? 'bg-[#F4A9C4] text-[#14090E]'
+                                : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-mono text-[#7C6773]">YouTube / streams (full HUD)</div>
+                    <div className="grid grid-cols-3 gap-1 bg-[#120E11] p-1 rounded-md">
+                      {HUD_PRESETS.filter((p) => p.group === 'youtube').map((preset) => {
+                        const active = resolveHudPreset(settings) === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
+                            className={`px-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
+                              active
+                                ? 'bg-[#F4A9C4] text-[#14090E]'
+                                : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-mono text-[#7C6773]">tosuapp/counters (full HUD)</div>
+                    <div className="grid grid-cols-2 gap-1 bg-[#120E11] p-1 rounded-md">
+                      {HUD_PRESETS.filter((p) => p.group === 'tosu').map((preset) => {
+                        const active = resolveHudPreset(settings) === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
+                            className={`px-2 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
+                              active
+                                ? 'bg-[#F4A9C4] text-[#14090E]'
+                                : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {(() => {
+                    const activeMeta = HUD_PRESETS.find((p) => p.id === resolveHudPreset(settings));
+                    return (
+                      <div className="space-y-1">
+                        {activeMeta?.source && (
+                          <div className="text-[10px] font-mono text-[#F4A9C4]/80">
+                            Source: {activeMeta.source}
+                          </div>
+                        )}
+                        <p className="text-[11px] leading-snug text-[#8B7682]">{activeMeta?.description}</p>
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Playfield & Cursor Sliders */}
+                <div className="pt-3 border-t border-[#241B21] space-y-3.5">
+                  <label className="block space-y-1.5">
                     <div className="flex justify-between text-xs">
-                      <span className="text-[#9A8590]">Playfield vertical position</span>
+                      <span className="text-[#C8B8C1]">Background dim</span>
                       <span className="font-mono tabular-nums text-[#F4A9C4]">
-                        {Math.round(settings.playfieldVerticalPos * 100)}%
+                        {Math.round(settings.backgroundDim * 100)}%
                       </span>
                     </div>
                     <input
                       type="range"
-                      min={0.0}
-                      max={1.0}
-                      step={0.02}
-                      value={settings.playfieldVerticalPos}
-                      onChange={(e) => onUpdateSettings({ playfieldVerticalPos: Number(e.target.value) })}
+                      min={0}
+                      max={0.95}
+                      step={0.05}
+                      value={settings.backgroundDim}
+                      onChange={(e) => onUpdateSettings({ backgroundDim: Number(e.target.value) })}
                       className="w-full accent-[#F4A9C4]"
                     />
                   </label>
 
+                  <label className="block space-y-1.5">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[#C8B8C1]">Playfield size</span>
+                      <span className="font-mono tabular-nums text-[#F4A9C4]">
+                        {Math.round(settings.playfieldSize * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={1.0}
+                      step={0.01}
+                      value={settings.playfieldSize}
+                      onChange={(e) => onUpdateSettings({ playfieldSize: Number(e.target.value) })}
+                      className="w-full accent-[#F4A9C4]"
+                    />
+                  </label>
+
+                  <label className="block space-y-1.5">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[#C8B8C1]">Cursor size</span>
+                      <span className="font-mono tabular-nums text-[#F4A9C4]">
+                        {settings.cursorSize.toFixed(2)}x
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.6}
+                      max={1.8}
+                      step={0.05}
+                      value={settings.cursorSize}
+                      onChange={(e) => onUpdateSettings({ cursorSize: Number(e.target.value) })}
+                      className="w-full accent-[#F4A9C4]"
+                    />
+                  </label>
+
+                  <label className="block space-y-1.5">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[#C8B8C1]">Trail length</span>
+                      <span className="font-mono tabular-nums text-[#F4A9C4]">
+                        {settings.cursorTrailLength}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={40}
+                      step={2}
+                      value={settings.cursorTrailLength}
+                      onChange={(e) => onUpdateSettings({ cursorTrailLength: Number(e.target.value) })}
+                      className="w-full accent-[#F4A9C4]"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                    <span>Long Trail (danser-go)</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.longTrailEnabled)}
+                      onChange={(e) => onUpdateSettings({ longTrailEnabled: e.target.checked })}
+                      className="w-4 h-4 accent-[#F4A9C4] rounded"
+                    />
+                  </label>
+
+                  {settings.longTrailEnabled && (
+                    <div className="space-y-2.5 pt-0.5">
+                      <label className="block space-y-1">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-[#8E7F88]">Long Trail length</span>
+                          <span className="font-mono tabular-nums text-[#F4A9C4]">
+                            {settings.longTrailLength ?? 2048}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={256}
+                          max={8192}
+                          step={256}
+                          value={settings.longTrailLength ?? 2048}
+                          onChange={(e) => onUpdateSettings({ longTrailLength: Number(e.target.value) })}
+                          className="w-full accent-[#F4A9C4]"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-[#8E7F88]">Long Trail density</span>
+                          <span className="font-mono tabular-nums text-[#F4A9C4]">
+                            {(settings.longTrailDensity ?? 1.0).toFixed(1)}x
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.2}
+                          max={3.0}
+                          step={0.1}
+                          value={settings.longTrailDensity ?? 1.0}
+                          onChange={(e) => onUpdateSettings({ longTrailDensity: Number(e.target.value) })}
+                          className="w-full accent-[#F4A9C4]"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+
+                {/* Essential gameplay toggles */}
+                <div className="pt-3 border-t border-[#241B21] space-y-1.5">
                   {(
                     [
-                      { key: 'showPlayfieldBorder', label: 'Playfield border', checked: settings.showPlayfieldBorder },
-                      { key: 'showSliderEndCircles', label: 'Slider ends', checked: settings.showSliderEndCircles },
-                      { key: 'showComboNumbers', label: 'Numbers on circles', checked: settings.showComboNumbers },
-                      { key: 'snakingSliders', label: 'Snaking sliders', checked: settings.snakingSliders },
-                      { key: 'showKeyOverlay', label: 'Keys K1 / K2', checked: settings.showKeyOverlay !== false },
+                      { key: 'showHitBursts', label: 'Hit judgments 300 / 100 / 50 / X', checked: settings.showHitBursts },
+                      { key: 'showFollowPoints', label: 'Follow points', checked: settings.showFollowPoints },
                     ] as Array<{ key: keyof RenderSettings; label: string; checked: boolean }>
                   ).map((item) => (
                     <label
                       key={item.key}
-                      className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer"
+                      className="flex items-center justify-between gap-3 py-1.5 text-xs text-[#FAF4F7] cursor-pointer"
                     >
                       <span>{item.label}</span>
                       <input
@@ -2349,294 +2123,953 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     </label>
                   ))}
                 </div>
-              )}
-            </div>
 
-            {/* Collapsible visual effects & autoplay */}
-            <div className="pt-3 border-t border-[#241B21]">
-              <button
-                type="button"
-                onClick={() => setShowVisualFx((v) => !v)}
-                className="w-full flex items-center justify-between py-1 text-xs text-[#9A8590] hover:text-[#FAF4F7] cursor-pointer"
-              >
-                <span>Effects and autoplay</span>
-                {showVisualFx ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-              </button>
-              {showVisualFx && (
-                <div className="mt-3 space-y-2.5">
+                {/* Collapsible secondary HUD & gameplay controls */}
+                <div className="pt-3 border-t border-[#241B21]">
+                  <button
+                    type="button"
+                    onClick={() => setShowExtraHud((v) => !v)}
+                    className="w-full flex items-center justify-between py-1 text-xs text-[#9A8590] hover:text-[#FAF4F7] cursor-pointer"
+                  >
+                    <span>Gameplay options</span>
+                    {showExtraHud ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </button>
+                  {showExtraHud && (
+                    <div className="mt-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs text-[#9A8590]">Circle size calc (CS)</span>
+                        <div className="flex items-center gap-0.5 bg-[#120E11] p-0.5 rounded-md">
+                          {[
+                            { id: 'droid' as const, label: 'osu!droid' },
+                            { id: 'standard' as const, label: 'osu!std' },
+                          ].map((mode) => (
+                            <button
+                              key={mode.id}
+                              type="button"
+                              onClick={() => onUpdateSettings({ circleSizeMode: mode.id })}
+                              className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
+                                settings.circleSizeMode === mode.id
+                                  ? 'bg-[#251C22] text-[#F4A9C4]'
+                                  : 'text-[#9A8590] hover:text-[#FAF4F7]'
+                              }`}
+                            >
+                              {mode.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs text-[#9A8590]">Spinner style</span>
+                        <div className="flex items-center gap-0.5 bg-[#120E11] p-0.5 rounded-md">
+                          {[
+                            { id: 'modern' as const, label: 'Modern' },
+                            { id: 'classic' as const, label: 'Classic' },
+                          ].map((sp) => (
+                            <button
+                              key={sp.id}
+                              type="button"
+                              onClick={() => onUpdateSettings({ spinnerStyle: sp.id })}
+                              className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
+                                (settings.spinnerStyle ?? 'modern') === sp.id
+                                  ? 'bg-[#251C22] text-[#F4A9C4]'
+                                  : 'text-[#9A8590] hover:text-[#FAF4F7]'
+                              }`}
+                            >
+                              {sp.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <label className="block space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span className="text-[#9A8590]">Playfield vertical position</span>
+                          <span className="font-mono tabular-nums text-[#F4A9C4]">
+                            {Math.round(settings.playfieldVerticalPos * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.0}
+                          max={1.0}
+                          step={0.02}
+                          value={settings.playfieldVerticalPos}
+                          onChange={(e) => onUpdateSettings({ playfieldVerticalPos: Number(e.target.value) })}
+                          className="w-full accent-[#F4A9C4]"
+                        />
+                      </label>
+
+                      {(
+                        [
+                          { key: 'showPlayfieldBorder', label: 'Playfield border', checked: settings.showPlayfieldBorder },
+                          { key: 'showSliderEndCircles', label: 'Slider ends', checked: settings.showSliderEndCircles },
+                          { key: 'showComboNumbers', label: 'Numbers on circles', checked: settings.showComboNumbers },
+                          { key: 'snakingSliders', label: 'Snaking sliders', checked: settings.snakingSliders },
+                          { key: 'showKeyOverlay', label: 'Keys K1 / K2', checked: settings.showKeyOverlay !== false },
+                        ] as Array<{ key: keyof RenderSettings; label: string; checked: boolean }>
+                      ).map((item) => (
+                        <label
+                          key={item.key}
+                          className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer"
+                        >
+                          <span>{item.label}</span>
+                          <input
+                            type="checkbox"
+                            checked={item.checked}
+                            onChange={(e) => onUpdateSettings({ [item.key]: e.target.checked })}
+                            className="w-4 h-4 accent-[#F4A9C4] rounded"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* -------- SUB-TAB 3: MODS -------- */}
+            {settingsSubTab === 'mods' && (
+              <div className="space-y-3">
+                {isReplayModsLocked && (
+                  <div className="rounded-md border border-[#F4A9C4]/35 bg-[#F4A9C4]/10 px-2.5 py-2 text-[11px] text-[#F4D9E4] space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-[#F4A9C4]">Replay mods</span>
+                      <span className="font-mono text-[#FAF4F7]">
+                        {activeMods.length > 0 ? activeMods.join(' + ') : 'NM'}
+                      </span>
+                    </div>
+                    <div className="text-[10px] leading-snug text-[#D6BAC7]">
+                      A replay always uses its own mods. You can only change mods in Autoplay mode.
+                    </div>
+                  </div>
+                )}
+
+                <div className={`space-y-3 ${isReplayModsLocked ? 'opacity-55 pointer-events-none select-none' : ''}`}>
+                  {MOD_GROUPS.map((grp) => (
+                    <div key={grp.title} className="space-y-1.5">
+                      <div className="text-[11px] text-[#8E7F88]">
+                        {grp.title}
+                      </div>
+                      <div className="grid grid-cols-5 gap-1.5">
+                        {grp.items.map((m) => {
+                          const active = activeMods.includes(m.key);
+                          const iconUrl = getModIconUrl(m.key);
+                          return (
+                            <button
+                              key={m.key}
+                              type="button"
+                              disabled={isReplayModsLocked}
+                              title={isReplayModsLocked ? `${m.title} (Autoplay only)` : m.title}
+                              aria-label={m.title}
+                              aria-pressed={active}
+                              onClick={() => toggleMod(m.key)}
+                              className={`h-10 rounded-md flex items-center justify-center transition-colors ${
+                                isReplayModsLocked ? 'cursor-not-allowed' : 'cursor-pointer'
+                              } ${
+                                active
+                                  ? 'bg-[#F4A9C4]/20 ring-1 ring-[#F4A9C4]'
+                                  : 'bg-[#120E11] hover:bg-[#1B151A] opacity-80 hover:opacity-100'
+                              }`}
+                            >
+                              {iconUrl ? (
+                                <img
+                                  src={iconUrl}
+                                  alt={m.label}
+                                  draggable={false}
+                                  className={`w-8 h-8 object-contain select-none ${
+                                    active ? '' : 'grayscale-[25%]'
+                                  }`}
+                                />
+                              ) : (
+                                <span
+                                  className={`font-mono text-[11px] font-bold ${
+                                    active ? 'text-[#F4A9C4]' : 'text-[#B6A3AD]'
+                                  }`}
+                                >
+                                  {m.label}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {activeMods.includes('RV6') && (
+                  <div className="flex items-center justify-between py-1.5 text-[12px] text-[#B6A3AD]">
+                    <span>Replay V6</span>
+                    {!isReplayModsLocked ? (
+                      <button
+                        type="button"
+                        onClick={() => toggleMod('RV6')}
+                        className="font-mono text-[#F4A9C4] hover:underline cursor-pointer"
+                      >
+                        RV6 ✕
+                      </button>
+                    ) : (
+                      <span className="font-mono text-[#9A8590]">from replay</span>
+                    )}
+                  </div>
+                )}
+
+                {!isReplayModsLocked && activeMods.some((m) => CONFIGURABLE_MODS.has(m)) && (
+                  <div className="pt-3 border-t border-[#241B21] space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowModOptions((v) => !v)}
+                        className="flex items-center gap-1.5 text-[12px] font-medium text-[#F4A9C4] cursor-pointer"
+                      >
+                        <span>Mod parameters</span>
+                        {showModOptions ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ modSettings: { ...DEFAULT_MOD_SETTINGS } })}
+                        className="text-[11px] text-[#8E7F88] hover:text-[#F4A9C4] cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    </div>
+                    {showModOptions && (
+                      <div className="space-y-3">
+                        {settings.mods.includes('CS') && (
+                          <div className="space-y-1.5">
+                            <div className="flex justify-between text-[11px]">
+                              <span className="text-[#B6A3AD]">Custom Speed (CS)</span>
+                              <span className="font-mono tabular-nums text-[#F4A9C4]">
+                                {(modCfg.customSpeed ?? 1.0).toFixed(2)}x
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              aria-label="Custom Speed rate"
+                              min={0.4}
+                              max={2.5}
+                              step={0.05}
+                              value={modCfg.customSpeed ?? 1.0}
+                              onChange={(e) => updateModSettings({ customSpeed: Number(e.target.value) })}
+                              className="w-full"
+                            />
+                            <div className="flex flex-wrap gap-1">
+                              {[0.75, 1.0, 1.1, 1.25, 1.5, 2.0].map((rate) => {
+                                const isCurrent = Math.abs((modCfg.customSpeed ?? 1.0) - rate) < 0.005;
+                                return (
+                                  <button
+                                    key={rate}
+                                    type="button"
+                                    onClick={() => updateModSettings({ customSpeed: rate })}
+                                    className={`px-1.5 py-0.5 rounded font-mono text-[10px] border transition-colors cursor-pointer ${
+                                      isCurrent
+                                        ? 'bg-[#26161E] border-[#F4A9C4]/50 text-[#F4A9C4]'
+                                        : 'bg-[#0A080A] border-[#241B21] text-[#9A8590] hover:text-[#FAF4F7]'
+                                    }`}
+                                  >
+                                    {rate.toFixed(rate % 0.25 === 0 && rate !== 1.25 && rate !== 0.75 ? 1 : 2)}x
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {settings.mods.includes('DA') && (
+                          <div className="space-y-2 pt-1 border-t border-[#181216]">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-[#B6A3AD]">Difficulty Adjust (DA)</span>
+                              <button
+                                type="button"
+                                onClick={() => updateModSettings({ daCS: null, daAR: null, daOD: null, daHP: null })}
+                                className="text-[10px] font-mono text-[#9A8590] hover:text-[#F4A9C4] cursor-pointer"
+                              >
+                                From beatmap
+                              </button>
+                            </div>
+                            {(
+                              [
+                                { field: 'daCS', label: 'CS', min: 0, max: 15, fallback: props.beatmap?.metadata.cs ?? 4 },
+                                { field: 'daAR', label: 'AR', min: 0, max: 12.5, fallback: props.beatmap?.metadata.ar ?? 9 },
+                                { field: 'daOD', label: 'OD', min: 0, max: 11, fallback: props.beatmap?.metadata.od ?? 8 },
+                                { field: 'daHP', label: 'HP', min: 0, max: 11, fallback: props.beatmap?.metadata.hp ?? 6 },
+                              ] as const
+                            ).map((stat) => {
+                              const val = modCfg[stat.field];
+                              const eff = val ?? stat.fallback;
+                              return (
+                                <div key={stat.field} className="space-y-0.5">
+                                  <div className="flex items-center justify-between text-[11px]">
+                                    <span className="font-mono text-[#B6A3AD]">DA {stat.label}</span>
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-mono tabular-nums text-[#F4A9C4]">
+                                        {val != null ? eff.toFixed(1) : `${eff.toFixed(1)} (auto)`}
+                                      </span>
+                                      {val != null && (
+                                        <button
+                                          type="button"
+                                          aria-label={`Reset DA ${stat.label}`}
+                                          onClick={() => updateModSettings({ [stat.field]: null })}
+                                          className="text-[10px] text-[#9A8590] hover:text-[#FAF4F7] cursor-pointer"
+                                        >
+                                          ✕
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <input
+                                    type="range"
+                                    aria-label={`Difficulty Adjust ${stat.label}`}
+                                    min={stat.min}
+                                    max={stat.max}
+                                    step={0.1}
+                                    value={eff}
+                                    onChange={(e) => updateModSettings({ [stat.field]: Number(e.target.value) })}
+                                    className="w-full"
+                                  />
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {settings.mods.includes('MR') && (
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#181216]">
+                            <span className="text-[11px] text-[#B6A3AD]">Mirror (axes)</span>
+                            <div className="flex items-center gap-0.5 bg-[#0A080A] p-0.5 rounded border border-[#241B21]">
+                              {(
+                                [
+                                  { id: 'horizontal', label: 'X' },
+                                  { id: 'vertical', label: 'Y' },
+                                  { id: 'both', label: 'X+Y' },
+                                ] as Array<{ id: MirrorMode; label: string }>
+                              ).map((ax) => (
+                                <button
+                                  key={ax.id}
+                                  type="button"
+                                  onClick={() => updateModSettings({ mirrorMode: ax.id })}
+                                  className={`px-2 py-0.5 rounded text-[11px] font-mono cursor-pointer ${
+                                    (modCfg.mirrorMode ?? 'horizontal') === ax.id
+                                      ? 'bg-[#26161E] text-[#F4A9C4]'
+                                      : 'text-[#9A8590] hover:text-[#FAF4F7]'
+                                  }`}
+                                >
+                                  {ax.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {settings.mods.includes('HD') && (
+                          <div className="space-y-1.5 pt-1 border-t border-[#181216]">
+                            <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
+                              <span>HD: fade approach circles only</span>
+                              <input
+                                type="checkbox"
+                                checked={Boolean(modCfg.hdOnlyFadeApproach)}
+                                onChange={(e) => updateModSettings({ hdOnlyFadeApproach: e.target.checked })}
+                                className="w-3.5 h-3.5 accent-[#F4A9C4] rounded"
+                              />
+                            </label>
+                            <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
+                              <span>HD: approach circle on first object</span>
+                              <input
+                                type="checkbox"
+                                checked={modCfg.showFirstApproachCircle !== false}
+                                onChange={(e) => updateModSettings({ showFirstApproachCircle: e.target.checked })}
+                                className="w-3.5 h-3.5 accent-[#F4A9C4] rounded"
+                              />
+                            </label>
+                          </div>
+                        )}
+
+                        {settings.mods.includes('FL') && (
+                          <div className="space-y-2 pt-1 border-t border-[#181216]">
+                            <label className="block space-y-0.5">
+                              <div className="flex justify-between text-[11px]">
+                                <span className="text-[#B6A3AD]">FL: follow delay</span>
+                                <span className="font-mono tabular-nums text-[#F4A9C4]">
+                                  {(modCfg.flFollowDelay ?? 0.12).toFixed(2)}s
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                aria-label="Flashlight follow delay"
+                                min={0}
+                                max={1.2}
+                                step={0.04}
+                                value={modCfg.flFollowDelay ?? 0.12}
+                                onChange={(e) => updateModSettings({ flFollowDelay: Number(e.target.value) })}
+                                className="w-full"
+                              />
+                            </label>
+                            <label className="block space-y-0.5">
+                              <div className="flex justify-between text-[11px]">
+                                <span className="text-[#B6A3AD]">FL: area size</span>
+                                <span className="font-mono tabular-nums text-[#F4A9C4]">
+                                  {(modCfg.flSizeMultiplier ?? 1.0).toFixed(2)}x
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                aria-label="Flashlight area size"
+                                min={0.5}
+                                max={2.0}
+                                step={0.05}
+                                value={modCfg.flSizeMultiplier ?? 1.0}
+                                onChange={(e) => updateModSettings({ flSizeMultiplier: Number(e.target.value) })}
+                                className="w-full"
+                              />
+                            </label>
+                            <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
+                              <span>FL: combo shrink (100/200)</span>
+                              <input
+                                type="checkbox"
+                                checked={modCfg.flComboBasedSize !== false}
+                                onChange={(e) => updateModSettings({ flComboBasedSize: e.target.checked })}
+                                className="w-3.5 h-3.5 accent-[#F4A9C4] rounded"
+                              />
+                            </label>
+                          </div>
+                        )}
+
+                        {settings.mods.includes('AD') && (
+                          <div className="space-y-2 pt-1 border-t border-[#181216]">
+                            <label className="block space-y-1">
+                              <span className="text-[11px] text-[#B6A3AD]">AD: animation style</span>
+                              <select
+                                aria-label="Approach Different animation style"
+                                value={modCfg.adStyle ?? 'Gravity'}
+                                onChange={(e) =>
+                                  updateModSettings({ adStyle: e.target.value as ApproachDifferentStyle })
+                                }
+                                className="w-full h-7 px-2 rounded bg-[#0A080A] border border-[#241B21] text-[11px] font-mono text-[#FAF4F7]"
+                              >
+                                {AD_STYLES.map((st) => (
+                                  <option key={st.value} value={st.value}>
+                                    {st.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="block space-y-0.5">
+                              <div className="flex justify-between text-[11px]">
+                                <span className="text-[#B6A3AD]">AD: initial scale</span>
+                                <span className="font-mono tabular-nums text-[#F4A9C4]">
+                                  {(modCfg.adScale ?? 3.0).toFixed(1)}x
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                aria-label="Approach Different initial scale"
+                                min={1.5}
+                                max={10.0}
+                                step={0.5}
+                                value={modCfg.adScale ?? 3.0}
+                                onChange={(e) => updateModSettings({ adScale: Number(e.target.value) })}
+                                className="w-full"
+                              />
+                            </label>
+                          </div>
+                        )}
+
+                        {settings.mods.includes('WU') && (
+                          <div className="space-y-1.5 pt-1 border-t border-[#181216]">
+                            <div className="flex justify-between text-[11px]">
+                              <span className="text-[#B6A3AD]">Wind Up (WU): speed</span>
+                              <span className="font-mono tabular-nums text-[#F4A9C4]">
+                                {(modCfg.wuInitialRate ?? 1.0).toFixed(2)}x → {(modCfg.wuFinalRate ?? 1.5).toFixed(2)}x
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <label className="block space-y-0.5">
+                                <span className="text-[10px] text-[#9A8590]">Start</span>
+                                <input
+                                  type="range"
+                                  aria-label="Wind Up start speed"
+                                  min={0.5}
+                                  max={2.0}
+                                  step={0.05}
+                                  value={modCfg.wuInitialRate ?? 1.0}
+                                  onChange={(e) => updateModSettings({ wuInitialRate: Number(e.target.value) })}
+                                  className="w-full"
+                                />
+                              </label>
+                              <label className="block space-y-0.5">
+                                <span className="text-[10px] text-[#9A8590]">End</span>
+                                <input
+                                  type="range"
+                                  aria-label="Wind Up end speed"
+                                  min={0.5}
+                                  max={2.0}
+                                  step={0.05}
+                                  value={modCfg.wuFinalRate ?? 1.5}
+                                  onChange={(e) => updateModSettings({ wuFinalRate: Number(e.target.value) })}
+                                  className="w-full"
+                                />
+                              </label>
+                            </div>
+                          </div>
+                        )}
+
+                        {settings.mods.includes('WD') && (
+                          <div className="space-y-1.5 pt-1 border-t border-[#181216]">
+                            <div className="flex justify-between text-[11px]">
+                              <span className="text-[#B6A3AD]">Wind Down (WD): speed</span>
+                              <span className="font-mono tabular-nums text-[#F4A9C4]">
+                                {(modCfg.wdInitialRate ?? 1.0).toFixed(2)}x → {(modCfg.wdFinalRate ?? 0.75).toFixed(2)}x
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <label className="block space-y-0.5">
+                                <span className="text-[10px] text-[#9A8590]">Start</span>
+                                <input
+                                  type="range"
+                                  aria-label="Wind Down start speed"
+                                  min={0.5}
+                                  max={2.0}
+                                  step={0.05}
+                                  value={modCfg.wdInitialRate ?? 1.0}
+                                  onChange={(e) => updateModSettings({ wdInitialRate: Number(e.target.value) })}
+                                  className="w-full"
+                                />
+                              </label>
+                              <label className="block space-y-0.5">
+                                <span className="text-[10px] text-[#9A8590]">End</span>
+                                <input
+                                  type="range"
+                                  aria-label="Wind Down end speed"
+                                  min={0.5}
+                                  max={2.0}
+                                  step={0.05}
+                                  value={modCfg.wdFinalRate ?? 0.75}
+                                  onChange={(e) => updateModSettings({ wdFinalRate: Number(e.target.value) })}
+                                  className="w-full"
+                                />
+                              </label>
+                            </div>
+                          </div>
+                        )}
+
+                        {settings.mods.includes('MU') && (
+                          <div className="space-y-1.5 pt-1 border-t border-[#181216]">
+                            <label className="block space-y-0.5">
+                              <div className="flex justify-between text-[11px]">
+                                <span className="text-[#B6A3AD]">Muted: full mute combo</span>
+                                <span className="font-mono tabular-nums text-[#F4A9C4]">
+                                  {modCfg.mutedComboCount ?? 100}x
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                aria-label="Muted combo threshold"
+                                min={10}
+                                max={500}
+                                step={10}
+                                value={modCfg.mutedComboCount ?? 100}
+                                onChange={(e) => updateModSettings({ mutedComboCount: Number(e.target.value) })}
+                                className="w-full"
+                              />
+                            </label>
+                            <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
+                              <span>MU: inverse (quiet at start)</span>
+                              <input
+                                type="checkbox"
+                                checked={Boolean(modCfg.mutedInverse)}
+                                onChange={(e) => updateModSettings({ mutedInverse: e.target.checked })}
+                                className="w-3.5 h-3.5 accent-[#F4A9C4] rounded"
+                              />
+                            </label>
+                            <label className="flex items-center justify-between gap-2 text-[11px] text-[#FAF4F7] cursor-pointer">
+                              <span>MU: mute hitsounds too</span>
+                              <input
+                                type="checkbox"
+                                checked={Boolean(modCfg.mutedAffectsHitSounds)}
+                                onChange={(e) => updateModSettings({ mutedAffectsHitSounds: e.target.checked })}
+                                className="w-3.5 h-3.5 accent-[#F4A9C4] rounded"
+                              />
+                            </label>
+                          </div>
+                        )}
+
+                        {settings.mods.includes('RN') && (
+                          <div className="space-y-1.5 pt-1 border-t border-[#181216]">
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <span className="text-[#B6A3AD]">Random: Seed</span>
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  aria-label="Random generator seed"
+                                  value={modCfg.randomSeed ?? 1337}
+                                  onChange={(e) =>
+                                    updateModSettings({ randomSeed: Math.trunc(Number(e.target.value) || 0) })
+                                  }
+                                  className="w-20 h-6 px-2 rounded bg-[#0A080A] border border-[#241B21] font-mono text-[11px] text-[#FAF4F7]"
+                                />
+                                <button
+                                  type="button"
+                                  title="Random seed"
+                                  aria-label="Generate random seed"
+                                  onClick={() =>
+                                    updateModSettings({ randomSeed: Math.floor(Math.random() * 999999) + 1 })
+                                  }
+                                  className="h-6 w-6 flex items-center justify-center rounded bg-[#0A080A] border border-[#241B21] text-[#B6A3AD] hover:text-[#F4A9C4] hover:border-[#362731] cursor-pointer"
+                                >
+                                  <RefreshCw className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                            <label className="block space-y-0.5">
+                              <div className="flex justify-between text-[11px]">
+                                <span className="text-[#B6A3AD]">RN: angle sharpness</span>
+                                <span className="font-mono tabular-nums text-[#F4A9C4]">
+                                  {(modCfg.randomAngleSharpness ?? 7).toFixed(1)}
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                aria-label="Random angle sharpness"
+                                min={1}
+                                max={10}
+                                step={0.5}
+                                value={modCfg.randomAngleSharpness ?? 7}
+                                onChange={(e) => updateModSettings({ randomAngleSharpness: Number(e.target.value) })}
+                                className="w-full"
+                              />
+                            </label>
+                          </div>
+                        )}
+
+                        {settings.mods.includes('BR') && (
+                          <div className="space-y-2 pt-1 border-t border-[#181216]">
+                            <label className="block space-y-0.5">
+                              <div className="flex justify-between text-[11px]">
+                                <span className="text-[#B6A3AD]">Barrel Roll: speed</span>
+                                <span className="font-mono tabular-nums text-[#F4A9C4]">
+                                  {(modCfg.brSpinSpeed ?? 0.5).toFixed(2)} rpm
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                aria-label="Barrel Roll spin speed"
+                                min={0.02}
+                                max={12.0}
+                                step={0.02}
+                                value={modCfg.brSpinSpeed ?? 0.5}
+                                onChange={(e) => updateModSettings({ brSpinSpeed: Number(e.target.value) })}
+                                className="w-full"
+                              />
+                            </label>
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <span className="text-[#B6A3AD]">BR: direction</span>
+                              <div className="flex items-center gap-0.5 bg-[#0A080A] p-0.5 rounded border border-[#241B21]">
+                                {(
+                                  [
+                                    { id: 'cw', label: 'CW' },
+                                    { id: 'ccw', label: 'CCW' },
+                                  ] as const
+                                ).map((dir) => (
+                                  <button
+                                    key={dir.id}
+                                    type="button"
+                                    onClick={() => updateModSettings({ brDirection: dir.id })}
+                                    className={`px-2 py-0.5 rounded text-[11px] font-mono cursor-pointer ${
+                                      (modCfg.brDirection ?? 'cw') === dir.id
+                                        ? 'bg-[#26161E] text-[#F4A9C4]'
+                                        : 'text-[#9A8590] hover:text-[#FAF4F7]'
+                                    }`}
+                                  >
+                                    {dir.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* -------- SUB-TAB 4: EFFECTS & AUTOPLAY -------- */}
+            {settingsSubTab === 'effects' && (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-[#9A8590]">Break screen</span>
+                  <div className="flex items-center gap-0.5 bg-[#120E11] p-0.5 rounded-md">
+                    {[
+                      { id: 'lazer' as const, label: 'lazer' },
+                      { id: 'classic' as const, label: 'Classic' },
+                    ].map((br) => (
+                      <button
+                        key={br.id}
+                        type="button"
+                        onClick={() => onUpdateSettings({ breakOverlayStyle: br.id })}
+                        className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
+                          (settings.breakOverlayStyle ?? 'lazer') === br.id
+                            ? 'bg-[#251C22] text-[#F4A9C4]'
+                            : 'text-[#9A8590] hover:text-[#FAF4F7]'
+                        }`}
+                      >
+                        {br.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-[#9A8590]">Autoplay path</span>
+                  <select
+                    value={settings.autoPlayStyle ?? 'spline'}
+                    onChange={(e) => onUpdateSettings({ autoPlayStyle: e.target.value as AutoPlayStyle })}
+                    className="w-full h-8 px-2.5 rounded-md bg-[#120E11] text-xs font-mono text-[#FAF4F7] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#F4A9C4]"
+                  >
+                    <option value="spline">Spline (default)</option>
+                    <option value="flower">Flower (AngleOffset)</option>
+                    <option value="momentum">Momentum</option>
+                    <option value="bezier">Bezier</option>
+                    <option value="circular">Circular (HalfCircle)</option>
+                    <option value="linear">Linear</option>
+                    <option value="axis">Axis</option>
+                    <option value="aggressive">Aggressive</option>
+                    <option value="exgon">ExGon</option>
+                    <option value="pippi">Pippi</option>
+                  </select>
+                </label>
+
+                <div className="space-y-2 rounded-md bg-[#0A080A] border border-[#241B21] p-2.5">
+                  <div className="text-[11px] font-medium text-[#FAF4F7]">danser-go movers</div>
+
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-[#9A8590]">Break screen</span>
+                    <span className="text-[11px] text-[#9A8590]">Sliders (SliderDance)</span>
                     <div className="flex items-center gap-0.5 bg-[#120E11] p-0.5 rounded-md">
                       {[
-                        { id: 'lazer' as const, label: 'lazer' },
-                        { id: 'classic' as const, label: 'Classic' },
-                      ].map((br) => (
+                        { id: 'off' as const, label: 'Off' },
+                        { id: 'on' as const, label: 'On' },
+                        { id: 'random' as const, label: 'Rand.' },
+                      ].map((sd) => (
                         <button
-                          key={br.id}
+                          key={sd.id}
                           type="button"
-                          onClick={() => onUpdateSettings({ breakOverlayStyle: br.id })}
-                          className={`px-2 py-1 rounded text-[11px] font-mono transition-colors cursor-pointer ${
-                            (settings.breakOverlayStyle ?? 'lazer') === br.id
+                          onClick={() => onUpdateSettings({ autoSliderDance: sd.id as SliderDanceMode })}
+                          className={`px-2 py-1 rounded text-[11px] transition-colors cursor-pointer ${
+                            (settings.autoSliderDance ?? 'off') === sd.id
                               ? 'bg-[#251C22] text-[#F4A9C4]'
                               : 'text-[#9A8590] hover:text-[#FAF4F7]'
                           }`}
                         >
-                          {br.label}
+                          {sd.label}
                         </button>
                       ))}
                     </div>
                   </div>
 
                   <label className="block space-y-1">
-                    <span className="text-[11px] text-[#9A8590]">Autoplay path</span>
+                    <span className="text-[11px] text-[#9A8590]">Spinner auto</span>
                     <select
-                      value={settings.autoPlayStyle ?? 'spline'}
-                      onChange={(e) => onUpdateSettings({ autoPlayStyle: e.target.value as AutoPlayStyle })}
+                      value={settings.autoSpinnerMover ?? 'circle'}
+                      onChange={(e) => onUpdateSettings({ autoSpinnerMover: e.target.value as SpinnerMoverStyle })}
                       className="w-full h-8 px-2.5 rounded-md bg-[#120E11] text-xs font-mono text-[#FAF4F7] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#F4A9C4]"
                     >
-                      <option value="spline">Spline (default)</option>
-                      <option value="flower">Flower (AngleOffset)</option>
-                      <option value="momentum">Momentum</option>
-                      <option value="bezier">Bezier</option>
-                      <option value="circular">Circular (HalfCircle)</option>
-                      <option value="linear">Linear</option>
-                      <option value="axis">Axis</option>
-                      <option value="aggressive">Aggressive</option>
-                      <option value="exgon">ExGon</option>
-                      <option value="pippi">Pippi</option>
+                      <option value="circle">Circle</option>
+                      <option value="heart">Heart</option>
+                      <option value="triangle">Triangle</option>
+                      <option value="square">Square</option>
+                      <option value="cube">Cube (3D)</option>
                     </select>
                   </label>
 
-                  <div className="space-y-2 rounded-md bg-[#0A080A] border border-[#241B21] p-2.5">
-                    <div className="text-[11px] font-medium text-[#FAF4F7]">danser-go movers</div>
-
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-[#9A8590]">Sliders (SliderDance)</span>
-                      <div className="flex items-center gap-0.5 bg-[#120E11] p-0.5 rounded-md">
-                        {[
-                          { id: 'off' as const, label: 'Off' },
-                          { id: 'on' as const, label: 'On' },
-                          { id: 'random' as const, label: 'Rand.' },
-                        ].map((sd) => (
-                          <button
-                            key={sd.id}
-                            type="button"
-                            onClick={() => onUpdateSettings({ autoSliderDance: sd.id as SliderDanceMode })}
-                            className={`px-2 py-1 rounded text-[11px] transition-colors cursor-pointer ${
-                              (settings.autoSliderDance ?? 'off') === sd.id
-                                ? 'bg-[#251C22] text-[#F4A9C4]'
-                                : 'text-[#9A8590] hover:text-[#FAF4F7]'
-                            }`}
-                          >
-                            {sd.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <label className="block space-y-1">
-                      <span className="text-[11px] text-[#9A8590]">Spinner auto</span>
-                      <select
-                        value={settings.autoSpinnerMover ?? 'circle'}
-                        onChange={(e) => onUpdateSettings({ autoSpinnerMover: e.target.value as SpinnerMoverStyle })}
-                        className="w-full h-8 px-2.5 rounded-md bg-[#120E11] text-xs font-mono text-[#FAF4F7] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#F4A9C4]"
-                      >
-                        <option value="circle">Circle</option>
-                        <option value="heart">Heart</option>
-                        <option value="triangle">Triangle</option>
-                        <option value="square">Square</option>
-                        <option value="cube">Cube (3D)</option>
-                      </select>
-                    </label>
-
-                    <label className="block space-y-1">
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-[#8E7F88]">Spinner radius</span>
-                        <span className="font-mono tabular-nums text-[#F4A9C4]">{settings.autoSpinnerRadius ?? 100} px</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={30}
-                        max={175}
-                        step={5}
-                        value={settings.autoSpinnerRadius ?? 100}
-                        onChange={(e) => onUpdateSettings({ autoSpinnerRadius: Number(e.target.value) })}
-                        className="w-full accent-[#F4A9C4]"
-                      />
-                    </label>
-
-                    <label className="block space-y-1">
-                      <span className="text-[11px] text-[#9A8590]">Breaks (break time)</span>
-                      <select
-                        value={settings.autoBreakStyle ?? 'center'}
-                        onChange={(e) => onUpdateSettings({ autoBreakStyle: e.target.value as BreakMovementStyle })}
-                        className="w-full h-8 px-2.5 rounded-md bg-[#120E11] text-xs font-mono text-[#FAF4F7] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#F4A9C4]"
-                      >
-                        <option value="center">Center + smooth preempt</option>
-                        <option value="idle">Orbit in center (figure-8)</option>
-                        <option value="wait">Wait in place (waitForPreempt)</option>
-                        <option value="mover">Follow the mover path</option>
-                      </select>
-                    </label>
-
-                    <label className="flex items-center justify-between gap-3 py-0.5 text-[11px] text-[#C8B8C1] cursor-pointer">
-                      <span>2B layering (Solve2B)</span>
-                      <input
-                        type="checkbox"
-                        checked={settings.resolve2BObjects !== false}
-                        onChange={(e) => onUpdateSettings({ resolve2BObjects: e.target.checked })}
-                        className="w-4 h-4 accent-[#F4A9C4] rounded"
-                      />
-                    </label>
-
-                    {(settings.autoPlayStyle ?? 'spline') === 'linear' && (
-                      <label className="flex items-center justify-between gap-3 py-0.5 text-[11px] text-[#C8B8C1] cursor-pointer">
-                        <span>Linear: 60Hz sliders (choppy)</span>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(settings.linearChoppyLongObjects)}
-                          onChange={(e) => onUpdateSettings({ linearChoppyLongObjects: e.target.checked })}
-                          className="w-4 h-4 accent-[#F4A9C4] rounded"
-                        />
-                      </label>
-                    )}
-                  </div>
-
                   <label className="block space-y-1">
-                    <div className="flex justify-between text-xs">
-                      <span className="text-[#9A8590]">Kaleidoscope</span>
-                      <span className="font-mono tabular-nums text-[#F4A9C4]">
-                        {(settings.mandalaMirrors ?? 0) >= 2 ? `${settings.mandalaMirrors}x` : 'Off'}
-                      </span>
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-[#8E7F88]">Spinner radius</span>
+                      <span className="font-mono tabular-nums text-[#F4A9C4]">{settings.autoSpinnerRadius ?? 100} px</span>
                     </div>
                     <input
                       type="range"
-                      min={0}
-                      max={8}
-                      step={1}
-                      value={settings.mandalaMirrors ?? 0}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        onUpdateSettings({ mandalaMirrors: v === 1 ? 2 : v });
-                      }}
+                      min={30}
+                      max={175}
+                      step={5}
+                      value={settings.autoSpinnerRadius ?? 100}
+                      onChange={(e) => onUpdateSettings({ autoSpinnerRadius: Number(e.target.value) })}
                       className="w-full accent-[#F4A9C4]"
                     />
                   </label>
 
-                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Background blur</span>
-                    <input type="checkbox" checked={Boolean(settings.backgroundBlur)} onChange={(e) => onUpdateSettings({ backgroundBlur: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[#9A8590]">Breaks (break time)</span>
+                    <select
+                      value={settings.autoBreakStyle ?? 'center'}
+                      onChange={(e) => onUpdateSettings({ autoBreakStyle: e.target.value as BreakMovementStyle })}
+                      className="w-full h-8 px-2.5 rounded-md bg-[#120E11] text-xs font-mono text-[#FAF4F7] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#F4A9C4]"
+                    >
+                      <option value="center">Center + smooth preempt</option>
+                      <option value="idle">Orbit in center (figure-8)</option>
+                      <option value="wait">Wait in place (waitForPreempt)</option>
+                      <option value="mover">Follow the mover path</option>
+                    </select>
                   </label>
 
-                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Background parallax</span>
-                    <input type="checkbox" checked={settings.parallaxEnabled !== false} onChange={(e) => onUpdateSettings({ parallaxEnabled: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                  <label className="flex items-center justify-between gap-3 py-0.5 text-[11px] text-[#C8B8C1] cursor-pointer">
+                    <span>2B layering (Solve2B)</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.resolve2BObjects !== false}
+                      onChange={(e) => onUpdateSettings({ resolve2BObjects: e.target.checked })}
+                      className="w-4 h-4 accent-[#F4A9C4] rounded"
+                    />
                   </label>
 
-                  {settings.parallaxEnabled !== false && (
-                    <label className="block space-y-1">
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-[#8E7F88]">Parallax strength</span>
-                        <span className="font-mono tabular-nums text-[#F4A9C4]">{Math.round((settings.parallaxStrength ?? 0.35) * 100)}%</span>
-                      </div>
-                      <input type="range" min={0.05} max={1.0} step={0.05} value={settings.parallaxStrength ?? 0.35} onChange={(e) => onUpdateSettings({ parallaxStrength: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
+                  {(settings.autoPlayStyle ?? 'spline') === 'linear' && (
+                    <label className="flex items-center justify-between gap-3 py-0.5 text-[11px] text-[#C8B8C1] cursor-pointer">
+                      <span>Linear: 60Hz sliders (choppy)</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(settings.linearChoppyLongObjects)}
+                        onChange={(e) => onUpdateSettings({ linearChoppyLongObjects: e.target.checked })}
+                        className="w-4 h-4 accent-[#F4A9C4] rounded"
+                      />
                     </label>
                   )}
-
-                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Background triangles</span>
-                    <input type="checkbox" checked={settings.trianglesEnabled !== false} onChange={(e) => onUpdateSettings({ trianglesEnabled: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
-                  </label>
-
-                  {settings.trianglesEnabled !== false && (
-                    <div className="space-y-2">
-                      <label className="block space-y-1">
-                        <div className="flex justify-between text-[11px]">
-                          <span className="text-[#8E7F88]">Density</span>
-                          <span className="font-mono tabular-nums text-[#F4A9C4]">{(settings.triangleDensity ?? 1.0).toFixed(1)}x</span>
-                        </div>
-                        <input type="range" min={0.3} max={2.5} step={0.1} value={settings.triangleDensity ?? 1.0} onChange={(e) => onUpdateSettings({ triangleDensity: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
-                      </label>
-                      <label className="block space-y-1">
-                        <div className="flex justify-between text-[11px]">
-                          <span className="text-[#8E7F88]">Size</span>
-                          <span className="font-mono tabular-nums text-[#F4A9C4]">{(settings.triangleScale ?? 1.0).toFixed(1)}x</span>
-                        </div>
-                        <input type="range" min={0.4} max={2.2} step={0.1} value={settings.triangleScale ?? 1.0} onChange={(e) => onUpdateSettings({ triangleScale: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
-                      </label>
-                      <label className="block space-y-1">
-                        <div className="flex justify-between text-[11px]">
-                          <span className="text-[#8E7F88]">Speed</span>
-                          <span className="font-mono tabular-nums text-[#F4A9C4]">{(settings.triangleSpeed ?? 1.0).toFixed(1)}x</span>
-                        </div>
-                        <input type="range" min={0.3} max={2.5} step={0.1} value={settings.triangleSpeed ?? 1.0} onChange={(e) => onUpdateSettings({ triangleSpeed: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
-                      </label>
-                    </div>
-                  )}
-
-                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Kiai flash</span>
-                    <input type="checkbox" checked={settings.kiaiFlash !== false} onChange={(e) => onUpdateSettings({ kiaiFlash: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
-                  </label>
-
-                  {settings.kiaiFlash !== false && (
-                    <label className="block space-y-1">
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-[#8E7F88]">Kiai brightness</span>
-                        <span className="font-mono tabular-nums text-[#F4A9C4]">{Math.round((settings.kiaiFlashBrightness ?? 0.2) * 100)}%</span>
-                      </div>
-                      <input type="range" min={0.05} max={0.6} step={0.05} value={settings.kiaiFlashBrightness ?? 0.2} onChange={(e) => onUpdateSettings({ kiaiFlashBrightness: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
-                    </label>
-                  )}
-
-                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Kiai sparks</span>
-                    <input type="checkbox" checked={settings.kiaiParticles !== false} onChange={(e) => onUpdateSettings({ kiaiParticles: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
-                  </label>
-
-                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Hit circle pulse</span>
-                    <input type="checkbox" checked={settings.hitCirclePulse !== false} onChange={(e) => onUpdateSettings({ hitCirclePulse: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
-                  </label>
-
-                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Glow (Bloom)</span>
-                    <input type="checkbox" checked={Boolean(settings.shaderEffects)} onChange={(e) => onUpdateSettings({ shaderEffects: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
-                  </label>
-
-                  {settings.shaderEffects && (
-                    <label className="block space-y-1">
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-[#8E7F88]">Bloom strength</span>
-                        <span className="font-mono tabular-nums text-[#F4A9C4]">{Math.round((settings.bloomIntensity ?? 0.08) * 100)}%</span>
-                      </div>
-                      <input type="range" min={0.02} max={0.25} step={0.01} value={settings.bloomIntensity ?? 0.08} onChange={(e) => onUpdateSettings({ bloomIntensity: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
-                    </label>
-                  )}
-
-                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Cursor squash stretch</span>
-                    <input type="checkbox" checked={settings.cursorSquashStretch !== false} onChange={(e) => onUpdateSettings({ cursorSquashStretch: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
-                  </label>
-
-                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Cursor blur trail</span>
-                    <input type="checkbox" checked={Boolean(settings.cursorDirectionalBlur)} onChange={(e) => onUpdateSettings({ cursorDirectionalBlur: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
-                  </label>
-
-                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Click ripple</span>
-                    <input type="checkbox" checked={Boolean(settings.cursorRipple)} onChange={(e) => onUpdateSettings({ cursorRipple: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
-                  </label>
-
-                  <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
-                    <span>Auto cursor size from CS</span>
-                    <input type="checkbox" checked={Boolean(settings.automaticCursorSizing)} onChange={(e) => onUpdateSettings({ automaticCursorSizing: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
-                  </label>
                 </div>
-              )}
-            </div>
-          </>
+
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-[#9A8590]">Kaleidoscope</span>
+                    <span className="font-mono tabular-nums text-[#F4A9C4]">
+                      {(settings.mandalaMirrors ?? 0) >= 2 ? `${settings.mandalaMirrors}x` : 'Off'}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={8}
+                    step={1}
+                    value={settings.mandalaMirrors ?? 0}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      onUpdateSettings({ mandalaMirrors: v === 1 ? 2 : v });
+                    }}
+                    className="w-full accent-[#F4A9C4]"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                  <span>Background blur</span>
+                  <input type="checkbox" checked={Boolean(settings.backgroundBlur)} onChange={(e) => onUpdateSettings({ backgroundBlur: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                  <span>Background parallax</span>
+                  <input type="checkbox" checked={settings.parallaxEnabled !== false} onChange={(e) => onUpdateSettings({ parallaxEnabled: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                </label>
+
+                {settings.parallaxEnabled !== false && (
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-[#8E7F88]">Parallax strength</span>
+                      <span className="font-mono tabular-nums text-[#F4A9C4]">{Math.round((settings.parallaxStrength ?? 0.35) * 100)}%</span>
+                    </div>
+                    <input type="range" min={0.05} max={1.0} step={0.05} value={settings.parallaxStrength ?? 0.35} onChange={(e) => onUpdateSettings({ parallaxStrength: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
+                  </label>
+                )}
+
+                <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                  <span>Background triangles</span>
+                  <input type="checkbox" checked={settings.trianglesEnabled !== false} onChange={(e) => onUpdateSettings({ trianglesEnabled: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                </label>
+
+                {settings.trianglesEnabled !== false && (
+                  <div className="space-y-2">
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-[#8E7F88]">Density</span>
+                        <span className="font-mono tabular-nums text-[#F4A9C4]">{(settings.triangleDensity ?? 1.0).toFixed(1)}x</span>
+                      </div>
+                      <input type="range" min={0.3} max={2.5} step={0.1} value={settings.triangleDensity ?? 1.0} onChange={(e) => onUpdateSettings({ triangleDensity: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
+                    </label>
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-[#8E7F88]">Size</span>
+                        <span className="font-mono tabular-nums text-[#F4A9C4]">{(settings.triangleScale ?? 1.0).toFixed(1)}x</span>
+                      </div>
+                      <input type="range" min={0.4} max={2.2} step={0.1} value={settings.triangleScale ?? 1.0} onChange={(e) => onUpdateSettings({ triangleScale: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
+                    </label>
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-[#8E7F88]">Speed</span>
+                        <span className="font-mono tabular-nums text-[#F4A9C4]">{(settings.triangleSpeed ?? 1.0).toFixed(1)}x</span>
+                      </div>
+                      <input type="range" min={0.3} max={2.5} step={0.1} value={settings.triangleSpeed ?? 1.0} onChange={(e) => onUpdateSettings({ triangleSpeed: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
+                    </label>
+                  </div>
+                )}
+
+                <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                  <span>Kiai flash</span>
+                  <input type="checkbox" checked={settings.kiaiFlash !== false} onChange={(e) => onUpdateSettings({ kiaiFlash: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                </label>
+
+                {settings.kiaiFlash !== false && (
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-[#8E7F88]">Kiai brightness</span>
+                      <span className="font-mono tabular-nums text-[#F4A9C4]">{Math.round((settings.kiaiFlashBrightness ?? 0.2) * 100)}%</span>
+                    </div>
+                    <input type="range" min={0.05} max={0.6} step={0.05} value={settings.kiaiFlashBrightness ?? 0.2} onChange={(e) => onUpdateSettings({ kiaiFlashBrightness: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
+                  </label>
+                )}
+
+                <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                  <span>Kiai sparks</span>
+                  <input type="checkbox" checked={settings.kiaiParticles !== false} onChange={(e) => onUpdateSettings({ kiaiParticles: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                  <span>Hit circle pulse</span>
+                  <input type="checkbox" checked={settings.hitCirclePulse !== false} onChange={(e) => onUpdateSettings({ hitCirclePulse: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                  <span>Glow (Bloom)</span>
+                  <input type="checkbox" checked={Boolean(settings.shaderEffects)} onChange={(e) => onUpdateSettings({ shaderEffects: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                </label>
+
+                {settings.shaderEffects && (
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-[#8E7F88]">Bloom strength</span>
+                      <span className="font-mono tabular-nums text-[#F4A9C4]">{Math.round((settings.bloomIntensity ?? 0.08) * 100)}%</span>
+                    </div>
+                    <input type="range" min={0.02} max={0.25} step={0.01} value={settings.bloomIntensity ?? 0.08} onChange={(e) => onUpdateSettings({ bloomIntensity: Number(e.target.value) })} className="w-full accent-[#F4A9C4]" />
+                  </label>
+                )}
+
+                <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                  <span>Cursor squash stretch</span>
+                  <input type="checkbox" checked={settings.cursorSquashStretch !== false} onChange={(e) => onUpdateSettings({ cursorSquashStretch: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                  <span>Cursor blur trail</span>
+                  <input type="checkbox" checked={Boolean(settings.cursorDirectionalBlur)} onChange={(e) => onUpdateSettings({ cursorDirectionalBlur: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                  <span>Click ripple</span>
+                  <input type="checkbox" checked={Boolean(settings.cursorRipple)} onChange={(e) => onUpdateSettings({ cursorRipple: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 py-1 text-xs text-[#C8B8C1] cursor-pointer">
+                  <span>Auto cursor size from CS</span>
+                  <input type="checkbox" checked={Boolean(settings.automaticCursorSizing)} onChange={(e) => onUpdateSettings({ automaticCursorSizing: e.target.checked })} className="w-4 h-4 accent-[#F4A9C4] rounded" />
+                </label>
+              </div>
+            )}
+          </div>
         )}
 
         {/* ================= EXPORT TAB ================= */}
@@ -2916,47 +3349,7 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 })()}
               </label>
 
-              <div className="space-y-1.5 pt-1">
-                <label className="flex items-center justify-between gap-2 text-xs text-[#FAF4F7] cursor-pointer py-1">
-                  <span>Skip long empty intro</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.skipIntro !== false}
-                    onChange={(e) => onUpdateSettings({ skipIntro: e.target.checked })}
-                    className="w-4 h-4 accent-[#F4A9C4]"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between gap-2 text-xs text-[#FAF4F7] cursor-pointer py-1">
-                  <span>Fade in/out to black</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.fadeInOut !== false}
-                    onChange={(e) => onUpdateSettings({ fadeInOut: e.target.checked })}
-                    className="w-4 h-4 accent-[#F4A9C4]"
-                  />
-                </label>
-
-<label className="flex items-center justify-between gap-2 text-xs text-[#FAF4F7] cursor-pointer py-1">
-                  <span>Intro with beatmap info (2.8s)</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.includeIntro}
-                    onChange={(e) => onUpdateSettings({ includeIntro: e.target.checked })}
-                    className="w-4 h-4 accent-[#F4A9C4]"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between gap-2 text-xs text-[#FAF4F7] cursor-pointer py-1">
-                  <span>Outro with results (4.2s)</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.includeOutro}
-                    onChange={(e) => onUpdateSettings({ includeOutro: e.target.checked })}
-                    className="w-4 h-4 accent-[#F4A9C4]"
-                  />
-                </label>
-
+              <div className="space-y-2 pt-1">
                 <label className="flex items-center justify-between gap-2 text-xs text-[#FAF4F7] cursor-pointer py-1">
                   <span>Include music and hitsounds</span>
                   <input
@@ -2968,6 +3361,22 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     className="w-4 h-4 accent-[#F4A9C4]"
                   />
                 </label>
+
+                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#000000] border border-[#241B21] text-[11px]">
+                  <span className="text-[#9A8590] truncate">
+                    Cover: {settings.includeThumbnail ? resolveThumbnailStyle(settings) : 'off'} · Intro: {settings.includeIntro ? resolveIntroStyle(settings) : 'off'} · Outro: {settings.includeOutro ? resolveOutroStyle(settings) : 'off'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsSubTab('start');
+                      props.onOpenTab?.('settings');
+                    }}
+                    className="shrink-0 font-medium text-[#F4A9C4] hover:underline cursor-pointer"
+                  >
+                    Configure
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -3110,8 +3519,20 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   if (typeof modCfg.brSpinSpeed === 'number') p.set('brSpinSpeed', String(modCfg.brSpinSpeed));
                   if (modCfg.brDirection) p.set('brDirection', modCfg.brDirection);
                 }
+                const activeThumbStyle = resolveThumbnailStyle(settings);
+                const activeIntroStyle = resolveIntroStyle(settings);
+                const activeOutroStyle = resolveOutroStyle(settings);
+                if (settings.includeThumbnail) {
+                  p.set('thumbnail', '1');
+                  if ((settings.thumbnailDurationMs ?? 2000) !== 2000) {
+                    p.set('thumbnailMs', String(getThumbnailDurationMs(settings)));
+                  }
+                }
+                if (activeThumbStyle !== 'osu-thumb-reference') p.set('thumbnailStyle', activeThumbStyle);
                 if (settings.includeIntro) p.set('intro', '1');
+                if (activeIntroStyle !== 'osudroid') p.set('introStyle', activeIntroStyle);
                 if (settings.includeOutro) p.set('outro', '1');
+                if (activeOutroStyle !== 'osudroid') p.set('outroStyle', activeOutroStyle);
                 if (settings.skipIntro === false) p.set('skipIntro', '0');
                 if (settings.fadeInOut === false) p.set('fadeInOut', '0');
                 if (settings.exportIncludeAudio === false) p.set('includeAudio', '0');
@@ -3195,8 +3616,16 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   circleSizeMode: settings.circleSizeMode,
                   spinnerStyle: settings.spinnerStyle,
                   breakOverlayStyle: settings.breakOverlayStyle ?? 'lazer',
+                  includeThumbnail: Boolean(settings.includeThumbnail),
+                  thumbnailStyle: activeThumbStyle,
+                  thumbnailDurationMs: getThumbnailDurationMs({
+                    includeThumbnail: true,
+                    thumbnailDurationMs: settings.thumbnailDurationMs,
+                  }),
                   includeIntro: settings.includeIntro,
+                  introStyle: activeIntroStyle,
                   includeOutro: settings.includeOutro,
+                  outroStyle: activeOutroStyle,
                   skipIntro: settings.skipIntro !== false,
                   fadeInOut: settings.fadeInOut !== false,
                   showPlayfieldBorder: settings.showPlayfieldBorder,
@@ -3412,15 +3841,15 @@ POST ${origin}/api/bot/upload
      Headers: X-Filename: replay.odr  (or Authorization: Bearer $BOT_API_TOKEN)
      -> { "token": "uuid", "kind": "replay|map|skin" }
 
-                # 4. Create render job with the full renderConfig (JSON tab / osudroid-render-settings.json)
+# 4. Create render job with the full renderConfig (JSON tab / osudroid-render-settings.json)
 POST ${origin}/api/bot/prepare
      Body: { "scoreId" | "replayToken", "mapToken", "skinToken", "renderConfig": { ... } }
      -> { "jobId", "statusPath", "videoPath", "renderUrl" }
 
-                # 5. Open renderUrl in Playwright, track progress and fetch the finished video
-                GET    ${origin}/api/bot/job/:jobId        # progress, etaSec, config, resultAvailable
-                GET    ${origin}/api/bot/job/:jobId/video  # finished MP4 / WebM
-                DELETE ${origin}/api/bot/job/:jobId        # free memory after download`;
+# 5. Open renderUrl in Playwright, track progress and fetch the finished video
+GET    ${origin}/api/bot/job/:jobId        # progress, etaSec, config, resultAvailable
+GET    ${origin}/api/bot/job/:jobId/video  # finished MP4 / WebM
+DELETE ${origin}/api/bot/job/:jobId        # free memory after download`;
 
                 const activeSnippet =
                   botFramework === 'telegram'

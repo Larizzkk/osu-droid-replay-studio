@@ -24,6 +24,8 @@ import {
 } from './engine/osuParser';
 import { OsuReplayRenderer, getRenderTimeline, resolveEffectiveRenderSettings } from './engine/renderer';
 import { getHudPresetPatch, isValidHudPreset } from './engine/hudPresets';
+import { isValidIntroStyle, isValidOutroStyle } from './engine/introOutroPresets';
+import { isValidThumbnailStyle } from './engine/playThumbnailPresets';
 import {
   extractReplayMapHints,
   parseOdrReplay,
@@ -115,8 +117,13 @@ const DEFAULT_SETTINGS: RenderSettings = {
   spinnerStyle: 'modern',
   showSliderEndCircles: true,
   showComboNumbers: true,
+  includeThumbnail: false,
+  thumbnailStyle: 'osu-thumb-reference',
+  thumbnailDurationMs: 2000,
   includeIntro: false,
+  introStyle: 'osudroid',
   includeOutro: false,
+  outroStyle: 'osudroid',
   skipIntro: true,
   fadeInOut: true,
   cursorSize: 1.0,
@@ -347,6 +354,7 @@ export default function App() {
   const handleStartExportRef = useRef<(() => Promise<void>) | null>(null);
   const handleCancelExportRef = useRef<(() => void) | null>(null);
   const [botMetaVersion, setBotMetaVersion] = useState(0);
+  const [thumbnailAssetVersion, setThumbnailAssetVersion] = useState(0);
 
   settingsRef.current = settings;
   beatmapRef.current = beatmap;
@@ -453,6 +461,7 @@ export default function App() {
     const renderer = new OsuReplayRenderer(activeSkin);
     renderer.onAssetReady = () => {
       dirtyRef.current = true;
+      setThumbnailAssetVersion((v) => v + 1);
     };
     audioRef.current = audio;
     rendererRef.current = renderer;
@@ -627,10 +636,28 @@ export default function App() {
       if ((patch.mods !== undefined || patch.useReplay !== undefined) && !effective.mods.includes('MU')) {
         audioRef.current?.setDynamicModVolume(1, 1);
       }
-      if ((patch.skipIntro !== undefined || patch.includeOutro !== undefined) && beatmapRef.current) {
+      if (
+        (patch.skipIntro !== undefined ||
+          patch.includeThumbnail !== undefined ||
+          patch.thumbnailStyle !== undefined ||
+          patch.thumbnailDurationMs !== undefined ||
+          patch.includeIntro !== undefined ||
+          patch.includeOutro !== undefined ||
+          patch.introStyle !== undefined ||
+          patch.outroStyle !== undefined) &&
+        beatmapRef.current
+      ) {
+        const oldTl = getRenderTimeline(beatmapRef.current, prev);
         const tl = getRenderTimeline(beatmapRef.current, next);
         const cur = currentTimeRef.current;
-        if (cur < tl.minTimeMs || cur > tl.maxTimeMs) {
+        if (
+          (patch.includeThumbnail === true || patch.includeIntro === true) &&
+          !isPlayingRef.current &&
+          (Math.abs(cur - oldTl.minTimeMs) < 120 || Math.abs(cur - oldTl.gameplayStartMs) < 120)
+        ) {
+          currentTimeRef.current = tl.minTimeMs;
+          setCurrentTimeMs(tl.minTimeMs);
+        } else if (cur < tl.minTimeMs || cur > tl.maxTimeMs) {
           const clamped = Math.max(tl.minTimeMs, Math.min(tl.maxTimeMs, cur));
           currentTimeRef.current = clamped;
           audioRef.current?.seek(clamped);
@@ -2000,6 +2027,12 @@ export default function App() {
     (v: number) => updateSettings({ hitsoundVolume: v }),
     [updateSettings],
   );
+  const renderThumbnailCanvasCb = useCallback((canvas: HTMLCanvasElement) => {
+    return rendererRef.current?.renderThumbnailToCanvas(canvas, settingsRef.current, 1) ?? false;
+  }, []);
+  const exportThumbnailPngCb = useCallback(() => {
+    return rendererRef.current?.exportThumbnailPngDataUrl(settingsRef.current, 1920, 1080) ?? null;
+  }, []);
 
   // Bot URL query & staged job bootstrap (?jobId=...&workerToken=... or ?scoreId=...&autorun=1&bot=1)
   useEffect(() => {
@@ -2168,6 +2201,7 @@ export default function App() {
         return undefined;
       };
       const boolParamMap: Array<[string, keyof RenderSettings]> = [
+        ['thumbnail', 'includeThumbnail'],
         ['intro', 'includeIntro'],
         ['outro', 'includeOutro'],
         ['skipIntro', 'skipIntro'],
@@ -2357,6 +2391,31 @@ export default function App() {
       }
       const breakParam = params.get('break');
       if (breakParam === 'lazer' || breakParam === 'classic') patch.breakOverlayStyle = breakParam;
+      const thumbStyleParam = params.get('thumbnailStyle');
+      if (isValidThumbnailStyle(thumbStyleParam)) {
+        patch.thumbnailStyle = thumbStyleParam;
+        if (params.get('thumbnail') !== '0' && params.get('thumbnail') !== 'false') {
+          patch.includeThumbnail = true;
+        }
+      }
+      const thumbMsParam = Number(params.get('thumbnailMs'));
+      if (Number.isFinite(thumbMsParam) && thumbMsParam >= 1000 && thumbMsParam <= 5000) {
+        patch.thumbnailDurationMs = Math.round(thumbMsParam);
+      }
+      const introStyleParam = params.get('introStyle');
+      if (isValidIntroStyle(introStyleParam)) {
+        patch.introStyle = introStyleParam;
+        if (params.get('intro') !== '0' && params.get('intro') !== 'false') {
+          patch.includeIntro = true;
+        }
+      }
+      const outroStyleParam = params.get('outroStyle');
+      if (isValidOutroStyle(outroStyleParam)) {
+        patch.outroStyle = outroStyleParam;
+        if (params.get('outro') !== '0' && params.get('outro') !== 'false') {
+          patch.includeOutro = true;
+        }
+      }
 
       const explicitModsOverride = patch.mods;
       const explicitModSettingsOverride = patch.modSettings;
@@ -2980,6 +3039,10 @@ export default function App() {
             onDeleteStoredSkin={onDeleteStoredSkinCb}
             settings={settings}
             onUpdateSettings={updateSettings}
+            thumbnailAssetVersion={thumbnailAssetVersion}
+            onRenderThumbnailCanvas={renderThumbnailCanvasCb}
+            onExportThumbnailPng={exportThumbnailPngCb}
+            onOpenTab={setActiveTab}
             renderJob={renderJob}
             onStartExport={onStartExportCb}
             onCancelExport={handleCancelExport}

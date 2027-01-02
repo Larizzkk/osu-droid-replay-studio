@@ -3,6 +3,7 @@
 
 const CLIENT_ASSET_FILES: Record<string, string> = {
   'ranking-panel': '/client/ranking-panel.png',
+  'ranking-graph': '/client/ranking-graph.png',
   'ranking-title': '/client/ranking-title.png',
   'ranking-maxcombo': '/client/ranking-maxcombo.png',
   'ranking-accuracy': '/client/ranking-accuracy.png',
@@ -23,6 +24,10 @@ const CLIENT_ASSET_FILES: Record<string, string> = {
   'emptyavatar': '/client/emptyavatar.png',
   'star': '/client/star.png',
   'star2': '/client/star2.png',
+  'danser-coin': '/client/danser-coin.png',
+  'danser-warning': '/client/danser-warning.png',
+  'droid-render-logo': '/client/droid-render-logo.png',
+  'lazer-logo': '/client/lazer-logo.png',
 };
 
 const imageCache = new Map<string, HTMLImageElement>();
