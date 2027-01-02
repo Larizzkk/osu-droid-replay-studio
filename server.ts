@@ -2744,7 +2744,7 @@ app.get('/api/assets/osudroid/list', async (_req, res) => {
           if (item.type !== 'blob' || typeof item.path !== 'string') return false;
           return (
             item.path.startsWith('assets/') &&
-            /\.(png|jpg|jpeg|webp|wav|mp3|ogg|json)$/i.test(item.path)
+            /\.(png|jpg|jpeg|webp|wav|mp3|ogg|json|ini)$/i.test(item.path)
           );
         })
         .map((item) => item.path as string);

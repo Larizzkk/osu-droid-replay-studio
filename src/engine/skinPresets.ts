@@ -465,7 +465,7 @@ export async function buildPresetSkin(id: SkinPresetId): Promise<SkinAssets> {
     ctx.beginPath();
     ctx.arc(128, 128, 108, 0, Math.PI * 2);
     ctx.stroke();
-    await put('sliderfollowcircle', c, 2);
+    await put('sliderfollowcircle', c, 1);
   }
 
   // 8. reversearrow
@@ -489,7 +489,7 @@ export async function buildPresetSkin(id: SkinPresetId): Promise<SkinAssets> {
     ctx.stroke();
     ctx.fill();
     ctx.restore();
-    await put('reversearrow', c, 2);
+    await put('reversearrow', c, 1);
   }
 
   // 9. default-0..9 combo digits

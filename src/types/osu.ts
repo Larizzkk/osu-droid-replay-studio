@@ -337,6 +337,7 @@ export interface SkinJsonConfig {
   sliderHintColor?: string;
   sliderBallFlip?: boolean;
   sliderBallTint?: boolean;
+  sliderBallColor?: string;
   // Cursor
   cursorSize?: number;
   cursorRotate?: boolean;

@@ -28,6 +28,9 @@ export const SKIN_IMAGE_KEYS = [
   'sliderstartcircleoverlay',
   'sliderendcircle',
   'sliderendcircleoverlay',
+  'sliderb',
+  'sliderb-nd',
+  'sliderb-spec',
   'sliderb0',
   'sliderb1',
   'sliderb2',
@@ -289,10 +292,12 @@ function parseBool(val: string): boolean {
 }
 
 function normalizeHexColor(val: unknown): string | undefined {
+  if (Array.isArray(val)) return rgbArrayToHex(val);
   if (typeof val !== 'string') return undefined;
   const trimmed = val.trim();
   if (/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(trimmed)) return trimmed;
   if (/^([0-9a-f]{6})$/i.test(trimmed)) return `#${trimmed}`;
+  if (/^\d+\s*,\s*\d+\s*,\s*\d+/.test(trimmed)) return parseRgbString(trimmed);
   return undefined;
 }
 
@@ -300,7 +305,8 @@ function normalizeHexColor(val: unknown): string | undefined {
  * Full osu! / osu!droid skin.ini parser matching GameScene.java & SkinIniReader behavior.
  */
 export function parseSkinIni(text: string): SkinJsonConfig {
-  const cfg: SkinJsonConfig = { comboColors: [], hasSkinIni: true };
+  const cfg: SkinJsonConfig = { hasSkinIni: true };
+  const comboEntries: Array<{ num: number; hex: string }> = [];
   // Strip UTF-8 BOM if present
   const clean = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
   const lines = clean.split('\n');
@@ -328,37 +334,59 @@ export function parseSkinIni(text: string): SkinJsonConfig {
     if (section === 'general') {
       if (keyLow === 'name') cfg.name = val;
       else if (keyLow === 'author') cfg.author = val;
-      else if (keyLow === 'version') cfg.version = Number(val) || 2;
-      else if (keyLow === 'cursorrotate') cfg.cursorRotate = parseBool(val);
+      else if (keyLow === 'version') {
+        cfg.version = val.toLowerCase() === 'latest' ? 2.7 : Number(val) || 2;
+      } else if (keyLow === 'cursorrotate') cfg.cursorRotate = parseBool(val);
+      else if (keyLow === 'rotatecursortrail') cfg.rotateCursorTrail = parseBool(val);
       else if (keyLow === 'cursorexpand') cfg.cursorExpand = parseBool(val);
       else if (keyLow === 'cursorcentre') cfg.cursorCentre = parseBool(val);
-      else if (keyLow === 'sliderballtint') cfg.sliderBallTint = parseBool(val);
+      else if (keyLow === 'sliderballtint' || keyLow === 'allowsliderballtint') {
+        cfg.sliderBallTint = parseBool(val);
+      } else if (keyLow === 'sliderballflip') cfg.sliderBallFlip = parseBool(val);
       else if (keyLow === 'animationframerate') {
         const fps = Number(val);
         if (Number.isFinite(fps) && fps > 0) cfg.animationFramerate = fps;
       }
     } else if (section === 'colours' || section === 'colors') {
-      if (/^combo\d+$/i.test(key)) {
+      const comboMatch = /^combo(\d+)$/i.exec(key);
+      if (comboMatch) {
         const hex = parseRgbString(val);
-        if (hex) cfg.comboColors?.push(hex);
+        if (hex) comboEntries.push({ num: Number(comboMatch[1]), hex });
       } else if (keyLow === 'sliderborder') {
-        cfg.sliderBorderColor = parseRgbString(val);
+        const hex = parseRgbString(val);
+        if (hex) cfg.sliderBorderColor = hex;
       } else if (keyLow === 'slidertrackoverride') {
         const hex = parseRgbString(val);
-        cfg.sliderTrackOverride = hex;
-        if (hex) cfg.sliderBodyColor = hex;
+        if (hex) {
+          cfg.sliderTrackOverride = hex;
+          cfg.sliderBodyColor = hex;
+          cfg.sliderFollowComboColor = false;
+        }
+      } else if (keyLow === 'sliderball') {
+        const hex = parseRgbString(val);
+        if (hex) cfg.sliderBallColor = hex;
       }
     } else if (section === 'fonts') {
       if (keyLow === 'hitcircleprefix') cfg.hitCirclePrefix = val.replace(/\\/g, '/').toLowerCase();
-      else if (keyLow === 'hitcircleoverlap') cfg.hitCircleOverlap = Number(val) || 0;
-      else if (keyLow === 'scoreprefix') cfg.scorePrefix = val.replace(/\\/g, '/').toLowerCase();
-      else if (keyLow === 'scoreoverlap') cfg.scoreOverlap = Number(val) || 0;
-      else if (keyLow === 'comboprefix') cfg.comboPrefix = val.replace(/\\/g, '/').toLowerCase();
-      else if (keyLow === 'combooverlap') cfg.comboOverlap = Number(val) || 0;
+      else if (keyLow === 'hitcircleoverlap') {
+        const n = Number(val);
+        if (Number.isFinite(n)) cfg.hitCircleOverlap = n;
+      } else if (keyLow === 'scoreprefix') cfg.scorePrefix = val.replace(/\\/g, '/').toLowerCase();
+      else if (keyLow === 'scoreoverlap') {
+        const n = Number(val);
+        if (Number.isFinite(n)) cfg.scoreOverlap = n;
+      } else if (keyLow === 'comboprefix') cfg.comboPrefix = val.replace(/\\/g, '/').toLowerCase();
+      else if (keyLow === 'combooverlap') {
+        const n = Number(val);
+        if (Number.isFinite(n)) cfg.comboOverlap = n;
+      }
     }
   }
 
-  if (cfg.comboColors && cfg.comboColors.length === 0) delete cfg.comboColors;
+  if (comboEntries.length > 0) {
+    comboEntries.sort((a, b) => a.num - b.num);
+    cfg.comboColors = comboEntries.map((c) => c.hex);
+  }
   return cfg;
 }
 
@@ -437,6 +465,8 @@ export function parseSkinJson(text: string): SkinJsonConfig {
       if (typeof sliderSection.sliderBallTint === 'boolean') {
         cfg.sliderBallTint = sliderSection.sliderBallTint;
       }
+      const ballHex = normalizeHexColor(sliderSection.sliderBallColor);
+      if (ballHex) cfg.sliderBallColor = ballHex;
     }
 
     // Cursor
@@ -829,16 +859,117 @@ export async function loadOfficialOsuDroidSkin(
   return skin;
 }
 
-function matchesPrefixKey(baseNoExt: string, prefix: string | undefined, targetPrefix: string): string | null {
+function normalizeArchivePath(rawPath: string): string | null {
+  const norm = rawPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!norm) return null;
+  const parts = norm.split('/').filter(Boolean);
+  if (parts.length === 0) return null;
+  if (parts[0].toLowerCase() === '__macosx') return null;
+  for (const seg of parts) {
+    if (seg.startsWith('._') || seg === '.DS_Store') return null;
+  }
+  return parts.join('/');
+}
+
+function stripArchiveRootFolder(entries: Array<{ path: string; bytes: Uint8Array }>): Array<{ path: string; bytes: Uint8Array }> {
+  if (entries.length === 0) return entries;
+  // 1. If every file lives inside a single top-level directory, strip that wrapper directory.
+  const firstSegs = new Set<string>();
+  let allNested = true;
+  for (const e of entries) {
+    const slash = e.path.indexOf('/');
+    if (slash <= 0) {
+      allNested = false;
+      break;
+    }
+    firstSegs.add(e.path.slice(0, slash).toLowerCase());
+  }
+  if (allNested && firstSegs.size === 1) {
+    return entries.map((e) => {
+      const slash = e.path.indexOf('/');
+      return { path: e.path.slice(slash + 1), bytes: e.bytes };
+    });
+  }
+
+  // 2. If there is no root skin.ini/skin.json, find the shallowest folder containing skin.ini/skin.json.
+  const hasRootCfg = entries.some((e) => {
+    const low = e.path.toLowerCase();
+    return low === 'skin.ini' || low === 'skin.json';
+  });
+  if (!hasRootCfg) {
+    let bestDir = '';
+    let bestDepth = Infinity;
+    for (const e of entries) {
+      const low = e.path.toLowerCase();
+      if (low.endsWith('/skin.ini') || low.endsWith('/skin.json')) {
+        const dir = e.path.slice(0, e.path.lastIndexOf('/'));
+        const depth = dir.split('/').length;
+        if (depth < bestDepth) {
+          bestDepth = depth;
+          bestDir = dir;
+        }
+      }
+    }
+    if (bestDir) {
+      const prefixLow = `${bestDir.toLowerCase()}/`;
+      const trimmed: Array<{ path: string; bytes: Uint8Array }> = [];
+      for (const e of entries) {
+        if (e.path.toLowerCase().startsWith(prefixLow)) {
+          trimmed.push({ path: e.path.slice(prefixLow.length), bytes: e.bytes });
+        }
+      }
+      if (trimmed.length > 0) return trimmed;
+    }
+  }
+
+  return entries;
+}
+
+function matchFontPrefixKey(
+  relNoExt: string,
+  baseNoExt: string,
+  isRoot: boolean,
+  prefix: string | undefined,
+  targetPrefix: string,
+): { key: string; exact: boolean } | null {
   if (!prefix) return null;
-  const norm = prefix.replace(/\\/g, '/').toLowerCase().trim();
+  const norm = prefix.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase().trim();
+  if (!norm) return null;
+  const hasSlash = norm.includes('/');
   const baseName = norm.split('/').pop() ?? norm;
   if (!baseName) return null;
-  if (baseNoExt.startsWith(`${baseName}-`)) {
-    const suffix = baseNoExt.slice(baseName.length + 1);
-    if (/^[0-9]$/.test(suffix) || suffix === 'comma' || suffix === 'dot' || suffix === 'percent' || suffix === 'x' || suffix === 'd' || suffix === 'p') {
+
+  const checkMatch = (candidate: string, pref: string): string | null => {
+    if (!candidate.startsWith(`${pref}-`)) return null;
+    const suffix = candidate.slice(pref.length + 1);
+    if (
+      /^[0-9]$/.test(suffix) ||
+      suffix === 'comma' ||
+      suffix === 'dot' ||
+      suffix === 'percent' ||
+      suffix === 'x' ||
+      suffix === 'd' ||
+      suffix === 'p'
+    ) {
       return `${targetPrefix}-${suffix}`;
     }
+    return null;
+  };
+
+  if (hasSlash) {
+    const exactKey = checkMatch(relNoExt, norm);
+    if (exactKey) return { key: exactKey, exact: true };
+    const flatKey = checkMatch(baseNoExt, baseName);
+    if (flatKey) return { key: flatKey, exact: false };
+    return null;
+  }
+
+  if (isRoot) {
+    const exactKey = checkMatch(baseNoExt, baseName);
+    if (exactKey) return { key: exactKey, exact: true };
+  } else {
+    const fallbackKey = checkMatch(baseNoExt, baseName);
+    if (fallbackKey) return { key: fallbackKey, exact: false };
   }
   return null;
 }
@@ -851,94 +982,147 @@ async function decodeSkinFromFiles(
   source: 'custom' | 'ordr' = 'custom',
 ): Promise<SkinAssets> {
   const decoder = new TextDecoder('utf-8');
-  let config: SkinJsonConfig = {};
+  const rawEntries: Array<{ path: string; bytes: Uint8Array }> = [];
+  for (const [rawKey, bytes] of Object.entries(files)) {
+    const cleanPath = normalizeArchivePath(rawKey);
+    if (!cleanPath) continue;
+    rawEntries.push({ path: cleanPath, bytes });
+  }
+  const entries = stripArchiveRootFolder(rawEntries);
+
   let iniConfig: SkinJsonConfig = {};
   let jsonConfig: SkinJsonConfig = {};
+  let iniDepth = Infinity;
+  let jsonDepth = Infinity;
 
-  // Parse skin.ini first, then overlay osu!droid skin.json on top (matches osu!droid priority)
-  for (const [rawKey, bytes] of Object.entries(files)) {
-    const base = (rawKey.replace(/\\/g, '/').split('/').pop() ?? '').toLowerCase();
-    if (base === 'skin.ini') {
+  // Parse skin.ini first, then overlay osu!droid skin.json on top (preferring shallowest/root config)
+  for (const { path: relPath, bytes } of entries) {
+    const low = relPath.toLowerCase();
+    const base = low.split('/').pop() ?? '';
+    const depth = low.split('/').length;
+    if (base === 'skin.ini' && depth < iniDepth) {
+      iniDepth = depth;
       iniConfig = parseSkinIni(decoder.decode(bytes));
-    } else if (base === 'skin.json') {
+    } else if (base === 'skin.json' && depth < jsonDepth) {
+      jsonDepth = depth;
       jsonConfig = parseSkinJson(decoder.decode(bytes));
     }
   }
 
-  config = {
-    ...iniConfig,
-    ...jsonConfig,
-    ...(iniConfig.hasSkinIni ? { hasSkinIni: true } : {}),
-    ...(jsonConfig.hasSkinJson ? { hasSkinJson: true } : {}),
-    // Keep name/author from skin.ini if skin.json didn't specify them
-    name: jsonConfig.name || iniConfig.name,
-    author: jsonConfig.author || iniConfig.author,
-    comboColors: jsonConfig.comboColors?.length ? jsonConfig.comboColors : iniConfig.comboColors,
-  };
+  const config: SkinJsonConfig = { ...iniConfig };
+  for (const [k, v] of Object.entries(jsonConfig)) {
+    if (v !== undefined) {
+      (config as Record<string, unknown>)[k] = v;
+    }
+  }
+  if (iniConfig.hasSkinIni) config.hasSkinIni = true;
+  if (jsonConfig.hasSkinJson) config.hasSkinJson = true;
+  config.name = jsonConfig.name || iniConfig.name;
+  config.author = jsonConfig.author || iniConfig.author;
+  config.comboColors = jsonConfig.comboColors?.length ? jsonConfig.comboColors : iniConfig.comboColors;
 
   const images: Record<string, ImageBitmap | HTMLImageElement> = {};
   const imageScales: Record<string, 1 | 2> = {};
+  const imageRanks = new Map<string, number>();
   const sounds: Record<string, ArrayBuffer> = {};
+  const soundRanks = new Map<string, number>();
 
-  const entries = Object.entries(files);
   const total = Math.max(1, entries.length);
   let processed = 0;
   const knownImageSet = new Set(SKIN_IMAGE_KEYS);
   const knownSoundSet = new Set(SKIN_SOUND_KEYS);
 
-  for (const [rawKey, bytes] of entries) {
+  const isStandardKey = (key: string): boolean =>
+    knownImageSet.has(key) ||
+    /^sliderb\d+$/.test(key) ||
+    /^sliderfollowcircle(-\d+|\d+)?$/.test(key) ||
+    /^followpoint(-\d+|\d+)?$/.test(key) ||
+    key.startsWith('default-') ||
+    key.startsWith('score-') ||
+    key.startsWith('combo-') ||
+    key.startsWith('comboburst') ||
+    key.startsWith('hit300') ||
+    key.startsWith('hit100') ||
+    key.startsWith('hit50') ||
+    key.startsWith('hit0') ||
+    key.startsWith('ranking-') ||
+    key.startsWith('selection-mod-') ||
+    key === 'menu-button-background' ||
+    key === 'star' ||
+    key === 'star2' ||
+    key === 'emptyavatar' ||
+    key === 'hitcircleselect';
+
+  for (const { path: relPath, bytes } of entries) {
     processed++;
     if (processed % 8 === 0 || processed === total) {
       onProgress?.(processed, total);
     }
     if (bytes.byteLength < 32) continue;
-    const baseFile = (rawKey.replace(/\\/g, '/').split('/').pop() ?? '').toLowerCase();
-    const dot = baseFile.lastIndexOf('.');
-    if (dot === -1) continue;
-    let base = baseFile.slice(0, dot);
-    const ext = baseFile.slice(dot);
 
-    const is2x = base.endsWith('@2x');
-    if (is2x) base = base.slice(0, -3);
+    const relLower = relPath.toLowerCase();
+    const dot = relLower.lastIndexOf('.');
+    if (dot === -1) continue;
+    let relNoExt = relLower.slice(0, dot);
+    const ext = relLower.slice(dot);
+
+    const is2x = relNoExt.endsWith('@2x');
+    if (is2x) relNoExt = relNoExt.slice(0, -3);
+
+    const slash = relNoExt.lastIndexOf('/');
+    const isRoot = slash === -1;
+    const dirLower = isRoot ? '' : relNoExt.slice(0, slash);
+    const base = isRoot ? relNoExt : relNoExt.slice(slash + 1);
+    const isAssetsSubdir =
+      dirLower === 'assets' ||
+      dirLower === 'assets/gfx' ||
+      dirLower === 'assets/sfx' ||
+      dirLower === 'gfx' ||
+      dirLower === 'sfx';
 
     if (ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.webp') {
-      // Map custom font prefixes from skin.ini / skin.json into standard engine keys
-      const mappedDefault = matchesPrefixKey(base, config.hitCirclePrefix, 'default');
-      const mappedScore = matchesPrefixKey(base, config.scorePrefix, 'score');
-      const mappedCombo = matchesPrefixKey(base, config.comboPrefix, 'combo');
-      const targetKey = mappedDefault ?? mappedScore ?? mappedCombo ?? base;
+      const targets: Array<{ key: string; rank: number }> = [];
+      const resRank = is2x ? 2 : 1;
 
-      const interesting =
-        knownImageSet.has(targetKey) ||
-        targetKey.startsWith('default-') ||
-        targetKey.startsWith('score-') ||
-        targetKey.startsWith('combo-') ||
-        targetKey.startsWith('comboburst') ||
-        targetKey.startsWith('hit300') ||
-        targetKey.startsWith('hit100') ||
-        targetKey.startsWith('hit50') ||
-        targetKey.startsWith('hit0') ||
-        targetKey.startsWith('ranking-') ||
-        targetKey.startsWith('selection-mod-') ||
-        targetKey === 'menu-button-background' ||
-        targetKey === 'star' ||
-        targetKey === 'star2' ||
-        targetKey === 'emptyavatar' ||
-        targetKey === 'hitcircleselect';
+      const mDefault = matchFontPrefixKey(relNoExt, base, isRoot, config.hitCirclePrefix, 'default');
+      if (mDefault) targets.push({ key: mDefault.key, rank: (mDefault.exact ? 100 : 20) + resRank });
 
-      if (!interesting) continue;
-      if (images[targetKey] && !is2x && !mappedDefault && !mappedScore && !mappedCombo) continue;
+      const mScore = matchFontPrefixKey(relNoExt, base, isRoot, config.scorePrefix, 'score');
+      if (mScore) targets.push({ key: mScore.key, rank: (mScore.exact ? 100 : 20) + resRank });
+
+      const mCombo = matchFontPrefixKey(relNoExt, base, isRoot, config.comboPrefix, 'combo');
+      if (mCombo) targets.push({ key: mCombo.key, rank: (mCombo.exact ? 100 : 20) + resRank });
+
+      // Standard skin textures live in skin root (or osu!droid assets/gfx). Ignore Extras/Alt/Old subfolders.
+      if ((isRoot || isAssetsSubdir) && isStandardKey(base)) {
+        const baseRank = (isRoot ? 50 : 30) + resRank;
+        if (!targets.some((t) => t.key === base && t.rank >= baseRank)) {
+          targets.push({ key: base, rank: baseRank });
+        }
+      }
+
+      if (targets.length === 0) continue;
+      // Skip decode if every target already has a strictly higher-ranked image
+      const needed = targets.filter((t) => t.rank > (imageRanks.get(t.key) ?? -1));
+      if (needed.length === 0) continue;
+
       const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
       const decoded = await decodeImage(bytes, mime);
       if (decoded) {
-        images[targetKey] = decoded;
-        imageScales[targetKey] = is2x ? 2 : 1;
+        for (const t of needed) {
+          images[t.key] = decoded;
+          imageScales[t.key] = is2x ? 2 : 1;
+          imageRanks.set(t.key, t.rank);
+        }
       }
     } else if (ext === '.wav' || ext === '.ogg' || ext === '.mp3') {
-      if (!knownSoundSet.has(base)) continue;
+      if (!(isRoot || isAssetsSubdir) || !knownSoundSet.has(base)) continue;
+      const rank = isRoot ? 50 : 30;
+      if (rank <= (soundRanks.get(base) ?? -1)) continue;
       const copy = new Uint8Array(bytes.byteLength);
       copy.set(bytes);
       sounds[base] = copy.buffer;
+      soundRanks.set(base, rank);
     }
   }
 
