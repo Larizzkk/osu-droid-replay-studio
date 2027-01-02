@@ -1470,7 +1470,7 @@ app.get('/api/odrx/profile', async (req, res) => {
     };
 
     const topPlays = await ingestPayload(topRes);
-    await ingestPayload(recentRes);
+    const recentPlays = await ingestPayload(recentRes);
     await ingestPayload(scoresRes);
 
     const payload = {
@@ -1488,6 +1488,7 @@ app.get('/api/odrx/profile', async (req, res) => {
         playcount: Math.round(finiteNum(stats.playcount, 0)),
         avatarUrl: resolvedUid > 0 ? `/api/odrx/avatar/${resolvedUid}` : '/api/odrx/avatar/0',
         topPlays,
+        recentPlays,
         server: 'odrx' as const,
       },
       scores: Array.from(merged.values()),
