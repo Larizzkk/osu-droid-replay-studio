@@ -109,11 +109,15 @@ jobs:
           echo "Worker ${RENDER_WORKER_ID} will connect to ${RENDER_HUB_URL} with ${RENDER_WORKER_SLOTS} slot(s)"
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-          cache: pip
-          cache-dependency-path: .github/workflows/render-worker.yml
+
+      - name: Cache pip
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-py312-aiohttp-playwright-v1
 
       - name: Install ffmpeg
         run: |
@@ -132,7 +136,7 @@ jobs:
           echo "Installed aiohttp and playwright $version"
 
       - name: Cache Playwright Chromium
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.python.outputs.playwright }}-chromium
