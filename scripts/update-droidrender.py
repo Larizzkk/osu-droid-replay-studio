@@ -406,6 +406,20 @@ def sync_instabox() -> bool:
         return False
     try:
         current = remote_bundle_sha()
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            payload = json.loads(exc.read().decode("utf-8", "replace"))
+            err = payload.get("error") if isinstance(payload, dict) else None
+            if isinstance(err, dict):
+                detail = "{} (retry at {})".format(err.get("code") or exc.code, err.get("retryAt") or "?")
+        except Exception:
+            pass
+        if exc.code == 409:
+            log("InstaBox worker is resting, bundle sync postponed: {}".format(detail or "machine cooldown"))
+            return False
+        log("cannot read InstaBox worker bundle marker: HTTP {} {}".format(exc.code, detail))
+        return False
     except Exception as exc:
         log("cannot read InstaBox worker bundle marker: {}".format(exc))
         return False
