@@ -198,7 +198,7 @@ export class AudioEngine {
     return lo;
   }
 
-  public play(fromMapTimeMs: number): void {
+  public play(fromMapTimeMs: number, musicStartMapMs = 0, fadeInSec = 0): void {
     const ctx = this.ensureContext();
     if (ctx.state === 'suspended') {
       void ctx.resume();
@@ -211,22 +211,34 @@ export class AudioEngine {
     this.lastScheduledEventIdx = this.findFirstEventAfter(this.anchorMapTimeMs);
 
     if (this.musicBuffer) {
-      const offsetSec = this.anchorMapTimeMs / 1000;
-      if (offsetSec < 0) {
-        const src = ctx.createBufferSource();
-        src.buffer = this.musicBuffer;
-        src.playbackRate.value = this.playbackRate;
-        src.connect(this.musicGain!);
-        const delaySec = -offsetSec / this.playbackRate;
-        src.start(ctx.currentTime + delaySec, 0);
-        this.activeMusicSource = src;
-      } else if (offsetSec < this.musicBuffer.duration) {
-        const src = ctx.createBufferSource();
-        src.buffer = this.musicBuffer;
-        src.playbackRate.value = this.playbackRate;
-        src.connect(this.musicGain!);
-        src.start(ctx.currentTime, offsetSec);
-        this.activeMusicSource = src;
+      const safeMusicStartMs = Number.isFinite(musicStartMapMs) && musicStartMapMs > 0 ? musicStartMapMs : 0;
+      if (this.musicGain && fadeInSec > 0.01) {
+        const targetGain = Math.max(0.0001, this.musicVolume * this.muMusicScale);
+        this.musicGain.gain.cancelScheduledValues(ctx.currentTime);
+        this.musicGain.gain.setValueAtTime(0.0001, ctx.currentTime);
+        this.musicGain.gain.linearRampToValueAtTime(targetGain, ctx.currentTime + fadeInSec);
+      }
+      if (this.anchorMapTimeMs < safeMusicStartMs) {
+        const songOffsetSec = Math.max(0, safeMusicStartMs / 1000);
+        if (songOffsetSec < this.musicBuffer.duration) {
+          const src = ctx.createBufferSource();
+          src.buffer = this.musicBuffer;
+          src.playbackRate.value = this.playbackRate;
+          src.connect(this.musicGain!);
+          const delaySec = (safeMusicStartMs - this.anchorMapTimeMs) / 1000 / this.playbackRate;
+          src.start(ctx.currentTime + delaySec, songOffsetSec);
+          this.activeMusicSource = src;
+        }
+      } else {
+        const offsetSec = Math.max(0, this.anchorMapTimeMs / 1000);
+        if (offsetSec < this.musicBuffer.duration) {
+          const src = ctx.createBufferSource();
+          src.buffer = this.musicBuffer;
+          src.playbackRate.value = this.playbackRate;
+          src.connect(this.musicGain!);
+          src.start(ctx.currentTime, offsetSec);
+          this.activeMusicSource = src;
+        }
       }
     }
   }
@@ -404,13 +416,20 @@ export class AudioEngine {
     introMs = 0,
     outroMs = 0,
     mutedCurve?: Array<{ timeMs: number; musicScale: number; sfxScale: number }>,
+    gameplayStartMs = 0,
+    fadeInOut = true,
   ): Promise<AudioBuffer> {
     const sampleRate = 48000;
     const safeSpeed = Number.isFinite(speedMultiplier) && speedMultiplier > 0.1 ? speedMultiplier : 1.0;
     const safeDurationMs = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 3000;
+    const safeStartMs =
+      Number.isFinite(gameplayStartMs) && gameplayStartMs > 0
+        ? Math.min(gameplayStartMs, Math.max(0, safeDurationMs - 200))
+        : 0;
     const safeIntroMs = Number.isFinite(introMs) && introMs > 0 ? introMs : 0;
     const safeOutroMs = Number.isFinite(outroMs) && outroMs > 0 ? outroMs : 0;
-    const totalMs = safeIntroMs + safeDurationMs + safeOutroMs;
+    const activeGameplayMs = Math.max(500, safeDurationMs - safeStartMs);
+    const totalMs = safeIntroMs + activeGameplayMs + safeOutroMs;
     const outDurationSec = Math.max(0.5, totalMs / 1000 / safeSpeed);
     const introSec = safeIntroMs / 1000 / safeSpeed;
     const frameCount = Math.ceil(outDurationSec * sampleRate);
@@ -420,42 +439,78 @@ export class AudioEngine {
     const baseSfx = Math.max(0, Math.min(1, hitsoundVol));
 
     if (this.musicBuffer && baseMusic > 0.005) {
-      const mGain = offline.createGain();
-      const initMusicScale = mutedCurve && mutedCurve.length > 0 ? mutedCurve[0].musicScale : 1;
-      mGain.gain.setValueAtTime(baseMusic * initMusicScale, 0);
-      if (mutedCurve && mutedCurve.length > 0) {
-        for (const pt of mutedCurve) {
-          const when = introSec + pt.timeMs / 1000 / safeSpeed;
-          if (when >= 0 && when < outDurationSec) {
-            mGain.gain.setTargetAtTime(baseMusic * pt.musicScale, when, 0.03);
+      const songOffsetSec = Math.max(0, safeStartMs / 1000);
+      if (songOffsetSec < this.musicBuffer.duration) {
+        const mGain = offline.createGain();
+        let initMusicScale = 1;
+        if (mutedCurve && mutedCurve.length > 0) {
+          initMusicScale = mutedCurve[0].musicScale;
+          for (const pt of mutedCurve) {
+            if (pt.timeMs <= safeStartMs) initMusicScale = pt.musicScale;
+            else break;
           }
         }
+        const targetStartGain = Math.max(0.0001, baseMusic * initMusicScale);
+        const fadeInSec = Math.min(
+          fadeInOut ? (safeStartMs > 0 ? 0.6 : 0.38) : safeStartMs > 0 ? 0.03 : 0.01,
+          Math.max(0.01, (outDurationSec - introSec) * 0.25),
+        );
+        mGain.gain.setValueAtTime(0.0001, 0);
+        mGain.gain.setValueAtTime(0.0001, introSec);
+        mGain.gain.linearRampToValueAtTime(targetStartGain, introSec + fadeInSec);
+
+        let lastMusicScale = initMusicScale;
+        if (mutedCurve && mutedCurve.length > 0) {
+          for (const pt of mutedCurve) {
+            if (pt.timeMs <= safeStartMs) continue;
+            const when = introSec + (pt.timeMs - safeStartMs) / 1000 / safeSpeed;
+            if (when >= introSec + fadeInSec && when < outDurationSec - 0.1) {
+              mGain.gain.setTargetAtTime(baseMusic * pt.musicScale, when, 0.03);
+              lastMusicScale = pt.musicScale;
+            }
+          }
+        }
+
+        const fadeOutSec = Math.min(fadeInOut ? 1.0 : 0.04, Math.max(0.02, outDurationSec * 0.25));
+        const fadeOutStart = Math.max(introSec + fadeInSec, outDurationSec - fadeOutSec);
+        mGain.gain.setValueAtTime(Math.max(0.0001, baseMusic * lastMusicScale), fadeOutStart);
+        mGain.gain.linearRampToValueAtTime(0.0001, outDurationSec);
+
+        mGain.connect(offline.destination);
+        const src = offline.createBufferSource();
+        src.buffer = this.musicBuffer;
+        src.playbackRate.value = safeSpeed;
+        src.connect(mGain);
+        src.start(introSec, songOffsetSec);
       }
-      mGain.connect(offline.destination);
-      const src = offline.createBufferSource();
-      src.buffer = this.musicBuffer;
-      src.playbackRate.value = safeSpeed;
-      src.connect(mGain);
-      src.start(introSec);
     }
 
     if (baseSfx > 0.005 && this.soundEvents.length > 0) {
       const sGain = offline.createGain();
-      const initSfxScale = mutedCurve && mutedCurve.length > 0 ? mutedCurve[0].sfxScale : 1;
+      let initSfxScale = 1;
+      if (mutedCurve && mutedCurve.length > 0) {
+        initSfxScale = mutedCurve[0].sfxScale;
+        for (const pt of mutedCurve) {
+          if (pt.timeMs <= safeStartMs) initSfxScale = pt.sfxScale;
+          else break;
+        }
+      }
       sGain.gain.setValueAtTime(baseSfx * initSfxScale, 0);
       if (mutedCurve && mutedCurve.length > 0) {
         for (const pt of mutedCurve) {
-          const when = introSec + pt.timeMs / 1000 / safeSpeed;
-          if (when >= 0 && when < outDurationSec) {
+          if (pt.timeMs <= safeStartMs) continue;
+          const when = introSec + (pt.timeMs - safeStartMs) / 1000 / safeSpeed;
+          if (when >= introSec && when < outDurationSec) {
             sGain.gain.setTargetAtTime(baseSfx * pt.sfxScale, when, 0.03);
           }
         }
       }
       sGain.connect(offline.destination);
       for (const ev of this.soundEvents) {
-        const when = introSec + ev.time / 1000 / safeSpeed;
-        if (when >= 0 && when < outDurationSec - 0.02) {
-          this.scheduleSingleSound(offline, sGain, ev, when);
+        if (ev.time < safeStartMs - 50) continue;
+        const when = introSec + (ev.time - safeStartMs) / 1000 / safeSpeed;
+        if (when >= introSec - 0.02 && when < outDurationSec - 0.02) {
+          this.scheduleSingleSound(offline, sGain, ev, Math.max(0, when));
         }
       }
     }

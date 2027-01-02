@@ -4,7 +4,7 @@ export type { HudPresetId };
 
 export interface HudPresetMeta {
   id: HudPresetId;
-  group: 'osudroid' | 'youtube' | 'tosu' | 'none';
+  group: 'osudroid' | 'droid-render' | 'ord' | 'ord-vertical' | 'youtube' | 'streamer' | 'tosu' | 'none';
   label: string;
   description: string;
   source?: string;
@@ -24,6 +24,139 @@ export const HUD_PRESETS: HudPresetMeta[] = [
     label: 'osu!droid Pro',
     description: 'Full client v2 (PP, 300/100/50/X, aim error radar, strain graph, BPM/NPS/TPS)',
     source: 'osudroid/osu-droid',
+  },
+  {
+    id: 'dr-cpol-arms',
+    group: 'droid-render',
+    label: 'CPOL Arms',
+    description: 'Droid-Render 1:1 (HP arcs from the avatar #c26a6e, Combo/PP pills, SB/Miss/UR/Ok/Meh, speed/aim/reading graph, input log)',
+    source: 'Shenac10/Droid-Render',
+  },
+  {
+    id: 'dr-cpol-panels',
+    group: 'droid-render',
+    label: 'CPOL Panels',
+    description: 'Droid-Render 1:1 (angled HP wings, 58px avatar, BPM metronome, rank, counters, K1/K2 graph and log)',
+    source: 'Shenac10/Droid-Render',
+  },
+  {
+    id: 'dr-extra',
+    group: 'droid-render',
+    label: 'Extra (o!rdr)',
+    description: 'Droid-Render 1:1 ExtraHud (100/50/X on the left at y=290, K1-K4 squares on the right at x=1222, mods at y=130)',
+    source: 'Shenac10/Droid-Render',
+  },
+  {
+    id: 'ord-stable-plus',
+    group: 'ord',
+    label: 'Stable+',
+    description: 'osu-replay-director Stable+ 1:1 (classic look plus the osu!lazer/stable UR bar and live PP)',
+    source: 'ChingJe/osu-replay-director',
+  },
+  {
+    id: 'ord-showcase',
+    group: 'ord',
+    label: 'Showcase',
+    description: 'osu-replay-director Showcase 1:1 (broadcast top panel, Aim/Spd graph, leaderboard, K1/K2 trail, UR box, PP with corner marks)',
+    source: 'ChingJe/osu-replay-director',
+  },
+  {
+    id: 'ord-arc',
+    group: 'ord',
+    label: 'Arc',
+    description: 'osu-replay-director Arc 1:1 (14px slant, blue #4aa3df, Nunito, smooth graph areas, hard shadow 1/2)',
+    source: 'ChingJe/osu-replay-director',
+  },
+  {
+    id: 'ord-block',
+    group: 'ord',
+    label: 'Block',
+    description: 'osu-replay-director Block 1:1 (black blocks, yellow #ffd200, Saira Semi Condensed, 5px top line, graph bars)',
+    source: 'ChingJe/osu-replay-director',
+  },
+  {
+    id: 'ord-hairline',
+    group: 'ord',
+    label: 'Hairline',
+    description: 'osu-replay-director Hairline 1:1 (no plates, thin 1px lines, vermilion #ff4f1f, Newsreader + Outfit fonts)',
+    source: 'ChingJe/osu-replay-director',
+  },
+  {
+    id: 'ord-arcade',
+    group: 'ord',
+    label: 'Arcade',
+    description: 'osu-replay-director Arcade 1:1 (16px slant, lime #c6f432, segmented HP of 20 chips, 3/3 shadow, out-back pop)',
+    source: 'ChingJe/osu-replay-director',
+  },
+  {
+    id: 'ord-riso',
+    group: 'ord',
+    label: 'Riso',
+    description: 'osu-replay-director Riso 1:1 (paper #e0e4e8, pink #ff3d8b plus an offset blue #2a55e6 layer at 4px, black typography)',
+    source: 'ChingJe/osu-replay-director',
+  },
+  {
+    id: 'ord-visor',
+    group: 'ord',
+    label: 'Visor',
+    description: 'osu-replay-director Visor 1:1 (no plates, corner brackets, HP scale with 20 ticks, teal #3ee8c4, JetBrains Mono)',
+    source: 'ChingJe/osu-replay-director',
+  },
+  {
+    id: 'ord-facet',
+    group: 'ord',
+    label: 'Facet',
+    description: 'osu-replay-director Facet 1:1 (cut corners, purple #15111f and lilac #a47dff, hex HP, 36 graph shards)',
+    source: 'ChingJe/osu-replay-director',
+  },
+  {
+    id: 'ord-arc-vertical',
+    group: 'ord-vertical',
+    label: 'Arc V',
+    description: 'Vertical Arc preset (1080x1920, playfield 864x648, HP bar y=327.5, bottom graph)',
+    source: 'ChingJe/osu-replay-director',
+  },
+  {
+    id: 'ord-block-vertical',
+    group: 'ord-vertical',
+    label: 'Block V',
+    description: 'Vertical Block preset (1080x1920, full-width HP at y=350.5, square blocks)',
+    source: 'ChingJe/osu-replay-director',
+  },
+  {
+    id: 'ord-hairline-vertical',
+    group: 'ord-vertical',
+    label: 'Hairline V',
+    description: 'Vertical Hairline preset (1080x1920, no plates, thin lines, y=276.75)',
+    source: 'ChingJe/osu-replay-director',
+  },
+  {
+    id: 'ord-arcade-vertical',
+    group: 'ord-vertical',
+    label: 'Arcade V',
+    description: 'Vertical Arcade preset (1080x1920, angled plates and HP chips at y=338)',
+    source: 'ChingJe/osu-replay-director',
+  },
+  {
+    id: 'ord-riso-vertical',
+    group: 'ord-vertical',
+    label: 'Riso V',
+    description: 'Vertical Riso preset (1080x1920, paper and double ink, HP at y=370)',
+    source: 'ChingJe/osu-replay-director',
+  },
+  {
+    id: 'ord-visor-vertical',
+    group: 'ord-vertical',
+    label: 'Visor V',
+    description: 'Vertical Visor preset (1080x1920, instrument brackets and a mono HP scale at y=366.5)',
+    source: 'ChingJe/osu-replay-director',
+  },
+  {
+    id: 'ord-facet-vertical',
+    group: 'ord-vertical',
+    label: 'Facet V',
+    description: 'Vertical Facet preset (1080x1920, cut corners, hex HP at y=286)',
+    source: 'ChingJe/osu-replay-director',
   },
   {
     id: 'tosu-btmc',
@@ -110,6 +243,48 @@ export const HUD_PRESETS: HudPresetMeta[] = [
     source: 'tosuapp/counters/osuLike Overlay by Dartandr',
   },
   {
+    id: 'tosu-nekomimi',
+    group: 'streamer',
+    label: 'Nekomimi',
+    description: 'Kawaii streamer HUD (soft pink glass pills, BPM pulse, compact PP/FC and UR)',
+    source: 'tosu! Streamer Pack',
+  },
+  {
+    id: 'tosu-broadcast',
+    group: 'streamer',
+    label: 'Broadcast',
+    description: 'Esports broadcast (top map ticker, CS/AR/OD/HP, mini leaderboard and vertical K1/K2)',
+    source: 'tosu! Esports Pack',
+  },
+  {
+    id: 'tosu-glass',
+    group: 'streamer',
+    label: 'Glass',
+    description: 'Ultra-clean streamer HUD (matte glass corner cards and ring progress around the rank)',
+    source: 'tosu! Streamer Pack',
+  },
+  {
+    id: 'tosu-tokyo',
+    group: 'streamer',
+    label: 'Tokyo Neon',
+    description: 'Neon stream HUD (#FF2E93 + #00E5FF, angled brackets, live BPM and UR bars)',
+    source: 'tosu! Streamer Pack',
+  },
+  {
+    id: 'tosu-kuro',
+    group: 'streamer',
+    label: 'Kuro',
+    description: 'Minimal high-FPS mrekk-style HUD (thin line, tabular PP/FC, 100/50/X and K1/K2 log)',
+    source: 'tosu! Streamer Pack',
+  },
+  {
+    id: 'tosu-paradox',
+    group: 'streamer',
+    label: 'Paradox',
+    description: 'Tournament HUD (map card with cover, score/acc frame, 300/100/50/X bar and UR telemetry)',
+    source: 'tosu! Tournament Pack',
+  },
+  {
     id: 'off',
     group: 'none',
     label: 'Off',
@@ -121,18 +296,9 @@ export function isValidHudPreset(value: string | null | undefined): value is Hud
   return (
     value === 'osudroid' ||
     value === 'osudroid-full' ||
-    value === 'tosu-btmc' ||
-    value === 'tosu-luscent' ||
-    value === 'tosu-anon' ||
-    value === 'tosu-comfortaa' ||
-    value === 'tosu-modern' ||
-    value === 'tosu-simple' ||
-    value === 'tosu-compact' ||
-    value === 'tosu-souei' ||
-    value === 'tosu-evos' ||
-    value === 'tosu-simplistic' ||
-    value === 'tosu-minimal' ||
-    value === 'tosu-osulike' ||
+    value?.startsWith('tosu-') === true ||
+    value?.startsWith('ord-') === true ||
+    value?.startsWith('dr-') === true ||
     value === 'off'
   );
 }
@@ -284,11 +450,7 @@ export function getHudPresetPatch(preset: HudPresetId): Partial<RenderSettings> 
         showLeaderboard: false,
         showStrainOverlay: false,
       };
-    case 'tosu-comfortaa':
-    case 'tosu-modern':
-    case 'tosu-souei':
-    case 'tosu-simplistic':
-    case 'tosu-minimal':
+    default:
       return {
         hudPreset: preset,
         showHud: true,
@@ -303,7 +465,7 @@ export function getHudPresetPatch(preset: HudPresetId): Partial<RenderSettings> 
         showAimErrorMeter: false,
         showLinearProgress: true,
         showLeaderboard: false,
-        showStrainOverlay: false,
+        showStrainOverlay: true,
       };
   }
 }

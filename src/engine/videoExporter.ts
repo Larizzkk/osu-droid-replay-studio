@@ -255,9 +255,11 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
 
   const timeline = getRenderTimeline(map, settings);
   const durationMapMs = timeline.mapDurationMs;
+  const gameplayStartMs = timeline.gameplayStartMs;
+  const minTimeMs = timeline.minTimeMs;
   const introMs = timeline.introMs;
   const outroMs = timeline.outroMs;
-  const totalRenderMs = Math.max(3000, timeline.totalMs);
+  const totalRenderMs = Math.max(1000, timeline.totalMs);
   const outputDurationSec = totalRenderMs / 1000 / speed;
   const totalFrames = Math.max(1, Math.ceil(outputDurationSec * fps));
   const baseName = sanitizeFilename(
@@ -338,6 +340,8 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
       speed,
       totalFrames,
       durationMapMs,
+      gameplayStartMs,
+      minTimeMs,
       introMs,
       outroMs,
       totalRenderMs,
@@ -372,6 +376,8 @@ export async function exportReplayVideo(opts: ExportOptions): Promise<RenderJobS
     speed,
     totalFrames,
     durationMapMs,
+    gameplayStartMs,
+    minTimeMs,
     introMs,
     outroMs,
     totalRenderMs,
@@ -398,6 +404,8 @@ interface InternalExportArgs {
   speed: number;
   totalFrames: number;
   durationMapMs: number;
+  gameplayStartMs: number;
+  minTimeMs: number;
   introMs: number;
   outroMs: number;
   totalRenderMs: number;
@@ -435,6 +443,8 @@ async function exportWithWebCodecsMp4(
     speed,
     totalFrames,
     durationMapMs,
+    gameplayStartMs,
+    minTimeMs,
     introMs,
     outroMs,
     baseName,
@@ -676,6 +686,8 @@ async function exportWithWebCodecsMp4(
         introMs,
         outroMs,
         mutedCurve,
+        gameplayStartMs,
+        settings.fadeInOut !== false,
       );
 
       let lastAudioDtsUs = -1;
@@ -793,7 +805,7 @@ async function exportWithWebCodecsMp4(
       }
       if (encodeError) throw encodeError;
 
-      const mapTimeMs = (frameIdx / fps) * 1000 * speed - introMs;
+      const mapTimeMs = minTimeMs + (frameIdx / fps) * 1000 * speed;
       renderer.renderFrame(ctx, width, height, mapTimeMs, settings);
 
       const timestampUs = Math.round((frameIdx / fps) * 1_000_000);
@@ -887,7 +899,9 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
     speed,
     totalFrames,
     durationMapMs,
-    introMs,
+    gameplayStartMs,
+    minTimeMs,
+    introMs: _introMs,
     outroMs,
     totalRenderMs,
     baseName,
@@ -947,10 +961,10 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
     recorder.onstop = () => resolve();
   });
 
-  // Start audio playback synced with recording start (including optional intro lead-in)
+  // Start audio playback synced with recording start (including optional intro lead-in and skip)
   audioEngine.setVolumes(settings.musicVolume, settings.hitsoundVolume);
   audioEngine.setPlaybackRate(speed);
-  audioEngine.play(-introMs);
+  audioEngine.play(minTimeMs, gameplayStartMs);
   recorder.start(250);
 
   const endMapMs = durationMapMs + outroMs;
@@ -965,7 +979,7 @@ async function exportWithMediaRecorderWebm(args: InternalExportArgs): Promise<Re
       audioEngine.tickHitsounds(mapTimeMs, 80);
       renderer.renderFrame(ctx, width, height, mapTimeMs, settings);
 
-      const prog = Math.max(0, Math.min(1, (mapTimeMs + introMs) / Math.max(1, totalRenderMs)));
+      const prog = Math.max(0, Math.min(1, (mapTimeMs - minTimeMs) / Math.max(1, totalRenderMs)));
       const curFrame = Math.min(totalFrames, Math.floor(prog * totalFrames));
       const elapsedSec = (performance.now() - startTs) / 1000;
       const etaSec = prog > 0.01 ? (elapsedSec / prog) * (1 - prog) : totalRenderMs / 1000 / speed;

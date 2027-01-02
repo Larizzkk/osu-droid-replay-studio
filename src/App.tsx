@@ -61,6 +61,7 @@ import type {
   RenderJobState,
   RenderSettings,
   ReplayData,
+  ReplayServerSource,
   SkinAssets,
   SkinLibraryItem,
   SkinPresetId,
@@ -115,6 +116,8 @@ const DEFAULT_SETTINGS: RenderSettings = {
   showComboNumbers: true,
   includeIntro: false,
   includeOutro: false,
+  skipIntro: true,
+  fadeInOut: true,
   cursorSize: 1.0,
   cursorTrailLength: 22,
   longTrailEnabled: false,
@@ -267,9 +270,12 @@ export default function App() {
 
   // Replay lookup & osu!droid API v2 explorer state
   const [replayLookupInput, setReplayLookupInput] = useState('');
+  const [replayServer, setReplayServer] = useState<ReplayServerSource>('auto');
+  const [replayRequestSource, setReplayRequestSource] = useState<string | null>(null);
   const [isFetchingReplay, setIsFetchingReplay] = useState(false);
   const [isLookingUpMap, setIsLookingUpMap] = useState(false);
   const [replayError, setReplayError] = useState<string | null>(null);
+  const [apiServerMode, setApiServerMode] = useState<'vanilla' | 'relax'>('vanilla');
   const [apiMode, setApiMode] = useState<'search' | 'leaderboard' | 'activity'>('search');
   const [apiQuery, setApiQuery] = useState('');
   const [apiProfile, setApiProfile] = useState<OsuDroidApiProfile | null>(null);
@@ -595,6 +601,16 @@ export default function App() {
       if (patch.mods !== undefined && !next.mods.includes('MU')) {
         audioRef.current?.setDynamicModVolume(1, 1);
       }
+      if ((patch.skipIntro !== undefined || patch.includeOutro !== undefined) && beatmapRef.current) {
+        const tl = getRenderTimeline(beatmapRef.current, next);
+        const cur = currentTimeRef.current;
+        if (cur < tl.minTimeMs || cur > tl.maxTimeMs) {
+          const clamped = Math.max(tl.minTimeMs, Math.min(tl.maxTimeMs, cur));
+          currentTimeRef.current = clamped;
+          audioRef.current?.seek(clamped);
+          setCurrentTimeMs(clamped);
+        }
+      }
       if (
         patch.mods !== undefined ||
         patch.modSettings !== undefined ||
@@ -616,7 +632,7 @@ export default function App() {
     if (map.metadata.beatmapId) setActiveBeatmapId(map.metadata.beatmapId);
 
     const tl = getRenderTimeline(map, settingsRef.current);
-    const initialTime = -tl.introMs;
+    const initialTime = tl.minTimeMs;
     setCurrentTimeMs(initialTime);
     currentTimeRef.current = initialTime;
 
@@ -634,7 +650,8 @@ export default function App() {
     }
 
     if (autoStart) {
-      audioRef.current?.play(initialTime);
+      const fadeSec = settingsRef.current.fadeInOut !== false ? 0.45 : 0;
+      audioRef.current?.play(initialTime, tl.gameplayStartMs, fadeSec);
       setIsPlaying(true);
     }
   }, []);
@@ -895,6 +912,7 @@ export default function App() {
         score?: number;
         combo?: number;
         accuracy?: number;
+        server?: 'osudroid' | 'odrx';
       },
     ): Promise<boolean> => {
       const trimmed = scoreInput.trim();
@@ -909,7 +927,16 @@ export default function App() {
         if (!(await isBackendUp(controller.signal))) {
           throw new Error('Replay fetching needs the app server, so it is unavailable on the static site.');
         }
-        const res = await fetch(apiUrl(`/api/replays/fetch?input=${encodeURIComponent(trimmed)}`), {
+        const srv = apiHint?.server ?? replayServer;
+        const looksOdrx = srv === 'odrx' || /v4rx\.me|^odrx[:#]/i.test(trimmed);
+        setReplayRequestSource(
+          looksOdrx
+            ? 'Replay request from osu!droid Replay Studio to v4rx.me (ODRX)'
+            : 'Replay request from osu!droid Replay Studio to osudroid.moe / v4rx.me',
+        );
+        const qs = new URLSearchParams({ input: trimmed });
+        if (srv && srv !== 'auto') qs.set('server', srv);
+        const res = await fetch(apiUrl(`/api/replays/fetch?${qs.toString()}`), {
           signal: controller.signal,
         });
         if (!res.ok) {
@@ -917,6 +944,10 @@ export default function App() {
           throw new Error(err.error || 'Failed to load the replay.');
         }
         const scoreServerHeader = res.headers.get('X-Score-Server');
+        const resolvedServer = res.headers.get('X-Replay-Server') === 'odrx' ? 'ODRX' : 'osu!droid';
+        const upstreamHost = res.headers.get('X-Upstream-Host') || (resolvedServer === 'ODRX' ? 'v4rx.me' : 'osudroid.moe');
+        setReplayRequestSource(`Loaded by osu!droid Replay Studio from ${upstreamHost} (${resolvedServer})`);
+        const resolvedScoreId = res.headers.get('X-Score-Id') || trimmed;
         const metaRaw = res.headers.get('X-Score-Meta');
         let extMeta:
           | {
@@ -939,7 +970,7 @@ export default function App() {
           }
         }
         const mergedMeta = {
-          id: extMeta?.id ?? trimmed,
+          id: extMeta?.id ?? resolvedScoreId,
           username: extMeta?.username ?? apiHint?.username,
           hash: extMeta?.hash ?? apiHint?.hash,
           beatmapId: extMeta?.beatmapId ?? apiHint?.beatmapId,
@@ -950,7 +981,7 @@ export default function App() {
         };
         const bytes = new Uint8Array(await res.arrayBuffer());
         if (controller.signal.aborted) return false;
-        const parsed = parseOdrReplay(bytes, `Score #${mergedMeta.id}`, mergedMeta);
+        const parsed = parseOdrReplay(bytes, `${resolvedServer} #${mergedMeta.id}`, mergedMeta);
         if (scoreServerHeader === 'relax' || scoreServerHeader === 'vanilla') {
           parsed.scoreServer = scoreServerHeader;
         }
@@ -959,7 +990,7 @@ export default function App() {
 
         const avatar =
           apiHint?.avatarUrl ??
-          (extMeta?.uid ? apiUrl(`/api/osudroid/avatar/${extMeta.uid}`) : undefined);
+          (resolvedServer !== 'ODRX' && extMeta?.uid ? apiUrl(`/api/osudroid/avatar/${extMeta.uid}`) : undefined);
         setPlayerAvatarUrl(avatar);
         playerAvatarUrlRef.current = avatar;
         rendererRef.current?.setPlayerAvatarUrl(avatar);
@@ -979,12 +1010,13 @@ export default function App() {
           ...(parsed.mods.length > 0 ? { mods: parsed.mods } : {}),
           ...(parsed.modSettings ? { modSettings: nextModSettings } : {}),
         });
-        flashNotice(`Replay loaded: ${parsed.playerName}`);
+        flashNotice(`Loaded replay from ${upstreamHost} (${resolvedServer}): ${parsed.playerName}`);
         await autoFindMapForReplay(parsed, mergedMeta.beatmapId);
         return true;
       } catch (err) {
         if (!isAbortError(err)) {
           setReplayError(err instanceof Error ? err.message : 'Replay loading failed.');
+          setReplayRequestSource(null);
         }
         return false;
       } finally {
@@ -994,7 +1026,7 @@ export default function App() {
         }
       }
     },
-    [updateSettings, autoFindMapForReplay, flashNotice],
+    [replayServer, updateSettings, autoFindMapForReplay, flashNotice],
   );
 
   const handleFetchReplayByInput = useCallback(async () => {
@@ -1002,10 +1034,11 @@ export default function App() {
   }, [replayLookupInput, loadReplayByScoreInput]);
 
   const handleSearchApiPlayer = useCallback(
-    async (overrideUidOrName?: string) => {
+    async (overrideUidOrName?: string, overrideMode?: 'vanilla' | 'relax') => {
       const q = (overrideUidOrName ?? apiQuery).trim();
       if (!q) return;
       if (overrideUidOrName !== undefined) setApiQuery(q);
+      const effectiveMode = overrideMode ?? apiServerMode;
       setIsLoadingApi(true);
       setApiError(null);
       try {
@@ -1015,6 +1048,32 @@ export default function App() {
         const isUid = /^\d{1,12}$/.test(q);
         const paramKey = isUid ? 'uid' : 'username';
         const qs = new URLSearchParams({ [paramKey]: q }).toString();
+
+        const isOdrx = effectiveMode === 'relax';
+        if (isOdrx) {
+          setReplayRequestSource('Player search from osu!droid Replay Studio to v4rx.me (Relax / ODRX)');
+          const profRes = await fetch(apiUrl(`/api/odrx/profile?${qs}`)).catch(() => null);
+          if (!profRes || !profRes.ok) {
+            const errMsg =
+              profRes ? ((await profRes.json().catch(() => ({}))) as { error?: string }).error : undefined;
+            throw new Error(errMsg || 'ODRX (Relax) player not found.');
+          }
+          const pData = (await profRes.json()) as {
+            profile?: OsuDroidApiProfile;
+            scores?: OsuDroidApiScore[];
+          };
+          const mergedMap = new Map<string, OsuDroidApiScore>();
+          for (const item of pData.scores ?? []) mergedMap.set(item.scoreId, item);
+          if (pData.profile) {
+            for (const item of pData.profile.topPlays) {
+              if (!mergedMap.has(item.scoreId)) mergedMap.set(item.scoreId, item);
+            }
+          }
+          setApiProfile(pData.profile ?? null);
+          setApiScores(Array.from(mergedMap.values()));
+          setReplayRequestSource('Relax profile loaded from v4rx.me');
+          return;
+        }
 
         const [profRes, scoresRes] = await Promise.all([
           fetch(apiUrl(`/api/osudroid/profile?${qs}`)).catch(() => null),
@@ -1060,57 +1119,122 @@ export default function App() {
         setIsLoadingApi(false);
       }
     },
-    [apiQuery],
+    [apiQuery, apiServerMode],
   );
 
-  const handleLoadApiLeaderboard = useCallback(async () => {
-    const hash = beatmapRef.current?.metadata.md5?.trim().toLowerCase();
-    if (!hash || !/^[a-f0-9]{32}$/.test(hash)) {
-      setApiError('The current map has no valid MD5 hash for the leaderboard.');
-      return;
-    }
-    setIsLoadingApi(true);
-    setApiError(null);
-    try {
-      if (!(await isBackendUp())) {
-        throw new Error('The osu!droid API needs the app server, so it is unavailable on the static site.');
+  const handleLoadApiLeaderboard = useCallback(
+    async (overrideMode?: 'vanilla' | 'relax') => {
+      const hash = beatmapRef.current?.metadata.md5?.trim().toLowerCase();
+      if (!hash || !/^[a-f0-9]{32}$/.test(hash)) {
+        setApiError('The current map has no valid MD5 hash for the leaderboard.');
+        return;
       }
-      const res = await fetch(
-        apiUrl(`/api/osudroid/leaderboard?hash=${encodeURIComponent(hash)}&type=score`),
-      );
-      const data = await readJsonResponse<{ scores?: OsuDroidApiScore[]; error?: string }>(
-        res,
-        'The osu!droid leaderboard',
-      );
-      if (!res.ok) throw new Error(data.error || 'Failed to load the leaderboard.');
-      setApiScores(Array.isArray(data.scores) ? data.scores : []);
-    } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Leaderboard loading failed.');
-    } finally {
-      setIsLoadingApi(false);
-    }
-  }, []);
+      const effectiveMode = overrideMode ?? apiServerMode;
+      setIsLoadingApi(true);
+      setApiError(null);
+      try {
+        if (!(await isBackendUp())) {
+          throw new Error('The osu!droid API needs the app server, so it is unavailable on the static site.');
+        }
+        if (effectiveMode === 'relax') {
+          setReplayRequestSource('Leaderboard request from osu!droid Replay Studio to v4rx.me (Relax)');
+        }
+        const endpoint =
+          effectiveMode === 'relax'
+            ? apiUrl(`/api/odrx/leaderboard?md5=${encodeURIComponent(hash)}`)
+            : apiUrl(`/api/osudroid/leaderboard?hash=${encodeURIComponent(hash)}&type=score`);
+        const res = await fetch(endpoint);
+        const data = await readJsonResponse<{ scores?: OsuDroidApiScore[]; error?: string }>(
+          res,
+          'The osu!droid leaderboard',
+        );
+        if (!res.ok) throw new Error(data.error || 'Failed to load the leaderboard.');
+        setApiScores(Array.isArray(data.scores) ? data.scores : []);
+        if (effectiveMode === 'relax') {
+          setReplayRequestSource('Relax leaderboard loaded from v4rx.me');
+        }
+      } catch (err) {
+        setApiError(err instanceof Error ? err.message : 'Leaderboard loading failed.');
+      } finally {
+        setIsLoadingApi(false);
+      }
+    },
+    [apiServerMode],
+  );
 
-  const handleLoadApiActivity = useCallback(async () => {
-    setIsLoadingApi(true);
-    setApiError(null);
-    try {
-      if (!(await isBackendUp())) {
-        throw new Error('The osu!droid API needs the app server, so it is unavailable on the static site.');
+  const handleLoadApiActivity = useCallback(
+    async (overrideMode?: 'vanilla' | 'relax') => {
+      const effectiveMode = overrideMode ?? apiServerMode;
+      setIsLoadingApi(true);
+      setApiError(null);
+      try {
+        if (!(await isBackendUp())) {
+          throw new Error('The osu!droid API needs the app server, so it is unavailable on the static site.');
+        }
+        if (effectiveMode === 'relax') {
+          setReplayRequestSource('Top players request from osu!droid Replay Studio to v4rx.me (Relax)');
+          const res = await fetch(apiUrl('/api/odrx/top-players'));
+          const data = await readJsonResponse<{
+            players?: Array<{ id?: number; uid?: number; username?: string; pp?: number }>;
+            error?: string;
+          }>(res, 'The ODRX top players');
+          if (!res.ok) throw new Error(data.error || 'Failed to load the ODRX top players.');
+          const players = Array.isArray(data.players) ? data.players : [];
+          setApiActivity(
+            players.slice(0, 30).map((pl, idx) => ({
+              uid: pl.uid ?? pl.id ?? 0,
+              username: pl.username ?? `Player #${pl.uid ?? pl.id ?? idx + 1}`,
+              filename: `${Math.round(pl.pp ?? 0)}pp - Relax (ODRX)`,
+              mark: 'SS',
+              mapRank: idx + 1,
+              avatarUrl: apiUrl('/api/osudroid/avatar/0'),
+            })),
+          );
+          setReplayRequestSource('Relax top players loaded from v4rx.me');
+          return;
+        }
+        const res = await fetch(apiUrl('/api/osudroid/activity'));
+        const data = await readJsonResponse<{ items?: OsuDroidActivityItem[]; error?: string }>(
+          res,
+          'The osu!droid activity feed',
+        );
+        if (!res.ok) throw new Error(data.error || 'Failed to load the activity feed.');
+        setApiActivity(Array.isArray(data.items) ? data.items : []);
+      } catch (err) {
+        setApiError(err instanceof Error ? err.message : 'Activity loading failed.');
+      } finally {
+        setIsLoadingApi(false);
       }
-      const res = await fetch(apiUrl('/api/osudroid/activity'));
-      const data = await readJsonResponse<{ items?: OsuDroidActivityItem[]; error?: string }>(
-        res,
-        'The osu!droid activity feed',
-      );
-      if (!res.ok) throw new Error(data.error || 'Failed to load the activity feed.');
-      setApiActivity(Array.isArray(data.items) ? data.items : []);
-    } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Activity loading failed.');
-    } finally {
-      setIsLoadingApi(false);
-    }
-  }, []);
+    },
+    [apiServerMode],
+  );
+
+  const handleApiServerModeChange = useCallback(
+    (nextMode: 'vanilla' | 'relax') => {
+      setApiServerMode(nextMode);
+      setApiError(null);
+      setApiProfile(null);
+      setApiScores([]);
+      setApiActivity([]);
+      if (apiMode === 'leaderboard' && beatmapRef.current) {
+        void handleLoadApiLeaderboard(nextMode);
+      } else if (apiMode === 'activity') {
+        void handleLoadApiActivity(nextMode);
+      } else if (apiMode === 'search' && apiQuery.trim()) {
+        void handleSearchApiPlayer(apiQuery.trim(), nextMode);
+      }
+    },
+    [apiMode, apiQuery, handleLoadApiLeaderboard, handleLoadApiActivity, handleSearchApiPlayer],
+  );
+
+  const handleReplayServerChange = useCallback(
+    (srv: ReplayServerSource) => {
+      setReplayServer(srv);
+      if (srv === 'odrx') setApiServerMode('relax');
+      else if (srv === 'osudroid') setApiServerMode('vanilla');
+    },
+    [],
+  );
 
   const handleApiModeChange = useCallback(
     (mode: 'search' | 'leaderboard' | 'activity') => {
@@ -1139,12 +1263,13 @@ export default function App() {
           score: sc.score,
           combo: sc.combo,
           accuracy: sc.accuracy,
+          server: sc.server ?? (apiServerMode === 'relax' ? 'odrx' : 'osudroid'),
         });
       } finally {
         setLoadingScoreId(null);
       }
     },
-    [loadReplayByScoreInput],
+    [loadReplayByScoreInput, apiServerMode],
   );
 
   const handleUploadReplayFile = useCallback(
@@ -1386,19 +1511,20 @@ export default function App() {
       setIsPlaying(false);
     } else {
       const tl = getRenderTimeline(beatmapRef.current, settingsRef.current);
-      const minMs = -tl.introMs;
-      const maxMs = tl.mapDurationMs + tl.outroMs;
+      const minMs = tl.minTimeMs;
+      const maxMs = tl.maxTimeMs;
       let startAt = currentTimeRef.current;
       if (startAt >= maxMs - 100 || startAt < minMs) startAt = minMs;
-      audioRef.current.play(startAt);
+      const fadeSec = settingsRef.current.fadeInOut !== false && startAt <= minMs + 20 ? 0.45 : 0;
+      audioRef.current.play(startAt, tl.gameplayStartMs, fadeSec);
       setIsPlaying(true);
     }
   }, []);
 
   const handleSeek = useCallback((timeMs: number) => {
     const tl = getRenderTimeline(beatmapRef.current, settingsRef.current);
-    const minMs = -tl.introMs;
-    const maxMs = tl.mapDurationMs + tl.outroMs;
+    const minMs = tl.minTimeMs;
+    const maxMs = tl.maxTimeMs;
     const clamped = Math.max(minMs, Math.min(maxMs, timeMs));
     audioRef.current?.seek(clamped);
     rendererRef.current?.resetEphemeral();
@@ -1408,10 +1534,11 @@ export default function App() {
 
   const handleRestart = useCallback(() => {
     const tl = getRenderTimeline(beatmapRef.current, settingsRef.current);
-    const startMs = -tl.introMs;
+    const startMs = tl.minTimeMs;
     handleSeek(startMs);
     if (!isPlayingRef.current && beatmapRef.current && audioRef.current) {
-      audioRef.current.play(startMs);
+      const fadeSec = settingsRef.current.fadeInOut !== false ? 0.45 : 0;
+      audioRef.current.play(startMs, tl.gameplayStartMs, fadeSec);
       setIsPlaying(true);
     }
   }, [handleSeek]);
@@ -2741,15 +2868,20 @@ export default function App() {
             onLoadDemoBeatmap={onLoadDemoBeatmapCb}
             replay={replay}
             replayLookupInput={replayLookupInput}
+            replayServer={replayServer}
+            replayRequestSource={replayRequestSource}
             isFetchingReplay={isFetchingReplay}
             isLookingUpMap={isLookingUpMap}
             replayError={replayError}
             onReplayLookupChange={setReplayLookupInput}
+            onReplayServerChange={handleReplayServerChange}
             onFetchReplayByInput={onFetchReplayByInputCb}
             onCancelReplayFetch={cancelReplayFetch}
             onUploadReplayFile={onUploadReplayFileCb}
             onClearReplay={handleClearReplay}
             onFindMapForReplay={onFindMapForReplayCb}
+            apiServerMode={apiServerMode}
+            onApiServerModeChange={handleApiServerModeChange}
             apiMode={apiMode}
             apiQuery={apiQuery}
             apiProfile={apiProfile}
@@ -2954,8 +3086,8 @@ export default function App() {
           <TimelineBar
             currentTimeMs={currentTimeMs}
             durationMs={beatmap?.metadata.duration ?? 0}
-            minTimeMs={-activeTimeline.introMs}
-            maxTimeMs={activeTimeline.mapDurationMs + activeTimeline.outroMs}
+            minTimeMs={activeTimeline.minTimeMs}
+            maxTimeMs={activeTimeline.maxTimeMs}
             isPlaying={isPlaying}
             playbackRate={settings.playbackRate}
             musicVolume={settings.musicVolume}

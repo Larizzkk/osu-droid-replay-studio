@@ -98,11 +98,20 @@ async function safeFetch(url: string, options?: { timeoutMs?: number; headers?: 
   const timeout = setTimeout(() => controller.abort(), options?.timeoutMs ?? REQUEST_TIMEOUT_MS);
   try {
     for (let hop = 0; hop <= 4; hop++) {
+      const isOdrxHost = current.hostname === 'v4rx.me' || current.hostname.endsWith('.v4rx.me');
       const res = await fetch(current.toString(), {
         signal: controller.signal,
         redirect: 'manual',
         headers: {
-          'User-Agent': 'osu-droid-replay-studio/1.0',
+          'User-Agent': isOdrxHost
+            ? 'osu-droid-replay-studio/1.0 (Renderer; ODRX Client)'
+            : 'osu-droid-replay-studio/1.0',
+          ...(isOdrxHost
+            ? {
+                'X-Requested-By': 'osu-droid-replay-studio',
+                'X-Renderer': 'osu-droid-replay-studio',
+              }
+            : {}),
           ...(options?.headers ?? {}),
         },
       });
@@ -161,15 +170,26 @@ function setCache(key: string, data: Buffer, contentType: string, ttlMs = 30 * 6
   assetCache.set(key, { data, contentType, expiresAt: Date.now() + ttlMs });
 }
 
+function detectReplayServerHint(rawInput: string, explicitServer?: unknown): 'auto' | 'osudroid' | 'odrx' {
+  const srv = String(explicitServer ?? '').trim().toLowerCase();
+  if (srv === 'odrx' || srv === 'v4rx') return 'odrx';
+  if (srv === 'osudroid' || srv === 'droid') return 'osudroid';
+  const low = rawInput.trim().toLowerCase();
+  if (low.includes('v4rx.me') || low.startsWith('odrx:') || low.startsWith('odrx#')) return 'odrx';
+  if (low.includes('osudroid.moe') || low.startsWith('osudroid:')) return 'osudroid';
+  return 'auto';
+}
+
 function parseScoreIdInput(rawInput: string): string | null {
   const trimmed = rawInput.trim();
   if (!trimmed) return null;
   if (/^\d{1,12}$/.test(trimmed)) return trimmed;
-  // Support osudroid.moe / new.osudroid.moe / v4rx.me score and replay links
-  const match = trimmed.match(/(?:score|replay|leaderboard|scoreid)[=/:-]?(\d{4,12})/i)
-    ?? trimmed.match(/[?&](?:id|scoreId|score_id)=(\d{4,12})/i)
-    ?? trimmed.match(/\/upload\/(\d{1,12})(?:\.odr)?(?:$|[/?#])/i)
-    ?? trimmed.match(/\/(\d{5,12})(?:$|[/?#])/);
+  // Support osudroid.moe / new.osudroid.moe / v4rx.me links (e.g. https://v4rx.me/api/upload/278426.odr) and prefixes
+  const match =
+    trimmed.match(/^(?:odrx|v4rx|osudroid)[:#](\d{1,12})$/i) ??
+    trimmed.match(/(?:score|replay|leaderboard|scoreid|upload)[=/:-]+(\d{4,12})(?:\.odr)?/i) ??
+    trimmed.match(/[?&](?:id|scoreId|score_id)=(\d{4,12})/i) ??
+    trimmed.match(/\/(\d{4,12})(?:\.odr)?(?:$|[/?#])/i);
   return match ? match[1] : null;
 }
 
@@ -353,10 +373,11 @@ async function lookupBeatmapInternal(params: {
 
   // 1. Exact MD5 lookup
   if (md5) {
-    const md5Endpoints: Array<{ mirror: 'osudirect' | 'catboy'; url: string }> = [
+    const md5Endpoints: Array<{ mirror: 'osudirect' | 'catboy' | 'v4rx'; url: string }> = [
       { mirror: 'osudirect', url: `https://osu.direct/api/v2/md5/${md5}` },
       { mirror: 'osudirect', url: `https://osu.direct/api/md5/${md5}` },
       { mirror: 'catboy', url: `https://catboy.best/api/v2/md5/${md5}` },
+      { mirror: 'v4rx', url: `https://v4rx.me/api/beatmap?md5=${md5}` },
     ];
     for (const c of md5Endpoints) {
       try {
@@ -371,10 +392,11 @@ async function lookupBeatmapInternal(params: {
             ? (rawObj.data as Record<string, unknown>)
             : rawObj;
         const setObj = obj.beatmapset && typeof obj.beatmapset === 'object' ? (obj.beatmapset as Record<string, unknown>) : undefined;
-        const setId = Math.trunc(finiteNum(obj.beatmapset_id ?? obj.ParentSetID ?? setObj?.id, 0));
+        const setId = Math.trunc(finiteNum(obj.beatmapset_id ?? obj.ParentSetID ?? obj.set_id ?? setObj?.id, 0));
         const foundDiffId = Math.trunc(finiteNum(obj.id ?? obj.BeatmapID, 0));
         if (setId > 0) {
-          const fullSet = await fetchFullSet(setId, c.mirror);
+          const preferMirror = c.mirror === 'v4rx' ? 'osudirect' : c.mirror;
+          const fullSet = await fetchFullSet(setId, preferMirror);
           return {
             errors,
             result: {
@@ -385,7 +407,7 @@ async function lookupBeatmapInternal(params: {
                 creator: pickCleanStr(setObj?.creator, obj.creator) || '-',
                 status: pickCleanStr(setObj?.status, obj.status) || 'pending',
                 bpm: finiteNum(obj.bpm ?? setObj?.bpm, 0),
-                source: c.mirror,
+                source: preferMirror,
                 coverUrl: `/api/maps/cover/${setId}`,
                 beatmaps: foundDiffId > 0
                   ? [
@@ -732,24 +754,31 @@ app.get('/api/replays/fetch', async (req, res) => {
     });
     return;
   }
+  const serverHint = detectReplayServerHint(rawInput, req.query.server);
 
-  // Official osu!droid endpoints first, then the relax server (od!rx on v4rx.me).
-  const officialReplayUrls = [
-    `https://new.osudroid.moe/api2/frontend/score/${scoreId}/replay`,
-    `https://osudroid.moe/api/upload/${scoreId}.odr`,
-    `https://new.osudroid.moe/api/upload/${scoreId}.odr`,
-    `https://osudroid.moe/api2/frontend/score/${scoreId}/replay`,
+  const osudroidUrls: Array<{ url: string; server: 'osudroid' }> = [
+    { url: `https://new.osudroid.moe/api2/frontend/score/${scoreId}/replay`, server: 'osudroid' },
+    { url: `https://osudroid.moe/api/upload/${scoreId}.odr`, server: 'osudroid' },
+    { url: `https://new.osudroid.moe/api/upload/${scoreId}.odr`, server: 'osudroid' },
+    { url: `https://osudroid.moe/api2/frontend/score/${scoreId}/replay`, server: 'osudroid' },
   ];
-  const relaxReplayUrl = `https://v4rx.me/api/upload/${scoreId}.odr`;
-  // A pasted relax link points at that server, so try it before the official hosts.
-  const replayUrls = /v4rx\.me/i.test(rawInput)
-    ? [relaxReplayUrl, ...officialReplayUrls]
-    : [...officialReplayUrls, relaxReplayUrl];
+  const odrxUrls: Array<{ url: string; server: 'odrx' }> = [
+    { url: `https://v4rx.me/api/upload/${scoreId}.odr`, server: 'odrx' },
+  ];
+  const replayCandidates =
+    serverHint === 'odrx'
+      ? odrxUrls
+      : serverHint === 'osudroid'
+        ? osudroidUrls
+        : [...osudroidUrls, ...odrxUrls];
 
-  const metaUrls = [
-    `https://new.osudroid.moe/api2/frontend/score/${scoreId}`,
-    `https://osudroid.moe/api2/frontend/score/${scoreId}`,
-  ];
+  const metaUrls =
+    serverHint === 'odrx'
+      ? []
+      : [
+          `https://new.osudroid.moe/api2/frontend/score/${scoreId}`,
+          `https://osudroid.moe/api2/frontend/score/${scoreId}`,
+        ];
 
   let scoreMeta: Record<string, unknown> | null = null;
   for (const url of metaUrls) {
@@ -765,28 +794,31 @@ app.get('/api/replays/fetch', async (req, res) => {
   }
 
   const errors: string[] = [];
-  for (const url of replayUrls) {
+  for (const item of replayCandidates) {
     try {
-      const r = await safeFetch(url, { timeoutMs: 15_000 });
+      const r = await safeFetch(item.url, { timeoutMs: 15_000 });
       if (!r.ok) {
-        errors.push(`${new URL(url).hostname}: HTTP ${r.status}`);
+        errors.push(`${new URL(item.url).hostname}: HTTP ${r.status}`);
         continue;
       }
       const contentType = r.headers.get('content-type') ?? '';
       const buffer = await readBoundedBuffer(r, MAX_REPLAY_BYTES);
       // Some hosts answer 200 with an HTML error page instead of replay bytes.
       if (contentType.includes('text/html') || buffer.byteLength === 0 || buffer[0] === 0x3c) {
-        errors.push(`${new URL(url).hostname}: not a replay file`);
+        errors.push(`${new URL(item.url).hostname}: not a replay file`);
         continue;
       }
       if (buffer.byteLength < 16) {
-        errors.push(`${new URL(url).hostname}: empty replay`);
+        errors.push(`${new URL(item.url).hostname}: empty replay`);
         continue;
       }
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader('X-Score-Id', scoreId);
-      res.setHeader('X-Score-Server', new URL(url).hostname === 'v4rx.me' ? 'relax' : 'vanilla');
-      if (scoreMeta) {
+      res.setHeader('X-Score-Server', item.server === 'odrx' ? 'relax' : 'vanilla');
+      res.setHeader('X-Replay-Server', item.server);
+      res.setHeader('X-Renderer-Client', 'osu-droid-replay-studio');
+      res.setHeader('X-Upstream-Host', new URL(item.url).hostname);
+      if (scoreMeta && item.server === 'osudroid') {
         const metaHeader = Buffer.from(
           JSON.stringify({
             id: scoreId,
@@ -808,7 +840,7 @@ app.get('/api/replays/fetch', async (req, res) => {
       res.send(buffer);
       return;
     } catch (err) {
-      errors.push(`${new URL(url).hostname}: ${err instanceof Error ? err.message : 'failed'}`);
+      errors.push(`${new URL(item.url).hostname}: ${err instanceof Error ? err.message : 'failed'}`);
     }
   }
 
@@ -819,10 +851,21 @@ app.get('/api/replays/fetch', async (req, res) => {
   });
 });
 
-// ================= osu!droid API v2 Proxy (https://new.osudroid.moe/api2/docs) =================
+// ================= osu!droid API v2 & ODRX (v4rx.me) Proxy =================
 
 function formatApiMods(rawMods: unknown): string {
-  if (typeof rawMods === 'string') return rawMods;
+  if (typeof rawMods === 'string') {
+    const trimmed = rawMods.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (Array.isArray(parsed)) return formatApiMods(parsed);
+      } catch {
+        // fall through to raw string
+      }
+    }
+    return rawMods;
+  }
   if (Array.isArray(rawMods)) {
     return rawMods
       .map((item) => {
@@ -1191,6 +1234,271 @@ app.get('/api/osudroid/leaderboard', async (req, res) => {
     res.send(out);
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'osu!droid API error' });
+  }
+});
+
+// ================= ODRX Server Proxy (https://v4rx.me/docs) =================
+
+function normalizeOdrxScore(
+  raw: Record<string, unknown>,
+  fallbackUsername?: string,
+  fallbackHash?: string,
+): ReturnType<typeof normalizeOsuDroidScore> {
+  const scoreId = String(raw.id ?? '').trim();
+  if (!/^\d{1,12}$/.test(scoreId)) return null;
+
+  const playerObj =
+    raw.player && typeof raw.player === 'object' ? (raw.player as Record<string, unknown>) : undefined;
+  const beatmapObj =
+    raw.beatmap && typeof raw.beatmap === 'object' ? (raw.beatmap as Record<string, unknown>) : undefined;
+
+  const uid = Math.max(0, Math.round(finiteNum(raw.player_id ?? playerObj?.id, 0)));
+  const username =
+    pickCleanStr(playerObj?.username, raw.username, fallbackUsername) || (uid > 0 ? `Player #${uid}` : 'Player');
+
+  let accuracy = finiteNum(raw.accuracy, 1);
+  if (accuracy > 1.0001) accuracy /= 100;
+  accuracy = Math.max(0, Math.min(1, accuracy));
+
+  const rawHash = pickCleanStr(raw.md5, beatmapObj?.md5, fallbackHash).toLowerCase();
+  const beatmapId = Math.trunc(finiteNum(raw.beatmap_id ?? beatmapObj?.id, 0)) || undefined;
+
+  const bArtist = pickCleanStr(beatmapObj?.artist);
+  const bTitle = pickCleanStr(beatmapObj?.title);
+  const bVer = pickCleanStr(beatmapObj?.version);
+  const fullName =
+    pickCleanStr(beatmapObj?.full) ||
+    (bArtist && bTitle ? `${bArtist} - ${bTitle}${bVer ? ` [${bVer}]` : ''}` : '') ||
+    (beatmapId ? `Beatmap #${beatmapId}` : 'Untitled');
+
+  const safeOptNum = (v: unknown): number | undefined => {
+    if (v === undefined || v === null || v === '') return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : undefined;
+  };
+
+  return {
+    scoreId,
+    uid,
+    username,
+    filename: fullName,
+    hash: /^[a-f0-9]{32}$/.test(rawHash) ? rawHash : '',
+    beatmapId,
+    score: Math.max(0, finiteNum(raw.score, 0)),
+    combo: Math.max(0, Math.round(finiteNum(raw.max_combo ?? raw.combo, 0))),
+    mark: pickCleanStr(raw.grade, raw.mark) || 'C',
+    mods: formatApiMods(raw.mods ?? raw.standard_mods),
+    accuracy,
+    pp: safeOptNum(raw.pp),
+    perfect: safeOptNum(raw.h300),
+    good: safeOptNum(raw.h100),
+    bad: safeOptNum(raw.h50),
+    miss: safeOptNum(raw.hmiss),
+    date: (raw.date as string | number | undefined) ?? undefined,
+    avatarUrl: '/api/osudroid/avatar/0',
+    server: 'odrx' as const,
+  } as ReturnType<typeof normalizeOsuDroidScore> & { server: 'odrx' };
+}
+
+app.get('/api/odrx/profile', async (req, res) => {
+  const uid = String(req.query.uid ?? '').trim();
+  const username = String(req.query.username ?? '').trim();
+
+  if (uid && !/^\d{1,12}$/.test(uid)) {
+    res.status(400).json({ error: 'Invalid ODRX player UID.' });
+    return;
+  }
+  if (!uid && (!username || !/^[a-zA-Z0-9_\-\s\[\].]{1,32}$/.test(username))) {
+    res.status(400).json({ error: 'Provide an ODRX player UID or username.' });
+    return;
+  }
+
+  const cacheKey = `odrx:profile:${uid || username.toLowerCase()}`;
+  const cached = assetCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(cached.data);
+    return;
+  }
+
+  const userUrl = uid
+    ? `https://v4rx.me/api/get_user?id=${encodeURIComponent(uid)}`
+    : `https://v4rx.me/api/get_user?username=${encodeURIComponent(username)}`;
+
+  try {
+    const r = await safeFetch(userUrl, { timeoutMs: 10_000 });
+    if (r.status === 404) {
+      res.status(404).json({ error: 'Player not found on the ODRX server (v4rx.me).' });
+      return;
+    }
+    if (!r.ok) {
+      res.status(r.status).json({ error: `ODRX API HTTP ${r.status}` });
+      return;
+    }
+    const body = (await r.json()) as { status?: string; data?: Record<string, unknown> };
+    const uData = body?.data;
+    if (!uData || typeof uData !== 'object') {
+      res.status(404).json({ error: 'Player not found on the ODRX server (v4rx.me).' });
+      return;
+    }
+    const resolvedUid = Math.max(0, Math.round(finiteNum(uData.id, 0)));
+    const resolvedUsername = pickCleanStr(uData.username, username) || `Player #${resolvedUid}`;
+    const stats = uData.stats && typeof uData.stats === 'object' ? (uData.stats as Record<string, unknown>) : {};
+
+    let acc = finiteNum(stats.accuracy, 0);
+    if (acc > 1.0001) acc /= 100;
+
+    // Fetch top_scores, get_scores (recent/ordered), and recent in parallel
+    const [topRes, scoresRes, recentRes] = await Promise.all([
+      safeFetch(`https://v4rx.me/api/top_scores?id=${resolvedUid}&limit=50`, { timeoutMs: 10_000 }).catch(() => null),
+      safeFetch(`https://v4rx.me/api/get_scores?id=${resolvedUid}&limit=50`, { timeoutMs: 10_000 }).catch(() => null),
+      safeFetch(`https://v4rx.me/api/recent?id=${resolvedUid}`, { timeoutMs: 8_000 }).catch(() => null),
+    ]);
+
+    const merged = new Map<string, NonNullable<ReturnType<typeof normalizeOdrxScore>>>();
+    const ingestPayload = async (resp: Response | null) => {
+      if (!resp || !resp.ok) return [];
+      const json = (await resp.json().catch(() => null)) as { data?: unknown } | null;
+      const d = json?.data;
+      const list = Array.isArray(d) ? d : d && typeof d === 'object' ? [d] : [];
+      const normalized: NonNullable<ReturnType<typeof normalizeOdrxScore>>[] = [];
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const sc = normalizeOdrxScore(item as Record<string, unknown>, resolvedUsername);
+        if (sc) {
+          normalized.push(sc);
+          if (!merged.has(sc.scoreId)) merged.set(sc.scoreId, sc);
+        }
+      }
+      return normalized;
+    };
+
+    const topPlays = await ingestPayload(topRes);
+    await ingestPayload(recentRes);
+    await ingestPayload(scoresRes);
+
+    const payload = {
+      requestedBy: 'osu!droid Replay Studio',
+      upstream: 'v4rx.me',
+      profile: {
+        uid: resolvedUid,
+        username: resolvedUsername,
+        globalRank: Math.round(finiteNum(uData.pp_rank, 0)),
+        countryRank: Math.round(finiteNum(uData.pp_country_rank, 0)),
+        region: pickCleanStr(uData.country),
+        overallScore: finiteNum(stats.total_score ?? stats.ranked_score, 0),
+        overallPp: finiteNum(stats.pp, 0),
+        overallAccuracy: Math.max(0, Math.min(1, acc)),
+        playcount: Math.round(finiteNum(stats.playcount, 0)),
+        avatarUrl: '/api/osudroid/avatar/0',
+        topPlays,
+        server: 'odrx' as const,
+      },
+      scores: Array.from(merged.values()),
+    };
+    const out = Buffer.from(JSON.stringify(payload), 'utf8');
+    setCache(cacheKey, out, 'application/json', 30_000);
+    res.setHeader('X-Renderer-Client', 'osu-droid-replay-studio');
+    res.setHeader('X-Upstream-Host', 'v4rx.me');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(out);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'ODRX API error' });
+  }
+});
+
+app.get('/api/odrx/leaderboard', async (req, res) => {
+  const hash = String(req.query.md5 ?? req.query.hash ?? '').trim().toLowerCase();
+  const modsRaw = String(req.query.mods ?? '').trim().toUpperCase();
+  if (!/^[a-f0-9]{32}$/.test(hash)) {
+    res.status(400).json({ error: 'Invalid beatmap MD5 hash.' });
+    return;
+  }
+  const mods = modsRaw && /^[A-Z0-9]{2,16}$/.test(modsRaw) ? modsRaw : '';
+
+  const cacheKey = `odrx:lb:${hash}:${mods || 'all'}`;
+  const cached = assetCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.setHeader('X-Renderer-Client', 'osu-droid-replay-studio');
+    res.setHeader('X-Upstream-Host', 'v4rx.me');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(cached.data);
+    return;
+  }
+
+  try {
+    const qs = new URLSearchParams({ md5: hash });
+    if (mods) qs.set('mods', mods);
+    const r = await safeFetch(`https://v4rx.me/api/beatmap_leaderboard?${qs.toString()}`, {
+      timeoutMs: 10_000,
+    });
+    if (!r.ok) {
+      res.status(r.status).json({ error: `ODRX API HTTP ${r.status}` });
+      return;
+    }
+    const body = (await r.json()) as { data?: unknown };
+    const list = Array.isArray(body?.data) ? body.data : [];
+    const scores = list
+      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+      .map((item) => normalizeOdrxScore(item, undefined, hash))
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    const out = Buffer.from(
+      JSON.stringify({ requestedBy: 'osu!droid Replay Studio', upstream: 'v4rx.me', hash, scores }),
+      'utf8',
+    );
+    setCache(cacheKey, out, 'application/json', 25_000);
+    res.setHeader('X-Renderer-Client', 'osu-droid-replay-studio');
+    res.setHeader('X-Upstream-Host', 'v4rx.me');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(out);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'ODRX API error' });
+  }
+});
+
+app.get('/api/odrx/top-players', async (_req, res) => {
+  const cacheKey = 'odrx:top-players';
+  const cached = assetCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.setHeader('X-Renderer-Client', 'osu-droid-replay-studio');
+    res.setHeader('X-Upstream-Host', 'v4rx.me');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(cached.data);
+    return;
+  }
+  try {
+    const r = await safeFetch('https://v4rx.me/api/leaderboard?type=pp&limit=40', { timeoutMs: 10_000 });
+    if (!r.ok) {
+      res.status(r.status).json({ error: `ODRX API HTTP ${r.status}` });
+      return;
+    }
+    const body = (await r.json()) as { data?: unknown };
+    const list = Array.isArray(body?.data) ? body.data : [];
+    const players = list
+      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+      .map((x) => {
+        const st = x.stats && typeof x.stats === 'object' ? (x.stats as Record<string, unknown>) : {};
+        let acc = finiteNum(st.accuracy, 0);
+        if (acc > 1.0001) acc /= 100;
+        return {
+          uid: Math.round(finiteNum(x.id, 0)),
+          username: pickCleanStr(x.username) || 'Player',
+          country: pickCleanStr(x.country),
+          ppRank: Math.round(finiteNum(x.pp_rank, 0)),
+          pp: finiteNum(st.pp, 0),
+          accuracy: Math.max(0, Math.min(1, acc)),
+          playcount: Math.round(finiteNum(st.playcount, 0)),
+          avatarUrl: '/api/osudroid/avatar/0',
+        };
+      })
+      .filter((p) => p.uid > 0);
+    const out = Buffer.from(JSON.stringify({ players }), 'utf8');
+    setCache(cacheKey, out, 'application/json', 30_000);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(out);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'ODRX API error' });
   }
 });
 

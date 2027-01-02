@@ -464,6 +464,31 @@ export type HudPresetId =
   | 'tosu-simplistic'
   | 'tosu-minimal'
   | 'tosu-osulike'
+  | 'tosu-nekomimi'
+  | 'tosu-broadcast'
+  | 'tosu-glass'
+  | 'tosu-tokyo'
+  | 'tosu-kuro'
+  | 'tosu-paradox'
+  | 'dr-cpol-arms'
+  | 'dr-cpol-panels'
+  | 'dr-extra'
+  | 'ord-stable-plus'
+  | 'ord-showcase'
+  | 'ord-arc'
+  | 'ord-block'
+  | 'ord-hairline'
+  | 'ord-arcade'
+  | 'ord-riso'
+  | 'ord-visor'
+  | 'ord-facet'
+  | 'ord-arc-vertical'
+  | 'ord-block-vertical'
+  | 'ord-hairline-vertical'
+  | 'ord-arcade-vertical'
+  | 'ord-riso-vertical'
+  | 'ord-visor-vertical'
+  | 'ord-facet-vertical'
   | 'off';
 
 export interface RenderSettings {
@@ -477,6 +502,8 @@ export interface RenderSettings {
   showComboNumbers: boolean; // toggle NumberedCirclePiece digits
   includeIntro: boolean; // optional pre-gameplay beatmap card intro
   includeOutro: boolean; // optional post-gameplay ranking screen outro
+  skipIntro?: boolean; // auto-skip long empty map intros (> 4.5s before first object)
+  fadeInOut?: boolean; // smooth fade-in from black at start & fade-out to black at end
   cursorSize: number; // 0.5..2.0
   cursorTrailLength: number; // 0..40 points
   longTrailEnabled?: boolean; // danser-go ForceLongTrail (additive dense trail)
@@ -582,6 +609,8 @@ export interface BattlePlayerEntry {
   error?: string;
 }
 
+export type ReplayServerSource = 'auto' | 'osudroid' | 'odrx';
+
 export interface OsuDroidApiScore {
   scoreId: string;
   uid: number;
@@ -602,6 +631,7 @@ export interface OsuDroidApiScore {
   date?: string | number;
   rank?: number;
   avatarUrl: string;
+  server?: 'osudroid' | 'odrx';
 }
 
 export interface OsuDroidApiProfile {
@@ -616,6 +646,7 @@ export interface OsuDroidApiProfile {
   playcount: number;
   avatarUrl: string;
   topPlays: OsuDroidApiScore[];
+  server?: 'osudroid' | 'odrx';
 }
 
 export interface RenderJobState {

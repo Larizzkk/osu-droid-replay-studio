@@ -6,6 +6,7 @@ import type {
   RenderSettings,
 } from '../types/osu';
 import type { ComputedDifficulty } from './osuParser';
+import { drawStreamerHud } from './streamerHudRenderers';
 
 export interface TosuJudgementSample {
   time: number;
@@ -459,9 +460,11 @@ export function drawTosuFullScreenHud(t: TosuHudContext): TosuHudBounds {
     case 'tosu-osulike':
       bounds = drawOsuLikeOverlay(t, s);
       break;
-    default:
-      bounds = drawSimpleOverlay(t, s);
+    default: {
+      const streamerBounds = drawStreamerHud(t, s);
+      bounds = streamerBounds ?? drawSimpleOverlay(t, s);
       break;
+    }
   }
 
   ctx.restore();

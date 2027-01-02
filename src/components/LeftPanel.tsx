@@ -35,6 +35,7 @@ import type {
   RenderJobState,
   RenderSettings,
   ReplayData,
+  ReplayServerSource,
   SkinAssets,
   SkinLibraryItem,
   SkinPresetId,
@@ -45,6 +46,7 @@ import type {
 import { calculateBaseTrackRate } from '../engine/osuParser';
 import { apiOrigin } from '../lib/http';
 import { HUD_PRESETS, getHudPresetPatch, resolveHudPreset } from '../engine/hudPresets';
+import { getRenderTimeline } from '../engine/renderer';
 import { BUILTIN_SKIN_PRESETS } from '../engine/skinPresets';
 import { getModIconUrl } from '../engine/modIcons';
 import { SkinLibrarySection } from './SkinLibrarySection';
@@ -89,16 +91,21 @@ interface LeftPanelProps {
   // Replay state
   replay: ReplayData | null;
   replayLookupInput: string;
+  replayServer: ReplayServerSource;
+  replayRequestSource: string | null;
   isFetchingReplay: boolean;
   isLookingUpMap: boolean;
   replayError: string | null;
   onReplayLookupChange: (val: string) => void;
+  onReplayServerChange: (srv: ReplayServerSource) => void;
   onFetchReplayByInput: () => void;
   onCancelReplayFetch: () => void;
   onUploadReplayFile: (file: File) => void;
   onClearReplay: () => void;
   onFindMapForReplay: () => void;
-  // osu!droid API v2 replay picker
+  // osu!droid API v2 / ODRX replay picker
+  apiServerMode: 'vanilla' | 'relax';
+  onApiServerModeChange: (mode: 'vanilla' | 'relax') => void;
   apiMode: 'search' | 'leaderboard' | 'activity';
   apiQuery: string;
   apiProfile: OsuDroidApiProfile | null;
@@ -584,9 +591,33 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
         {activeTab === 'replay' && (
           <>
             <div className="space-y-3">
-              <h2 className="font-display text-sm font-semibold text-[#FAF4F7]">
-                Replay
-              </h2>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-sm font-semibold text-[#FAF4F7]">
+                  Replay
+                </h2>
+                <div className="flex items-center gap-0.5 bg-[#000000] p-0.5 rounded-md border border-[#241B21]">
+                  {(
+                    [
+                      { id: 'auto', label: 'Auto' },
+                      { id: 'osudroid', label: 'Droid' },
+                      { id: 'odrx', label: 'ODRX' },
+                    ] as Array<{ id: ReplayServerSource; label: string }>
+                  ).map((srv) => (
+                    <button
+                      key={srv.id}
+                      type="button"
+                      onClick={() => props.onReplayServerChange(srv.id)}
+                      className={`px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer transition-colors ${
+                        props.replayServer === srv.id
+                          ? 'bg-[#26161E] text-[#F4A9C4]'
+                          : 'text-[#9A8590] hover:text-[#FAF4F7]'
+                      }`}
+                    >
+                      {srv.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
               <form
                 onSubmit={(e) => {
@@ -599,7 +630,11 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                   type="text"
                   value={props.replayLookupInput}
                   onChange={(e) => props.onReplayLookupChange(e.target.value)}
-                  placeholder="Score ID or osudroid.moe link"
+                  placeholder={
+                    props.replayServer === 'odrx'
+                      ? 'ODRX score ID or v4rx.me/api/upload/278426.odr'
+                      : 'Score ID or osudroid.moe / v4rx.me link'
+                  }
                   className="flex-1 min-w-0 h-9 px-3 rounded-md bg-[#000000] border border-[#241B21] text-xs font-mono text-[#FAF4F7] placeholder:text-[#9A8590] placeholder:font-sans focus:outline-none focus:border-[#F4A9C4]"
                 />
                 {props.isFetchingReplay ? (
@@ -640,6 +675,13 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 <Upload className="w-3.5 h-3.5 text-[#F4A9C4]" />
                 <span>Open .odr / .edr / .osr file</span>
               </button>
+
+              {props.replayRequestSource && (
+                <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-[#120E12] border border-[#2C1F27] text-[10px] font-mono text-[#D6BFC9]">
+                  {props.isFetchingReplay && <Loader2 className="w-3 h-3 shrink-0 animate-spin text-[#F4A9C4]" />}
+                  <span className="truncate">{props.replayRequestSource}</span>
+                </div>
+              )}
 
               {props.replayError && (
                 <div className="flex items-start gap-2 p-3 rounded-md bg-[#2A1118] border border-[#F28B9E]/30 text-xs text-[#F9C7D1]">
@@ -784,15 +826,46 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
               )}
             </div>
 
-            {/* osu!droid API v2 Replay Browser */}
+            {/* Vanilla (osu!droid) / Relax (ODRX) Leaderboard & Scores Browser */}
             <div className="pt-4 border-t border-[#241B21] space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#FAF4F7]">osu!droid API v2</span>
+                <span className="text-xs font-semibold text-[#FAF4F7]">
+                  {props.apiServerMode === 'relax' ? 'Relax leaderboard (ODRX)' : 'Vanilla leaderboard'}
+                </span>
+                <div className="flex items-center gap-0.5 bg-[#000000] p-0.5 rounded-md border border-[#241B21]">
+                  {(
+                    [
+                      { id: 'vanilla', label: 'Vanilla' },
+                      { id: 'relax', label: 'Relax (RX)' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => props.onApiServerModeChange(m.id)}
+                      className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        props.apiServerMode === m.id
+                          ? 'bg-[#F4A9C4] text-[#14090E]'
+                          : 'text-[#9A8590] hover:text-[#FAF4F7]'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-mono text-[#7C6773] truncate">
+                  {props.apiServerMode === 'relax'
+                    ? 'osu!droid Replay Studio → v4rx.me'
+                    : 'osu!droid Replay Studio → osudroid.moe'}
+                </span>
                 <div className="flex items-center gap-0.5 bg-[#000000] p-0.5 rounded-md border border-[#241B21]">
                   {[
                     { id: 'search' as const, label: 'Player' },
                     { id: 'leaderboard' as const, label: 'Top maps' },
-                    { id: 'activity' as const, label: 'Feed' },
+                    { id: 'activity' as const, label: props.apiServerMode === 'relax' ? 'Top RX' : 'Feed' },
                   ].map((item) => (
                     <button
                       key={item.id}
@@ -822,7 +895,11 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                     type="text"
                     value={props.apiQuery}
                     onChange={(e) => props.onApiQueryChange(e.target.value)}
-                    placeholder="Player name or UID (e.g. 55374)"
+                    placeholder={
+                      props.apiServerMode === 'relax'
+                        ? 'Relax player nick or UID (v4rx.me)'
+                        : 'Player nick or UID (e.g. 55374)'
+                    }
                     className="flex-1 min-w-0 h-8 px-2.5 rounded-md bg-[#000000] border border-[#241B21] text-xs text-[#FAF4F7] placeholder:text-[#9A8590] focus:outline-none focus:border-[#F4A9C4]"
                   />
                   <button
@@ -1943,6 +2020,98 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
               </div>
 
               <div className="space-y-1.5">
+                <div className="text-[10px] font-mono text-[#7C6773]">Shenac10/Droid-Render (1:1)</div>
+                <div className="grid grid-cols-3 gap-1 bg-[#120E11] p-1 rounded-md">
+                  {HUD_PRESETS.filter((p) => p.group === 'droid-render').map((preset) => {
+                    const active = resolveHudPreset(settings) === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
+                        className={`px-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
+                          active
+                            ? 'bg-[#F4A9C4] text-[#14090E]'
+                            : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-mono text-[#7C6773]">osu-replay-director (16:9 horizontal)</div>
+                <div className="grid grid-cols-3 gap-1 bg-[#120E11] p-1 rounded-md">
+                  {HUD_PRESETS.filter((p) => p.group === 'ord').map((preset) => {
+                    const active = resolveHudPreset(settings) === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
+                        className={`px-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
+                          active
+                            ? 'bg-[#F4A9C4] text-[#14090E]'
+                            : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-mono text-[#7C6773]">osu-replay-director (9:16 vertical)</div>
+                <div className="grid grid-cols-4 gap-1 bg-[#120E11] p-1 rounded-md">
+                  {HUD_PRESETS.filter((p) => p.group === 'ord-vertical').map((preset) => {
+                    const active = resolveHudPreset(settings) === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
+                        className={`px-1 py-1.5 rounded text-[10px] font-medium transition-colors cursor-pointer truncate ${
+                          active
+                            ? 'bg-[#F4A9C4] text-[#14090E]'
+                            : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-mono text-[#7C6773]">tosu! / streamer HUD</div>
+                <div className="grid grid-cols-3 gap-1 bg-[#120E11] p-1 rounded-md">
+                  {HUD_PRESETS.filter((p) => p.group === 'streamer').map((preset) => {
+                    const active = resolveHudPreset(settings) === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => onUpdateSettings(getHudPresetPatch(preset.id))}
+                        className={`px-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer truncate ${
+                          active
+                            ? 'bg-[#F4A9C4] text-[#14090E]'
+                            : 'text-[#C8B8C1] hover:bg-[#1E171C] hover:text-[#FAF4F7]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
                 <div className="text-[10px] font-mono text-[#7C6773]">YouTube / streams (full HUD)</div>
                 <div className="grid grid-cols-3 gap-1 bg-[#120E11] p-1 rounded-md">
                   {HUD_PRESETS.filter((p) => p.group === 'youtube').map((preset) => {
@@ -1988,14 +2157,26 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 </div>
               </div>
 
-              <p className="text-[11px] leading-snug text-[#8B7682]">
-                {HUD_PRESETS.find((p) => p.id === resolveHudPreset(settings))?.description}
-              </p>
+              {(() => {
+                const activeMeta = HUD_PRESETS.find((p) => p.id === resolveHudPreset(settings));
+                return (
+                  <div className="space-y-1">
+                    {activeMeta?.source && (
+                      <div className="text-[10px] font-mono text-[#F4A9C4]/80">
+                        Source: {activeMeta.source}
+                      </div>
+                    )}
+                    <p className="text-[11px] leading-snug text-[#8B7682]">{activeMeta?.description}</p>
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="pt-3 border-t border-[#241B21] space-y-1.5">
               {(
                 [
+                  { key: 'skipIntro', label: 'Skip long empty intro', checked: settings.skipIntro !== false },
+                  { key: 'fadeInOut', label: 'Fade in/out to black', checked: settings.fadeInOut !== false },
                   { key: 'includeIntro', label: 'Intro', checked: settings.includeIntro },
                   { key: 'includeOutro', label: 'Outro', checked: settings.includeOutro },
                   { key: 'showHitBursts', label: 'Hit judgments 300 / 100 / 50 / X', checked: settings.showHitBursts },
@@ -2663,12 +2844,8 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
                 />
                 {props.beatmap && (() => {
                   const speed = calculateBaseTrackRate(settings.mods, settings.modSettings);
-                  const totalSec =
-                    (props.beatmap.metadata.duration +
-                      (settings.includeIntro ? 2800 : 0) +
-                      (settings.includeOutro ? 4200 : 0)) /
-                    1000 /
-                    speed;
+                  const tl = getRenderTimeline(props.beatmap, settings);
+                  const totalSec = tl.totalMs / 1000 / speed;
                   const audioKbps = settings.exportIncludeAudio
                     ? (settings.exportAudioBitrateKbps ?? 192)
                     : 0;
@@ -2689,6 +2866,26 @@ export const LeftPanel = memo(function LeftPanel(props: LeftPanelProps) {
 
               <div className="space-y-1.5 pt-1">
                 <label className="flex items-center justify-between gap-2 text-xs text-[#FAF4F7] cursor-pointer py-1">
+                  <span>Skip long empty intro</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.skipIntro !== false}
+                    onChange={(e) => onUpdateSettings({ skipIntro: e.target.checked })}
+                    className="w-4 h-4 accent-[#F4A9C4]"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-2 text-xs text-[#FAF4F7] cursor-pointer py-1">
+                  <span>Fade in/out to black</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.fadeInOut !== false}
+                    onChange={(e) => onUpdateSettings({ fadeInOut: e.target.checked })}
+                    className="w-4 h-4 accent-[#F4A9C4]"
+                  />
+                </label>
+
+<label className="flex items-center justify-between gap-2 text-xs text-[#FAF4F7] cursor-pointer py-1">
                   <span>Intro with beatmap info (2.8s)</span>
                   <input
                     type="checkbox"

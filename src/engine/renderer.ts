@@ -21,6 +21,8 @@ import { getBundledClientImage } from './clientAssets';
 import { DanserBattleEngine } from './battleEngine';
 import { isTosuFullHudPreset, resolveHudPreset } from './hudPresets';
 import { drawTosuFullScreenHud, type KeyTrailSegment } from './tosuHudRenderers';
+import { drawOrdPresetHud } from './ordHudRenderers';
+import { drawDroidRenderPresetHud } from './droidRenderHud';
 import type {
   ActiveGameplayState,
   ApproachDifferentStyle,
@@ -115,16 +117,35 @@ const DEFAULT_HUD_LAYOUT: HudElementLayoutConfig[] = [
 
 export interface RenderTimeline {
   introMs: number;
+  gameplayStartMs: number;
   mapDurationMs: number;
   outroMs: number;
+  minTimeMs: number;
+  maxTimeMs: number;
   totalMs: number;
+}
+
+export function getMapFirstObjectTimeMs(map: BeatmapData | null): number {
+  if (!map || map.hitObjects.length === 0) return 0;
+  let minT = map.hitObjects[0].time;
+  for (let i = 1; i < map.hitObjects.length; i++) {
+    if (map.hitObjects[i].time < minT) minT = map.hitObjects[i].time;
+  }
+  return Math.max(0, minT);
+}
+
+export function getMapSkipTargetMs(map: BeatmapData | null): number {
+  const firstTime = getMapFirstObjectTimeMs(map);
+  if (firstTime <= 4500) return 0;
+  return Math.max(0, Math.round(firstTime - 2500));
 }
 
 export function getRenderTimeline(
   map: BeatmapData | null,
-  settings: Pick<RenderSettings, 'includeIntro' | 'includeOutro'>,
+  settings: Pick<RenderSettings, 'includeIntro' | 'includeOutro' | 'skipIntro'>,
 ): RenderTimeline {
-  const introMs = settings.includeIntro ? 2800 : 0;
+  const introMs = 0;
+  const gameplayStartMs = settings.skipIntro !== false ? getMapSkipTargetMs(map) : 0;
   // Exact danser-go player.go end timing: end shortly after the last hit object finishes
   // (no dead empty 2.5s+ trailing silence after the last circle/slider/spinner).
   let lastObjEnd = 0;
@@ -137,13 +158,18 @@ export function getRenderTimeline(
     lastObjEnd = map.metadata.duration;
   }
   const tailMs = settings.includeOutro ? 1250 : 950;
-  const mapDurationMs = map ? Math.max(1000, lastObjEnd + tailMs) : 0;
+  const mapDurationMs = map ? Math.max(gameplayStartMs + 1000, lastObjEnd + tailMs) : 0;
   const outroMs = settings.includeOutro ? 4200 : 0;
+  const minTimeMs = gameplayStartMs - introMs;
+  const maxTimeMs = mapDurationMs + outroMs;
   return {
     introMs,
+    gameplayStartMs,
     mapDurationMs,
     outroMs,
-    totalMs: introMs + mapDurationMs + outroMs,
+    minTimeMs,
+    maxTimeMs,
+    totalMs: Math.max(0, maxTimeMs - minTimeMs),
   };
 }
 
@@ -257,7 +283,8 @@ export class OsuReplayRenderer {
   // Ephemeral state (Auto trail + deterministic rolling HUD smoothing + osu!droid+ cursor & UI animations)
   private autoTrail: TrailPoint[] = [];
   private autoTapTimestamps: number[] = [];
-  private lastRenderTimeMs = -1;
+  private lastRenderTimeMs = Number.NaN;
+  private skipButtonRect: { x: number; y: number; w: number; h: number; targetMs: number } | null = null;
   private k1Count = 0;
   private k2Count = 0;
   private lastTapIndex = -1;
@@ -714,7 +741,8 @@ export class OsuReplayRenderer {
   public resetEphemeral(): void {
     this.autoTrail.length = 0;
     this.autoTapTimestamps.length = 0;
-    this.lastRenderTimeMs = -1;
+    this.lastRenderTimeMs = Number.NaN;
+    this.skipButtonRect = null;
     this.triangleLastTimeMs = -1;
     this.triangleVelocity = 0;
     for (let i = 0; i < this.triangleSeeds.length; i++) {
@@ -1520,9 +1548,11 @@ export class OsuReplayRenderer {
     canvasH = safeH;
     timeMs = safeTimeMs;
 
+    this.skipButtonRect = null;
+
     // Reset transient state when the playhead jumps (seek or first frame)
     const didSeek =
-      this.lastRenderTimeMs === -1 ||
+      Number.isNaN(this.lastRenderTimeMs) ||
       timeMs < this.lastRenderTimeMs - 120 ||
       timeMs > this.lastRenderTimeMs + 500;
     if (didSeek) {
@@ -1579,6 +1609,10 @@ export class OsuReplayRenderer {
     }
 
     const timeline = getRenderTimeline(this.map, settings);
+    // Hard skip: never render frames before gameplayStartMs when skipIntro is active
+    if (settings.skipIntro !== false && timeMs < timeline.gameplayStartMs) {
+      timeMs = timeline.gameplayStartMs;
+    }
     const useRealReplay =
       settings.useReplay && this.replay !== null && this.replay.frames.length > 0;
 
@@ -1596,6 +1630,7 @@ export class OsuReplayRenderer {
       const outroMs = Math.max(1, timeMs - timeline.mapDurationMs);
       const outroProg = Math.max(0, Math.min(1, outroMs / Math.max(1, timeline.outroMs)));
       this.renderOutroScene(ctx, canvasW, canvasH, outroProg, finalState, settings, useRealReplay);
+      this.drawBlackTransition(ctx, canvasW, canvasH, timeMs, timeline, settings);
       return finalState;
     }
 
@@ -1629,7 +1664,10 @@ export class OsuReplayRenderer {
     // 3. O(log N) gameplay state via prefix sums + deterministic rolling HUD smoothing
     const lastJudgIdx = this.findLastJudgementIndex(timeMs);
     const state = this.buildGameplayState(timeMs, lastJudgIdx);
-    const frameDt = didSeek || prevRenderTimeMs < 0 ? 16 : Math.max(1, Math.min(100, timeMs - prevRenderTimeMs));
+    const frameDt =
+      didSeek || Number.isNaN(prevRenderTimeMs) || prevRenderTimeMs < timeline.gameplayStartMs
+        ? 16
+        : Math.max(1, Math.min(100, timeMs - prevRenderTimeMs));
     if (didSeek) {
       this.displayScore = state.score;
       this.displayAcc = state.accuracy;
@@ -2139,7 +2177,61 @@ export class OsuReplayRenderer {
       this.drawKeyOverlay(ctx, canvasW, canvasH, state, frameDt, didSeek);
     }
 
+    this.drawBlackTransition(ctx, canvasW, canvasH, timeMs, timeline, settings);
+
     return state;
+  }
+
+  public hitTestSkipButton(canvasX: number, canvasY: number): number | null {
+    const r = this.skipButtonRect;
+    if (!r) return null;
+    if (canvasX >= r.x && canvasX <= r.x + r.w && canvasY >= r.y && canvasY <= r.y + r.h) {
+      return r.targetMs;
+    }
+    return null;
+  }
+
+  private drawBlackTransition(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    timeMs: number,
+    timeline: RenderTimeline,
+    settings: RenderSettings,
+  ): void {
+    if (settings.fadeInOut === false || !this.map) return;
+    const totalSpan = Math.max(1, timeline.maxTimeMs - timeline.minTimeMs);
+    const firstObj = getMapFirstObjectTimeMs(this.map);
+    const leadAvailable = Math.max(0, firstObj - timeline.minTimeMs);
+    const maxSafeStart =
+      leadAvailable > 250
+        ? Math.min(950, Math.max(420, leadAvailable * 0.52))
+        : 650;
+    const fadeInDurMs = Math.min(maxSafeStart, totalSpan * 0.35);
+    const fadeOutDurMs = Math.min(settings.includeOutro ? 900 : 1150, totalSpan * 0.35);
+
+    const smooth01 = (t: number) => {
+      const c = Math.max(0, Math.min(1, t));
+      return 0.5 - 0.5 * Math.cos(Math.PI * c);
+    };
+
+    let blackAlpha = 0;
+    const elapsedFromStart = timeMs - timeline.minTimeMs;
+    if (elapsedFromStart >= 0 && elapsedFromStart < fadeInDurMs) {
+      blackAlpha = Math.max(blackAlpha, 1 - smooth01(elapsedFromStart / Math.max(1, fadeInDurMs)));
+    }
+    const remToEnd = timeline.maxTimeMs - timeMs;
+    if (remToEnd <= fadeOutDurMs) {
+      blackAlpha = Math.max(blackAlpha, 1 - smooth01(remToEnd / Math.max(1, fadeOutDurMs)));
+    }
+
+    if (blackAlpha > 0.002) {
+      ctx.save();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = `rgba(0, 0, 0, ${Math.min(1, blackAlpha).toFixed(4)})`;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+    }
   }
 
   private drawDanserTriangles(
@@ -2698,17 +2790,41 @@ export class OsuReplayRenderer {
       }
     }
 
-    // Authentic GameScene.java play-skip button during long intro (> 4.5s before first object)
-    if (firstTime > 4500 && timeMs < firstTime - 2500) {
+    // Authentic GameScene.java play-skip button during long intro (only when auto skipIntro is off)
+    if (settings.skipIntro === false && firstTime > 4500 && timeMs < firstTime - 2500) {
+      const targetMs = Math.max(0, Math.round(firstTime - 2500));
       const skipImg = this.skin.images['play-skip'] ?? getBundledClientImage('play-skip', this.onAssetReady);
       const pulse = 0.8 + 0.2 * Math.sin(timeMs * 0.008);
       if (skipImg) {
         const { w: iw, h: ih } = this.getImageLogicalSize('play-skip', skipImg);
         const sw = iw * hudScale;
         const sh = ih * hudScale;
+        const sx = w - sw;
+        const sy = h - sh;
+        this.skipButtonRect = { x: sx, y: sy, w: sw, h: sh, targetMs };
         ctx.globalAlpha = pulse;
-        ctx.drawImage(skipImg, w - sw, h - sh, sw, sh);
+        ctx.drawImage(skipImg, sx, sy, sw, sh);
         ctx.globalAlpha = 1;
+      } else {
+        const sw = 148 * hudScale;
+        const sh = 56 * hudScale;
+        const sx = w - sw - 16 * hudScale;
+        const sy = h - sh - 16 * hudScale;
+        this.skipButtonRect = { x: sx, y: sy, w: sw, h: sh, targetMs };
+        ctx.save();
+        ctx.globalAlpha = pulse;
+        ctx.fillStyle = 'rgba(20, 12, 18, 0.82)';
+        this.traceRoundedRect(ctx, sx, sy, sw, sh, 10 * hudScale);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(244, 169, 196, 0.75)';
+        ctx.lineWidth = Math.max(1.5, 2 * hudScale);
+        ctx.stroke();
+        ctx.fillStyle = '#FAF4F7';
+        ctx.font = `700 ${Math.round(18 * hudScale)}px "Exo 2", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('SKIP >>', sx + sw * 0.5, sy + sh * 0.5);
+        ctx.restore();
       }
     }
   }
@@ -5376,6 +5492,72 @@ export class OsuReplayRenderer {
         }
         opp.sort((a, b) => b.score - a.score);
         this.leaderboardSortedOpponents = opp;
+      }
+
+      if (preset.startsWith('ord-') || preset.startsWith('dr-')) {
+        const ordCtx = {
+          ctx,
+          w,
+          h,
+          preset,
+          map: this.map,
+          diff: this.diff,
+          settings,
+          state,
+          playerName,
+          bgImage: this.bgImage,
+          playerAvatarImg: this.playerAvatarImg,
+          lastJudgIdx,
+          recentHits: state.recentHitOffsets,
+          leaderboardOpponents: this.leaderboardSortedOpponents,
+          k1Segments: this.k1Segments,
+          k2Segments: this.k2Segments,
+          frameDt,
+          didSeek,
+          enterEase,
+          firstObjTime,
+          lastObjEndTime,
+          displayHp: this.displayHp,
+          displayAcc: this.displayAcc,
+          displayScore: this.displayScore,
+          displayPp: this.displayPp,
+          displayFcPp: this.displayFcPp,
+          displaySr: this.displaySr,
+          displayBpm: this.displayBpm,
+          displayUr: this.displayUr,
+          displaySongProg: this.displaySongProg,
+          displayErrorAvgFrac: this.displayErrorAvgFrac,
+          hitPulse300: this.hitPulse300,
+          hitPulse100: this.hitPulse100,
+          hitPulse50: this.hitPulse50,
+          hitPulseMiss: this.hitPulseMiss,
+          comboPulse: this.comboPulse,
+          comboBreakPulse: this.comboBreakPulse,
+          displayPpPulse: this.displayPpPulse,
+          rankPopAnim: this.rankPopAnim,
+          k1PressAnim: this.k1PressAnim,
+          k2PressAnim: this.k2PressAnim,
+          k1CountPulse: this.k1CountPulse,
+          k2CountPulse: this.k2CountPulse,
+          gradeRaw,
+          gradeText,
+          smoothRankColor,
+          drawOdometerText: (c: CanvasRenderingContext2D, rk: string, txt: string, x: number, y: number, px: number, al: 'left' | 'center' | 'right', bl: 'alphabetic' | 'bottom' | 'middle' | 'top', tau?: number) =>
+            this.drawOdometerText(c, rk, txt, x, y, px, al, bl, tau),
+          traceRoundedRect: (c: CanvasRenderingContext2D, x: number, y: number, rw: number, rh: number, rad: number) =>
+            this.traceRoundedRect(c, x, y, rw, rh, rad),
+          drawTruncatedText: (c: CanvasRenderingContext2D, txt: string, x: number, y: number, mw: number) =>
+            this.drawTruncatedText(c, txt, x, y, mw),
+          getModIcon: (modCode: ModKey) => {
+            const ik = MOD_ICON_MAP[modCode] ?? '';
+            return ik ? this.skin.images[ik] ?? getBundledModIconImage(ik, this.onAssetReady) : undefined;
+          },
+        };
+        if (preset.startsWith('dr-')) drawDroidRenderPresetHud(ordCtx);
+        else drawOrdPresetHud(ordCtx);
+        this.lastHudTopRightY = 120;
+        this.lastHudBottomRightY = h - 100;
+        return;
       }
 
       const bounds = drawTosuFullScreenHud({
